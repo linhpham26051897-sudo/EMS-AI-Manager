@@ -1,0 +1,1883 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ShieldAlert,
+  Lock,
+  Unlock,
+  Cloud,
+  CloudOff,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Database,
+  AlertCircle,
+  Unplug,
+  Trash2,
+  LogOut,
+  KeyRound,
+  ArrowLeft,
+  PlusCircle,
+  Activity,
+  MonitorSmartphone,
+  Clock,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+  Sparkles,
+  Wifi,
+  ShieldCheck,
+  Ban,
+  Globe,
+  UserCheck,
+  Shield,
+  User,
+  ArrowUpCircle,
+  ArrowDownCircle,
+} from 'lucide-react';
+import { useEmsData } from '../context/EmsDataContext';
+import type { AccessKeyItem, AccessKeyStats, CloudStatus } from '../types/ems';
+import {
+  accessKeyLogoutApi,
+  adminChangePasswordApi,
+  adminCreateKeyApi,
+  adminDeleteKeyApi,
+  adminFetchKeysApi,
+  adminLoginApi,
+  adminLogoutApi,
+  adminSessionApi,
+  adminUpdateKeyApi,
+  adminUpdateKeySettingsApi,
+  connectCloudApi,
+  disconnectCloudApi,
+  pushLocalToCloudApi,
+  resetSampleApi,
+} from '../services/api';
+
+type AdminTab = 'create-keys' | 'track-keys' | 'cloud' | 'security';
+type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
+
+const PATH_LABELS: Record<string, string> = {
+  '/': 'AI Xem Video & Ảnh',
+  '/hieu-suat': 'Hiệu suất',
+  '/ca-cuu': 'Ca cứu',
+  '/bang-gac': 'Băng gạc',
+  '/lich-su': 'Lịch sử',
+  '/cai-dat': 'Cài đặt',
+};
+
+function formatFriendlyPath(p: string): string {
+  if (!p) return 'Chưa có hoạt động';
+  return PATH_LABELS[p] ? `${PATH_LABELS[p]} (${p})` : p;
+}
+
+function formatDateTimeVn(iso: string | null): string {
+  if (!iso) return 'Chưa sử dụng';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+function formatRelativeTime(iso: string | null): string {
+  if (!iso) return 'Chưa vào lần nào';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (diffSec < 60) return 'Vừa xong';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins} phút trước`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} giờ trước`;
+  const days = Math.floor(hours / 24);
+  return `${days} ngày trước`;
+}
+
+function formatExpiryDate(iso: string | null): string {
+  if (!iso) return 'Vĩnh viễn';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const [y, m, d] = iso.split('-');
+    return `${d}/${m}/${y}`;
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+function parseShortUserAgent(ua: string): string {
+  if (!ua) return 'Chưa rõ trình duyệt';
+  if (ua.includes('•')) return ua;
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Firefox\//i.test(ua)
+        ? 'Firefox'
+        : /Safari\//i.test(ua)
+          ? 'Safari'
+          : /PowerShell|curl/i.test(ua)
+            ? 'API Client'
+            : 'Trình duyệt khác';
+  const os = /Windows/i.test(ua)
+    ? 'Windows'
+    : /Android/i.test(ua)
+      ? 'Android'
+      : /iPhone|iPad/i.test(ua)
+        ? 'iOS'
+        : /Mac OS/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : '';
+  return os ? `${browser} • ${os}` : browser;
+}
+
+function addDaysToToday(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function AdminPage() {
+  const { db, availableDates, setDbDirect, refresh, showToast } = useEmsData();
+
+  const [activeTab, setActiveTab] = useState<AdminTab>('create-keys');
+
+  // Auth states
+  const [passwordInput, setPasswordInput] = useState('');
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authType, setAuthType] = useState<'master' | 'key'>('master');
+  const [adminKeyLabel, setAdminKeyLabel] = useState<string | null>(null);
+  const [adminKeyId, setAdminKeyId] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Access Keys states
+  const [requireKeyForUsers, setRequireKeyForUsers] = useState(true);
+  const [keysList, setKeysList] = useState<AccessKeyItem[]>([]);
+  const [keyStats, setKeyStats] = useState<AccessKeyStats>({
+    total: 0,
+    active: 0,
+    online: 0,
+    admins: 0,
+    revokedOrExpired: 0,
+    totalAiScans: 0,
+    totalLogins: 0,
+  });
+  const [loadingKeys, setLoadingKeys] = useState(false);
+  const [togglingGate, setTogglingGate] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+
+  // Create key form states
+  const [newKeyLabel, setNewKeyLabel] = useState('');
+  const [newKeyRole, setNewKeyRole] = useState<'user' | 'admin'>('user');
+  const [newKeyCustomCode, setNewKeyCustomCode] = useState('');
+  const [newKeyExpiresDate, setNewKeyExpiresDate] = useState(''); // YYYY-MM-DD or '' for forever
+  const [newKeyMaxDevices, setNewKeyMaxDevices] = useState<number>(1);
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [justCreatedKey, setJustCreatedKey] = useState<AccessKeyItem | null>(null);
+
+  // Key tracking filter states
+  const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
+  const [trackSearch, setTrackSearch] = useState('');
+  const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
+  const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
+
+  // Cloud states
+  const [adminCloud, setAdminCloud] = useState<CloudStatus | null>(null);
+  const [schemaSql, setSchemaSql] = useState('');
+  const [showSql, setShowSql] = useState(false);
+  const [url, setUrl] = useState('');
+  const [key, setKey] = useState('');
+  const [pushLocal, setPushLocal] = useState(true);
+  const [connecting, setConnecting] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+
+  // Change password states
+  const [currentPass, setCurrentPass] = useState('');
+  const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [changingPass, setChangingPass] = useState(false);
+  const [passMsg, setPassMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const loadKeys = useCallback(async (forceRefresh = false) => {
+    setLoadingKeys(true);
+    setKeyError(null);
+    try {
+      const res = await adminFetchKeysApi(forceRefresh);
+      setRequireKeyForUsers(res.requireKeyForUsers);
+      setKeysList(res.keys || []);
+      setKeyStats(
+        res.stats || {
+          total: 0,
+          active: 0,
+          online: 0,
+          revokedOrExpired: 0,
+          totalAiScans: 0,
+          totalLogins: 0,
+        }
+      );
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể tải danh sách Key.');
+    } finally {
+      setLoadingKeys(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    adminSessionApi()
+      .then((res) => {
+        if (res.authenticated) {
+          setAuthenticated(true);
+          setAuthType(res.authType === 'key' ? 'key' : 'master');
+          setAdminKeyLabel(res.keyInfo?.label || null);
+          setAdminKeyId(res.keyInfo?.id || null);
+          setAdminCloud(res.cloud || null);
+          setSchemaSql(res.schemaSql || '');
+          if (res.cloud?.url) setUrl(res.cloud.url);
+          loadKeys(false);
+          refresh();
+        }
+      })
+      .catch(() => {})
+      .finally(() => setCheckingSession(false));
+  }, [loadKeys, refresh]);
+
+  // Auto-refresh tracking tab every 15 seconds while viewing it
+  useEffect(() => {
+    if (!authenticated || activeTab !== 'track-keys') return;
+    const timer = setInterval(() => {
+      loadKeys(false);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [authenticated, activeTab, loadKeys]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    setLoggingIn(true);
+    try {
+      const res = await adminLoginApi(passwordInput);
+      setAdminCloud(res.cloud);
+      setSchemaSql(res.schemaSql || '');
+      if (res.cloud?.url) setUrl(res.cloud.url);
+      setAuthType('master');
+      setAdminKeyLabel(null);
+      setAdminKeyId(null);
+      setAuthenticated(true);
+      setPasswordInput('');
+      await Promise.all([loadKeys(true), refresh()]);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Mật khẩu không đúng.');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await adminLogoutApi().catch(() => {});
+    if (authType === 'key') {
+      await accessKeyLogoutApi().catch(() => {});
+    }
+    setAuthenticated(false);
+    setAuthType('master');
+    setAdminKeyLabel(null);
+    setAdminKeyId(null);
+    setAdminCloud(null);
+    setKey('');
+    setKeysList([]);
+    setJustCreatedKey(null);
+  };
+
+  // ==================== ACCESS KEY HANDLERS ====================
+  const handleToggleRequireKey = async () => {
+    setTogglingGate(true);
+    setKeyError(null);
+    try {
+      const next = !requireKeyForUsers;
+      const res = await adminUpdateKeySettingsApi(next);
+      setRequireKeyForUsers(res.requireKeyForUsers);
+      showToast(
+        res.requireKeyForUsers
+          ? 'Đã BẬT yêu cầu nhập Key đối với người dùng thường.'
+          : 'Đã TẮT yêu cầu Key (mở truy cập tự do cho người dùng).'
+      );
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể thay đổi chế độ khóa Key.');
+    } finally {
+      setTogglingGate(false);
+    }
+  };
+
+  const handleCreateKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKeyError(null);
+    setCreatingKey(true);
+    try {
+      const res = await adminCreateKeyApi({
+        label: newKeyLabel.trim(),
+        role: newKeyRole,
+        customCode: newKeyCustomCode.trim() || undefined,
+        expiresAt: newKeyExpiresDate.trim() || undefined,
+        maxDevices: newKeyMaxDevices,
+      });
+      setJustCreatedKey(res.key);
+      setNewKeyLabel('');
+      setNewKeyRole('user');
+      setNewKeyCustomCode('');
+      showToast(`Đã tạo Key "${res.key.code}" cho ${res.key.label}!`);
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể tạo Key mới.');
+    } finally {
+      setCreatingKey(false);
+    }
+  };
+
+  const handleCopyCode = (code: string, withInviteText = false) => {
+    const text = withInviteText
+      ? `Mã Key truy cập hệ thống EMS AI của bạn: ${code}`
+      : code;
+    navigator.clipboard.writeText(text);
+    showToast(withInviteText ? 'Đã sao chép tin nhắn gửi Key!' : `Đã sao chép mã Key ${code}!`);
+  };
+
+  const handleToggleKeyRole = async (item: AccessKeyItem) => {
+    const nextRole = item.role === 'admin' ? 'user' : 'admin';
+    const confirmMsg =
+      nextRole === 'admin'
+        ? `Đưa "${item.label}" (${item.code}) lên quyền Admin? Người dùng Key này sẽ thấy nút "Chuyển sang Admin" và có quyền vào trang /admin.`
+        : `Hạ "${item.label}" (${item.code}) xuống làm Người dùng thường? Quyền vào trang /admin của Key này sẽ bị gỡ ngay lập tức.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      await adminUpdateKeyApi(item.id, { role: nextRole });
+      showToast(
+        nextRole === 'admin'
+          ? `Đã đưa "${item.label}" lên quyền Admin!`
+          : `Đã hạ "${item.label}" xuống làm Người dùng thường.`
+      );
+      if (authType === 'key' && adminKeyId === item.id && nextRole === 'user') {
+        setAuthenticated(false);
+        return;
+      }
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể thay đổi vai trò của Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const handleToggleKeyStatus = async (item: AccessKeyItem) => {
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      const nextStatus = item.status === 'active' ? 'revoked' : 'active';
+      await adminUpdateKeyApi(item.id, { status: nextStatus });
+      showToast(
+        nextStatus === 'revoked'
+          ? `Đã khóa Key "${item.label}" (${item.code}).`
+          : `Đã mở khóa lại Key "${item.label}" (${item.code}).`
+      );
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể cập nhật trạng thái Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const handleResetKeyDevices = async (item: AccessKeyItem) => {
+    if (
+      !window.confirm(
+        `Đặt lại danh sách thiết bị đã đăng nhập của Key "${item.label}"? Thiết bị cũ có thể phải nhập lại hoặc thiết bị mới sẽ được đăng nhập.`
+      )
+    ) {
+      return;
+    }
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      await adminUpdateKeyApi(item.id, { resetDevices: true });
+      showToast(`Đã đặt lại danh sách thiết bị cho Key ${item.code}.`);
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể reset thiết bị.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const handleDeleteKey = async (item: AccessKeyItem) => {
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn Key "${item.label}" (${item.code})? Người đang dùng Key này sẽ bị ngắt quyền truy cập ngay lập tức.`
+      )
+    ) {
+      return;
+    }
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      await adminDeleteKeyApi(item.id);
+      if (justCreatedKey?.id === item.id) setJustCreatedKey(null);
+      showToast(`Đã xóa Key ${item.code}.`);
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể xóa Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const filteredTrackedKeys = useMemo(() => {
+    const q = trackSearch.trim().toLowerCase();
+    return keysList.filter((k) => {
+      if (trackFilter === 'online' && !k.isOnline) return false;
+      if (trackFilter === 'active' && k.effectiveStatus !== 'active') return false;
+      if (trackFilter === 'blocked' && k.effectiveStatus === 'active') return false;
+      if (q) {
+        const hay = `${k.label} ${k.code} ${k.lastIp} ${k.lastActivePath}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [keysList, trackFilter, trackSearch]);
+
+  // ==================== CLOUD & SECURITY HANDLERS ====================
+  const handleCopySql = () => {
+    if (!schemaSql) return;
+    navigator.clipboard.writeText(schemaSql);
+    showToast('Đã sao chép mã SQL tạo bảng + Policy!');
+  };
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCloudError(null);
+    setConnecting(true);
+    try {
+      let cleanUrl = url.trim();
+      try {
+        cleanUrl = new URL(cleanUrl).origin;
+      } catch {
+        cleanUrl = cleanUrl.replace(/\/rest\/v1\/?.*$/i, '').replace(/\/+$/, '');
+      }
+      setUrl(cleanUrl);
+      const res = await connectCloudApi({
+        url: cleanUrl,
+        key,
+        pushLocal,
+      });
+      setAdminCloud(res.cloud);
+      setDbDirect(res.db);
+      setKey('');
+      showToast('Đã kết nối và đồng bộ Supabase Cloud thành công!');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể kết nối Supabase.';
+      setCloudError(msg);
+      if (msg.includes('SQL') || msg.includes('row-level security')) {
+        setShowSql(true);
+      }
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handlePushNow = async () => {
+    setCloudError(null);
+    setSyncing(true);
+    try {
+      const res = await pushLocalToCloudApi();
+      setAdminCloud(res.cloud);
+      setDbDirect(res.db);
+      showToast(
+        `Đã đẩy lên Cloud: ${res.pushed.pushedDays} ngày, ${res.pushed.pushedScans} lịch sử, ${res.pushed.pushedExcelNames} tên Excel!`
+      );
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Lỗi đồng bộ.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (!window.confirm('Ngắt kết nối đám mây Supabase và quay về lưu cục bộ?')) return;
+    const res = await disconnectCloudApi();
+    setAdminCloud(res.cloud);
+    await refresh();
+    showToast('Đã ngắt kết nối Supabase.');
+  };
+
+  const handleResetAllData = async () => {
+    if (
+      !window.confirm(
+        'CẢNH BÁO: Thao tác này sẽ xóa trắng toàn bộ dữ liệu hiệu suất các ngày và lịch sử (cả trên Supabase lẫn máy, chỉ giữ lại danh sách Excel). Bạn chắc chắn muốn xóa?'
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const updated = await resetSampleApi();
+      setDbDirect(updated);
+      showToast('Đã xóa trắng toàn bộ dữ liệu các ngày & lịch sử (giữ nguyên danh sách Excel).');
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Không thể xóa dữ liệu.');
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMsg(null);
+    if (newPass.trim().length < 4) {
+      setPassMsg({ ok: false, text: 'Mật khẩu mới phải dài ít nhất 4 ký tự.' });
+      return;
+    }
+    if (newPass.trim() !== confirmPass.trim()) {
+      setPassMsg({ ok: false, text: 'Nhập lại mật khẩu mới không khớp.' });
+      return;
+    }
+    setChangingPass(true);
+    try {
+      await adminChangePasswordApi(currentPass.trim(), newPass.trim());
+      setCurrentPass('');
+      setNewPass('');
+      setConfirmPass('');
+      setPassMsg({
+        ok: true,
+        text: 'Đã đổi mật khẩu Admin thành công! Lần đăng nhập sau dùng mật khẩu mới.',
+      });
+      showToast('Đã đổi mật khẩu Admin thành công!');
+    } catch (err) {
+      setPassMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Không thể đổi mật khẩu.',
+      });
+    } finally {
+      setChangingPass(false);
+    }
+  };
+
+  if (checkingSession) {
+    return (
+      <div className="min-h-screen bg-[#070E1C] flex items-center justify-center p-4">
+        <div className="inline-flex items-center gap-2.5 text-sm font-semibold text-slate-300">
+          <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+          Đang kiểm tra phiên quản trị...
+        </div>
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-[#070E1C] via-[#0B1528] to-[#112242] flex items-center justify-center p-4">
+        <div className="w-full max-w-md space-y-4">
+          <div className="rounded-3xl bg-white border border-[#DCE6F5] shadow-2xl overflow-hidden">
+            <div className="px-6 py-5 bg-[#0B1528] text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center text-amber-400">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold">Đăng nhập Quản trị (Admin)</h2>
+                <p className="text-xs text-slate-300">
+                  Xác thực bảo mật phía máy chủ — Vui lòng đăng nhập để mở bảng quản trị
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleLogin} className="p-6 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-[#334155] mb-1.5">
+                  Mật khẩu quản trị
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  autoComplete="current-password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Nhập mật khẩu quản trị..."
+                  className="w-full px-4 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                />
+              </div>
+
+              {loginError && (
+                <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loggingIn}
+                className="w-full py-2.5 rounded-xl bg-[#0B1528] hover:bg-[#162747] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+              >
+                {loggingIn ? 'Đang xác thực...' : 'Đăng nhập Quản trị'}
+              </button>
+            </form>
+          </div>
+
+          <div className="text-center">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-white transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Quay lại trang chính
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isConnected = Boolean(adminCloud?.connected);
+
+  return (
+    <div className="min-h-screen bg-[#EEF3FA] p-4 sm:p-6 lg:p-8">
+      <div className="max-w-6xl mx-auto space-y-6">
+        {/* Admin Banner */}
+        <section className="rounded-3xl bg-[#0B1528] text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center text-emerald-400">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-extrabold">Bảng điều khiển Quản trị viên (/admin)</h2>
+                {authType === 'key' && adminKeyLabel && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-violet-500/25 border border-violet-400/40 text-violet-200 text-[11px] font-bold">
+                    Key Admin: {adminKeyLabel}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-300">
+                Tạo &amp; cấp Key truy cập, phân quyền Admin/Người dùng, theo dõi hoạt động trực tiếp, quản lý Supabase &amp; bảo mật
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold transition"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Về trang chính
+            </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/30 text-rose-200 text-xs font-bold transition cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Khóa &amp; Đăng xuất
+            </button>
+          </div>
+        </section>
+
+        {/* Admin Navigation Tabs */}
+        <nav className="flex flex-wrap items-center gap-2 bg-white border border-[#DCE6F5] rounded-2xl p-2 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setActiveTab('create-keys')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'create-keys'
+                ? 'bg-[#2563EB] text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            Tạo &amp; Cấp Key
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                activeTab === 'create-keys' ? 'bg-white/20 text-white' : 'bg-[#E8F0FD] text-[#1D4ED8]'
+              }`}
+            >
+              {keyStats.total}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('track-keys');
+              loadKeys(false);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'track-keys'
+                ? 'bg-[#0B1528] text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Activity className="w-4 h-4" />
+            Theo dõi Key
+            {keyStats.online > 0 && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500 text-white font-extrabold">
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                {keyStats.online} online
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('cloud')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'cloud'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Cloud className="w-4 h-4" />
+            Đám mây Supabase
+            {isConnected && (
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  activeTab === 'cloud' ? 'bg-emerald-200' : 'bg-emerald-500'
+                }`}
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('security')}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'security'
+                ? 'bg-[#0B1528] text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Lock className="w-4 h-4" />
+            Bảo mật &amp; Dữ liệu
+          </button>
+        </nav>
+
+        {/* ==================== TAB 1: TẠO & CẤP KEY ==================== */}
+        {activeTab === 'create-keys' && (
+          <div className="space-y-6">
+            {/* Gate Switch Card */}
+            <section
+              className={`rounded-3xl border p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs ${
+                requireKeyForUsers
+                  ? 'bg-emerald-50/90 border-emerald-200'
+                  : 'bg-amber-50/90 border-amber-200'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${
+                    requireKeyForUsers
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-amber-500 text-white'
+                  }`}
+                >
+                  {requireKeyForUsers ? <ShieldCheck className="w-5 h-5" /> : <Unlock className="w-5 h-5" />}
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-extrabold text-[#0F1B33]">
+                      Cổng bảo vệ bằng Key truy cập
+                    </h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${
+                        requireKeyForUsers
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-500 text-white'
+                      }`}
+                    >
+                      {requireKeyForUsers ? 'ĐANG BẬT (BẮT BUỘC NHẬP KEY)' : 'ĐANG TẮT (MỞ TỰ DO)'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#475569] mt-1">
+                    {requireKeyForUsers
+                      ? 'Người dùng bình thường bắt buộc phải nhập Key hợp lệ do bạn tạo mới vào được web. Riêng Admin đang đăng nhập sẽ được vào thẳng không cần nhập Key.'
+                      : 'Hiện tại ai mở link web cũng vào thẳng được. Bật lại công tắc này để yêu cầu người dùng phải có Key riêng.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={togglingGate}
+                onClick={handleToggleRequireKey}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer disabled:opacity-60 ${
+                  requireKeyForUsers
+                    ? 'bg-white border border-amber-300 text-amber-800 hover:bg-amber-100'
+                    : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                }`}
+              >
+                {togglingGate && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {requireKeyForUsers ? 'Tạm tắt yêu cầu Key' : 'Bật yêu cầu nhập Key'}
+              </button>
+            </section>
+
+            {/* Create Key Form */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-5">
+              <div className="flex items-center gap-3 pb-4 border-b border-[#EAF0FA]">
+                <div className="w-10 h-10 rounded-2xl bg-[#2563EB] text-white flex items-center justify-center">
+                  <PlusCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33]">Tạo Key mới cấp cho người dùng</h3>
+                  <p className="text-xs text-[#64748B]">
+                    Mỗi Key được lưu tự động cả trên máy và đồng bộ lên Supabase Cloud để quản lý tập trung
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateKey} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Tên người được cấp / Ghi chú *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newKeyLabel}
+                      onChange={(e) => setNewKeyLabel(e.target.value)}
+                      placeholder="VD: Ponie, Nguyễn Văn A - Ca tối..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mã Key tùy chỉnh (để trống = tự tạo)
+                    </label>
+                    <input
+                      type="text"
+                      value={newKeyCustomCode}
+                      onChange={(e) => setNewKeyCustomCode(e.target.value.toUpperCase())}
+                      placeholder="Tự sinh mã EMS-XXXX-XXXX"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm font-mono uppercase"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Vai trò ban đầu
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyRole('user')}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          newKeyRole === 'user'
+                            ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                            : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                        }`}
+                      >
+                        <User className="w-3.5 h-3.5" /> Người dùng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyRole('admin')}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          newKeyRole === 'admin'
+                            ? 'bg-violet-600 text-white border-violet-600'
+                            : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                        }`}
+                      >
+                        <Shield className="w-3.5 h-3.5" /> Admin
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Hạn sử dụng Key
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="date"
+                        value={newKeyExpiresDate}
+                        onChange={(e) => setNewKeyExpiresDate(e.target.value)}
+                        className="flex-1 min-w-[155px] px-3 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyExpiresDate('')}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          newKeyExpiresDate === ''
+                            ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                            : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                        }`}
+                      >
+                        Vĩnh viễn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyExpiresDate(addDaysToToday(7))}
+                        className="px-2.5 py-2 rounded-xl text-xs font-bold bg-white text-[#475569] border border-[#CBD8EC] hover:bg-[#F8FBFF] cursor-pointer"
+                      >
+                        +7 ngày
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNewKeyExpiresDate(addDaysToToday(30))}
+                        className="px-2.5 py-2 rounded-xl text-xs font-bold bg-white text-[#475569] border border-[#CBD8EC] hover:bg-[#F8FBFF] cursor-pointer"
+                      >
+                        +30 ngày
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Giới hạn số thiết bị sử dụng Key này
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {[
+                        { val: 1, label: '1 thiết bị (Chống share Key)' },
+                        { val: 2, label: '2 thiết bị' },
+                        { val: 5, label: '5 thiết bị' },
+                        { val: 0, label: 'Không giới hạn' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          onClick={() => setNewKeyMaxDevices(opt.val)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            newKeyMaxDevices === opt.val
+                              ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                              : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {keyError && (
+                  <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{keyError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={creatingKey}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  {creatingKey ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Đang tạo Key...
+                    </>
+                  ) : (
+                    <>
+                      <KeyRound className="w-4 h-4" /> Tạo Key ngay
+                    </>
+                  )}
+                </button>
+              </form>
+
+              {/* Newly Created Key Banner */}
+              {justCreatedKey && (
+                <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-sky-50 border border-emerald-300 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-extrabold text-emerald-800 uppercase tracking-wide flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4" /> Tạo Key thành công cho: {justCreatedKey.label}
+                    </p>
+                    <p className="text-xl font-black font-mono text-[#0B1528] tracking-wider mt-1">
+                      {justCreatedKey.code}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(justCreatedKey.code, false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B1528] hover:bg-[#162747] text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Sao chép mã Key
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(justCreatedKey.code, true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-xs font-bold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy kèm lời nhắn
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
+            {/* Quick Management List */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EAF0FA]">
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33]">
+                    Danh sách Key đã cấp ({keysList.length})
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Sao chép gửi người dùng, tạm khóa, reset thiết bị hoặc chuyển sang tab &quot;Theo dõi Key&quot; để xem nhật ký chi tiết
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('track-keys')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EEF4FF] text-[#1D4ED8] hover:bg-[#DCE9FF] text-xs font-bold cursor-pointer"
+                  >
+                    <Activity className="w-3.5 h-3.5" /> Mở bảng Theo dõi Key
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingKeys}
+                    onClick={() => loadKeys(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:bg-[#F8FBFF] text-xs font-bold text-[#334155] cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingKeys ? 'animate-spin' : ''}`} /> Làm mới
+                  </button>
+                </div>
+              </div>
+
+              {keysList.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-8 text-center">
+                  <KeyRound className="w-8 h-8 text-[#94A3B8] mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#334155]">Chưa có Key nào được tạo</p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Điền tên người dùng ở form phía trên và nhấn &quot;Tạo Key ngay&quot; để cấp mã truy cập đầu tiên.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#EAF0FA] text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
+                        <th className="py-3 pr-3">Người dùng / Ghi chú</th>
+                        <th className="py-3 px-3">Mã Key</th>
+                        <th className="py-3 px-3">Vai trò</th>
+                        <th className="py-3 px-3">Trạng thái</th>
+                        <th className="py-3 px-3">Hạn dùng</th>
+                        <th className="py-3 px-3">Thiết bị</th>
+                        <th className="py-3 pl-3 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                      {keysList.map((item) => {
+                        const busy = busyKeyId === item.id;
+                        const isAdminRole = item.role === 'admin';
+                        return (
+                          <tr key={item.id} className="hover:bg-[#F8FBFF]/80">
+                            <td className="py-3.5 pr-3">
+                              <div className="font-bold text-[#0F1B33] flex items-center gap-1.5">
+                                {item.isOnline && (
+                                  <span
+                                    title="Đang online"
+                                    className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                                  />
+                                )}
+                                <span>{item.label}</span>
+                              </div>
+                              <p className="text-[11px] text-[#64748B] mt-0.5">
+                                Tạo lúc {formatDateTimeVn(item.createdAt)}
+                              </p>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <div className="inline-flex items-center gap-1.5 bg-[#F1F5FD] border border-[#DCE6F5] rounded-lg px-2.5 py-1">
+                                <span className="font-mono font-extrabold text-[#0B1528] tracking-wide">
+                                  {item.code}
+                                </span>
+                                <button
+                                  type="button"
+                                  title="Sao chép mã Key"
+                                  onClick={() => handleCopyCode(item.code)}
+                                  className="text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              {isAdminRole ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-50 border border-violet-200 text-violet-700 font-extrabold">
+                                  <Shield className="w-3 h-3" /> Admin
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 font-bold">
+                                  <User className="w-3 h-3" /> Người dùng
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3">
+                              {item.effectiveStatus === 'active' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold">
+                                  <CheckCircle2 className="w-3 h-3" /> Hoạt động
+                                </span>
+                              ) : item.effectiveStatus === 'expired' ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-700 font-bold">
+                                  <Clock className="w-3 h-3" /> Hết hạn
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                                  <Ban className="w-3 h-3" /> Đã khóa
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-3 font-semibold text-[#334155]">
+                              {formatExpiryDate(item.expiresAt)}
+                            </td>
+                            <td className="py-3.5 px-3 font-semibold text-[#334155] tabular-nums">
+                              {item.devices.length} / {item.maxDevices > 0 ? item.maxDevices : '∞'}
+                            </td>
+                            <td className="py-3.5 pl-3">
+                              <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleToggleKeyRole(item)}
+                                  title={
+                                    isAdminRole
+                                      ? 'Hạ xuống làm Người dùng thường'
+                                      : 'Đưa lên làm Admin'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold border transition cursor-pointer disabled:opacity-50 ${
+                                    isAdminRole
+                                      ? 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                                      : 'bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100'
+                                  }`}
+                                >
+                                  {isAdminRole ? (
+                                    <>
+                                      <ArrowDownCircle className="w-3.5 h-3.5" /> Hạ xuống User
+                                    </>
+                                  ) : (
+                                    <>
+                                      <ArrowUpCircle className="w-3.5 h-3.5" /> Lên Admin
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleToggleKeyStatus(item)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg font-bold border transition cursor-pointer disabled:opacity-50 ${
+                                    item.status === 'active'
+                                      ? 'bg-white border-amber-200 text-amber-700 hover:bg-amber-50'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  {item.status === 'active' ? (
+                                    <>
+                                      <Lock className="w-3 h-3" /> Khóa
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Unlock className="w-3 h-3" /> Mở lại
+                                    </>
+                                  )}
+                                </button>
+                                {item.devices.length > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    title="Đặt lại danh sách thiết bị đã đăng nhập"
+                                    onClick={() => handleResetKeyDevices(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-[#CBD8EC] text-[#334155] hover:bg-[#F8FBFF] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3 h-3" /> Reset máy
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  title="Xóa Key"
+                                  onClick={() => handleDeleteKey(item)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB 2: THEO DÕI KEY (DEDICATED TRACKING) ==================== */}
+        {activeTab === 'track-keys' && (
+          <div className="space-y-6">
+            {/* 5 KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <KeyRound className="w-3.5 h-3.5 text-[#2563EB]" /> Tổng số Key
+                </p>
+                <p className="text-2xl font-black text-[#0F1B33] tabular-nums mt-1.5">
+                  {keyStats.total}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-emerald-50/80 border border-emerald-200 p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">
+                  <Wifi className="w-3.5 h-3.5" /> Đang Online (&lt;10p)
+                </p>
+                <p className="text-2xl font-black text-emerald-800 tabular-nums mt-1.5 flex items-center gap-2">
+                  {keyStats.online}
+                  {keyStats.online > 0 && (
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  )}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-sky-600" /> Đang hoạt động
+                </p>
+                <p className="text-2xl font-black text-[#1D4ED8] tabular-nums mt-1.5">
+                  {keyStats.active}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <Ban className="w-3.5 h-3.5 text-rose-500" /> Bị khóa / Hết hạn
+                </p>
+                <p className="text-2xl font-black text-rose-600 tabular-nums mt-1.5">
+                  {keyStats.revokedOrExpired}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs col-span-2 lg:col-span-1">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-600" /> Lượt quét AI
+                </p>
+                <p className="text-2xl font-black text-violet-700 tabular-nums mt-1.5">
+                  {keyStats.totalAiScans}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                  {keyStats.totalLogins} lượt đăng nhập
+                </p>
+              </div>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `Tất cả (${keyStats.total})` },
+                      { id: 'online', label: `Đang Online (${keyStats.online})` },
+                      { id: 'active', label: `Hoạt động (${keyStats.active})` },
+                      { id: 'blocked', label: `Khóa / Hết hạn (${keyStats.revokedOrExpired})` },
+                    ] as { id: TrackFilter; label: string }[]
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setTrackFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        trackFilter === f.id
+                          ? 'bg-[#0B1528] text-white'
+                          : 'bg-[#F1F5FD] text-[#475569] hover:bg-[#E2EBFA]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={trackSearch}
+                      onChange={(e) => setTrackSearch(e.target.value)}
+                      placeholder="Tìm tên, mã Key, IP..."
+                      className="pl-8 pr-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-xs w-52"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingKeys}
+                    onClick={() => loadKeys(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingKeys ? 'animate-spin' : ''}`} />
+                    Cập nhật trực tiếp
+                  </button>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-[#64748B] flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5 text-emerald-600" />
+                Bảng theo dõi tự động làm mới mỗi 15 giây — ghi nhận thời gian vào web, trang đang xem, lượt quét AI, IP và thiết bị của từng Key.
+              </div>
+
+              {filteredTrackedKeys.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-8 text-center">
+                  <Activity className="w-8 h-8 text-[#94A3B8] mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#334155]">
+                    Không tìm thấy Key nào phù hợp bộ lọc
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    {keysList.length === 0
+                      ? 'Chuyển sang tab "Tạo & Cấp Key" để tạo Key đầu tiên cho người dùng.'
+                      : 'Thử đổi bộ lọc trạng thái hoặc từ khóa tìm kiếm.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {filteredTrackedKeys.map((item) => {
+                    const expanded = Boolean(expandedLogIds[item.id]);
+                    const busy = busyKeyId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-2xl border p-4 sm:p-5 transition ${
+                          item.isOnline
+                            ? 'bg-emerald-50/35 border-emerald-200'
+                            : item.effectiveStatus !== 'active'
+                              ? 'bg-rose-50/25 border-rose-200/80'
+                              : 'bg-[#F8FBFF]/60 border-[#DCE6F5]'
+                        }`}
+                      >
+                        {/* Top row */}
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-extrabold text-[#0F1B33]">
+                                {item.label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(item.code)}
+                                title="Bấm để sao chép mã Key"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-[#CBD8EC] font-mono text-xs font-bold text-[#1D4ED8] hover:bg-[#EEF4FF] cursor-pointer"
+                              >
+                                {item.code}
+                                <Copy className="w-3 h-3" />
+                              </button>
+                              {item.role === 'admin' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 border border-violet-200 text-violet-700 text-[11px] font-extrabold">
+                                  <Shield className="w-3 h-3" /> Admin
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold">
+                                  <User className="w-3 h-3" /> Người dùng
+                                </span>
+                              )}
+                              {item.isOnline ? (
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-extrabold">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                                  Đang online
+                                </span>
+                              ) : item.effectiveStatus === 'active' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-bold">
+                                  Ngoại tuyến
+                                </span>
+                              ) : item.effectiveStatus === 'expired' ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                                  Hết hạn
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold">
+                                  Đã khóa
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="text-xs text-[#64748B]">
+                              Hoạt động gần nhất:{' '}
+                              <span className="font-bold text-[#0F1B33]">
+                                {formatRelativeTime(item.lastUsedAt)}
+                              </span>{' '}
+                              {item.lastUsedAt && `(${formatDateTimeVn(item.lastUsedAt)})`}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleToggleKeyRole(item)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-50 ${
+                                item.role === 'admin'
+                                  ? 'bg-slate-50 border-slate-300 text-slate-700 hover:bg-slate-100'
+                                  : 'bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100'
+                              }`}
+                            >
+                              {item.role === 'admin' ? (
+                                <>
+                                  <ArrowDownCircle className="w-3.5 h-3.5" /> Hạ xuống User
+                                </>
+                              ) : (
+                                <>
+                                  <ArrowUpCircle className="w-3.5 h-3.5" /> Đưa lên Admin
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleToggleKeyStatus(item)}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-50 ${
+                                item.status === 'active'
+                                  ? 'bg-white border-rose-200 text-rose-600 hover:bg-rose-50'
+                                  : 'bg-emerald-600 border-emerald-600 text-white hover:bg-emerald-700'
+                              }`}
+                            >
+                              {item.status === 'active' ? (
+                                <>
+                                  <Lock className="w-3.5 h-3.5" /> Khóa Key ngay
+                                </>
+                              ) : (
+                                <>
+                                  <Unlock className="w-3.5 h-3.5" /> Mở khóa lại
+                                </>
+                              )}
+                            </button>
+                            {item.devices.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleResetKeyDevices(item)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-[#CBD8EC] text-[#334155] hover:bg-[#F8FBFF] text-xs font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" /> Reset thiết bị
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Telemetry metrics grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
+                          <div className="rounded-xl bg-white border border-[#E2EBF8] px-3 py-2.5">
+                            <p className="text-[11px] font-semibold text-[#64748B]">Trang đang mở / gần nhất</p>
+                            <p className="text-xs font-extrabold text-[#0F1B33] mt-0.5 truncate">
+                              {formatFriendlyPath(item.lastActivePath)}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-white border border-[#E2EBF8] px-3 py-2.5">
+                            <p className="text-[11px] font-semibold text-[#64748B]">Lượt vào &amp; Quét AI</p>
+                            <p className="text-xs font-extrabold text-[#1D4ED8] mt-0.5 tabular-nums">
+                              {item.loginCount} lượt vào • {item.aiScanCount} lượt AI
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-white border border-[#E2EBF8] px-3 py-2.5">
+                            <p className="text-[11px] font-semibold text-[#64748B] flex items-center gap-1">
+                              <MonitorSmartphone className="w-3 h-3" /> Thiết bị &amp; Hạn
+                            </p>
+                            <p className="text-xs font-extrabold text-[#0F1B33] mt-0.5 tabular-nums">
+                              {item.devices.length}/{item.maxDevices > 0 ? item.maxDevices : '∞'} máy •{' '}
+                              {formatExpiryDate(item.expiresAt)}
+                            </p>
+                          </div>
+
+                          <div className="rounded-xl bg-white border border-[#E2EBF8] px-3 py-2.5">
+                            <p className="text-[11px] font-semibold text-[#64748B] flex items-center gap-1">
+                              <Globe className="w-3 h-3" /> IP &amp; Trình duyệt
+                            </p>
+                            <p className="text-xs font-bold text-[#334155] mt-0.5 truncate" title={`${item.lastIp} — ${item.lastUserAgent}`}>
+                              {item.lastIp || '—'} • {parseShortUserAgent(item.lastUserAgent)}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Expandable Activity Log */}
+                        <div className="mt-3 pt-3 border-t border-[#E5EDF8]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLogIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                            }
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:text-[#1D4ED8] cursor-pointer"
+                          >
+                            {expanded ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                            {expanded ? 'Ẩn nhật ký hoạt động' : `Xem nhật ký hoạt động (${item.recentLogs.length} sự kiện gần nhất)`}
+                          </button>
+
+                          {expanded && (
+                            <div className="mt-2.5 rounded-xl bg-white border border-[#E2EBF8] divide-y divide-[#F1F5F9] max-h-60 overflow-y-auto">
+                              {item.recentLogs.length === 0 ? (
+                                <p className="p-3 text-xs text-[#64748B]">
+                                  Key này chưa phát sinh sự kiện hoạt động nào.
+                                </p>
+                              ) : (
+                                item.recentLogs.map((log, idx) => (
+                                  <div
+                                    key={`${log.at}-${idx}`}
+                                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB] shrink-0" />
+                                      <span className="font-bold text-[#0F1B33]">{log.action}</span>
+                                      {log.ip && (
+                                        <span className="text-[11px] font-mono text-[#64748B] bg-[#F8FBFF] px-1.5 py-0.5 rounded">
+                                          {log.ip}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[11px] text-[#64748B] tabular-nums">
+                                      {formatDateTimeVn(log.at)}
+                                    </span>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB 3: ĐÁM MÂY SUPABASE ==================== */}
+        {activeTab === 'cloud' && (
+          <div className="space-y-6">
+            {/* Stats Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-5">
+                <p className="text-xs font-semibold text-[#64748B]">Số ngày đang lưu dữ liệu</p>
+                <p className="text-2xl font-extrabold text-[#0F1B33] tabular-nums mt-1">
+                  {availableDates.length} ngày
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-5">
+                <p className="text-xs font-semibold text-[#64748B]">Bản ghi lịch sử AI</p>
+                <p className="text-2xl font-extrabold text-[#1D4ED8] tabular-nums mt-1">
+                  {db?.scanHistory?.length ?? 0} bản ghi
+                </p>
+              </div>
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-5">
+                <p className="text-xs font-semibold text-[#64748B]">Danh sách Excel theo STT</p>
+                <p className="text-2xl font-extrabold text-emerald-700 tabular-nums mt-1">
+                  {db?.excelFilter?.names?.length ?? 0} tên
+                </p>
+              </div>
+            </div>
+
+            {/* Supabase Cloud Console */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EAF0FA]">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-2xl text-white flex items-center justify-center ${
+                      isConnected ? 'bg-emerald-600' : 'bg-[#2563EB]'
+                    }`}
+                  >
+                    <Cloud className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#0F1B33]">Quản lý Đám mây Supabase</h3>
+                    <p className="text-xs text-[#64748B]">
+                      Chỉ hiển thị trong trang /admin — người dùng thường chỉ thấy dữ liệu được lưu an toàn trong Lịch sử
+                    </p>
+                  </div>
+                </div>
+                <a
+                  href="https://supabase.com/dashboard"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-[#2563EB] hover:underline"
+                >
+                  Mở Supabase Dashboard <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+
+              {isConnected ? (
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-extrabold text-emerald-900">
+                        Đang kết nối Đám mây Supabase
+                      </p>
+                      <p className="text-xs text-emerald-700 font-mono mt-0.5">{adminCloud?.url}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={handlePushNow}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition cursor-pointer disabled:opacity-60"
+                    >
+                      {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                      Đồng bộ ngay
+                    </button>
+                    {adminCloud?.source !== 'env' && (
+                      <button
+                        type="button"
+                        onClick={handleDisconnect}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold transition cursor-pointer"
+                      >
+                        <Unplug className="w-3.5 h-3.5" /> Ngắt
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-[#F6F9FE] border border-[#DCE6F5] p-4 flex items-center gap-2.5 text-xs text-[#475569]">
+                  <CloudOff className="w-4 h-4 shrink-0" />
+                  <span>Hiện đang lưu cục bộ trên máy (db.json). Điền thông tin Supabase bên dưới để kích hoạt lưu đám mây.</span>
+                </div>
+              )}
+
+              {/* SQL Schema Helper */}
+              <div className="rounded-2xl bg-[#F8FBFF] border border-[#DCE6F5] p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#0F1B33]">
+                    <Database className="w-4 h-4 text-emerald-600" />
+                    Mã SQL khởi tạo bảng &amp; Policy RLS trên Supabase
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopySql}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0B1528] text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Sao chép SQL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowSql((v) => !v)}
+                      className="px-3 py-1.5 rounded-xl bg-white border border-[#CBD8EC] text-xs font-bold text-[#334155] cursor-pointer"
+                    >
+                      {showSql ? 'Ẩn SQL' : 'Xem SQL'}
+                    </button>
+                  </div>
+                </div>
+                {showSql && (
+                  <pre className="p-3 rounded-xl bg-[#0B1528] text-sky-100 text-[11px] font-mono overflow-x-auto max-h-52">
+                    {schemaSql}
+                  </pre>
+                )}
+              </div>
+
+              {/* Connect Form */}
+              <form onSubmit={handleConnect} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Supabase Project URL *
+                    </label>
+                    <input
+                      type="url"
+                      required
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="https://xxxxxxxxxxxx.supabase.co"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-emerald-600 outline-none text-sm font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Supabase API Key *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={key}
+                      onChange={(e) => setKey(e.target.value)}
+                      placeholder="sb_publishable_... hoặc eyJhbG..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-emerald-600 outline-none text-sm font-mono"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#334155] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pushLocal}
+                    onChange={(e) => setPushLocal(e.target.checked)}
+                    className="accent-emerald-600 rounded"
+                  />
+                  <span>Đẩy toàn bộ dữ liệu &amp; danh sách tên Excel hiện có lên Supabase ngay khi kết nối</span>
+                </label>
+
+                {cloudError && (
+                  <div className="flex items-start gap-2 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs text-rose-700 font-semibold">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{cloudError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  {connecting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Đang kết nối...
+                    </>
+                  ) : (
+                    <>
+                      <Cloud className="w-4 h-4" /> Lưu cấu hình &amp; Đồng bộ Supabase
+                    </>
+                  )}
+                </button>
+              </form>
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB 4: BẢO MẬT & DỮ LIỆU ==================== */}
+        {activeTab === 'security' && (
+          <div className="space-y-6">
+            {/* Change Admin Password Card (Only Master Admin) */}
+            {authType === 'master' ? (
+              <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+              <div className="flex items-center gap-3 pb-3 border-b border-[#EAF0FA]">
+                <div className="w-10 h-10 rounded-2xl bg-[#0B1528] text-amber-400 flex items-center justify-center">
+                  <KeyRound className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33]">Đổi mật khẩu Admin</h3>
+                  <p className="text-xs text-[#64748B]">
+                    Đổi mật khẩu đăng nhập trang /admin (được mã hóa an toàn bằng scrypt trên máy chủ)
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleChangePassword} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mật khẩu hiện tại
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={currentPass}
+                      onChange={(e) => setCurrentPass(e.target.value)}
+                      placeholder="Nhập mật khẩu cũ..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mật khẩu mới (tối thiểu 4 ký tự)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={newPass}
+                      onChange={(e) => setNewPass(e.target.value)}
+                      placeholder="Nhập mật khẩu Admin mới..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Nhập lại mật khẩu mới
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={confirmPass}
+                      onChange={(e) => setConfirmPass(e.target.value)}
+                      placeholder="Nhập lại lần nữa để xác nhận..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+                </div>
+
+                {passMsg && (
+                  <div
+                    className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold border ${
+                      passMsg.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-rose-50 border-rose-200 text-rose-700'
+                    }`}
+                  >
+                    {passMsg.ok ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{passMsg.text}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={changingPass}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0B1528] hover:bg-[#162747] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  {changingPass ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+                  {changingPass ? 'Đang cập nhật...' : 'Cập nhật mật khẩu Admin'}
+                </button>
+              </form>
+            </section>
+            ) : (
+              <section className="rounded-3xl bg-violet-50/70 border border-violet-200 p-5 flex items-start gap-3">
+                <Shield className="w-5 h-5 text-violet-600 shrink-0 mt-0.5" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-violet-900">
+                    Đang quản trị bằng Key Admin ({adminKeyLabel})
+                  </h3>
+                  <p className="text-xs text-violet-700 mt-0.5">
+                    Chỉ tài khoản Admin gốc (đăng nhập bằng mật khẩu chính) mới có thể đổi mật khẩu quản trị gốc.
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {/* Danger Zone — Reset all days/history */}
+            <section className="rounded-3xl bg-white border border-rose-200 p-6 flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h3 className="text-sm font-extrabold text-rose-700">Vùng nguy hiểm (Chỉ dành cho Admin)</h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Xóa trắng toàn bộ dữ liệu hiệu suất các ngày và lịch sử AI (giữ nguyên danh sách tên Excel).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={clearing}
+                onClick={handleResetAllData}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {clearing ? 'Đang xóa...' : 'Xóa trắng dữ liệu các ngày'}
+              </button>
+            </section>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

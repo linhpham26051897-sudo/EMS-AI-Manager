@@ -1,0 +1,984 @@
+import express from 'express';
+import multer from 'multer';
+import os from 'os';
+import path from 'path';
+import {
+  readDb,
+  readDbAsync,
+  writeDb,
+  createSeedData,
+  ensureDay,
+  getTodayDateStr,
+  normalizeDateStr,
+  formatDateVn,
+  makeId,
+  normalizeName,
+} from '../data/store.js';
+import {
+  clearAllCloudRecords,
+  deleteDayFromSupabase,
+  deleteScanFromSupabase,
+  disconnectCloudCredentials,
+  getCloudStatus,
+  getSchemaSql,
+  insertScanToSupabase,
+  pushFullLocalDbToSupabase,
+  saveCloudCredentials,
+  syncDayToSupabase,
+  syncSettingToSupabase,
+} from '../data/supabaseStorage.js';
+import {
+  checkLoginRateLimit,
+  clearAdminSessionCookie,
+  clearLoginFailures,
+  createAdminSession,
+  destroyAdminSessionFromReq,
+  recordLoginFailure,
+  saveNewAdminPassword,
+  setAdminSessionCookie,
+  verifyAdminPassword,
+  verifyAdminSessionFromReq,
+} from '../data/adminAuth.js';
+import {
+  clearAccessKeyCookie,
+  generateKeyCode,
+  getAccessKeyStore,
+  getClientIp,
+  getKeyEffectiveStatus,
+  normalizeKeyRole,
+  recordKeyActivity,
+  saveAccessKeyStore,
+  setAccessKeyCookie,
+  summarizeUserAgent,
+  validateAndUseKey,
+  verifyAdminKeyFromReq,
+  verifyUserAccessFromReq,
+} from '../data/accessKeys.js';
+import {
+  analyzeImageBatch,
+  analyzeNativeVideo,
+  chatVerifyMedia,
+  extractNamesFromImages,
+  formatFriendlyError,
+  listAvailableVisionModels,
+  runDemoAnalysis,
+} from '../services/geminiService.js';
+
+const router = express.Router();
+
+const memoryUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 20 * 1024 * 1024,
+    files: 40,
+  },
+});
+
+const videoUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '.mp4') || '.mp4';
+      cb(null, `ems-video-${Date.now()}${ext}`);
+    },
+  }),
+  limits: {
+    fileSize: 150 * 1024 * 1024,
+  },
+});
+
+function parseTargetNames(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw.map((x) => String(x).trim()).filter(Boolean);
+  try {
+    const parsed = JSON.parse(String(raw));
+    if (Array.isArray(parsed)) return parsed.map((x) => String(x).trim()).filter(Boolean);
+  } catch {
+    // Fallback newline/comma split
+  }
+  return String(raw)
+    .split(/[\r\n,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+async function requireAdmin(req, res, next) {
+  if (verifyAdminSessionFromReq(req)) {
+    req.adminAuth = { type: 'master', keyInfo: null };
+    return next();
+  }
+  const supplied = String(req.headers['x-admin-password'] || '').trim();
+  if (supplied && verifyAdminPassword(supplied)) {
+    req.adminAuth = { type: 'master', keyInfo: null };
+    return next();
+  }
+  const adminKey = await verifyAdminKeyFromReq(req);
+  if (adminKey.ok) {
+    req.adminAuth = { type: 'key', keyInfo: adminKey.keyInfo };
+    return next();
+  }
+  return res.status(401).json({ error: 'Phiên quản trị không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.' });
+}
+
+async function requireUserOrAdmin(req, res, next) {
+  if (verifyAdminSessionFromReq(req)) {
+    return next();
+  }
+  const access = await verifyUserAccessFromReq(req);
+  if (access.ok) {
+    req.accessKeyInfo = access.keyInfo || null;
+    return next();
+  }
+  return res.status(403).json({
+    error: access.error || 'Yêu cầu nhập Key truy cập từ Admin.',
+    code: 'ACCESS_KEY_REQUIRED',
+    reason: access.reason || 'missing',
+  });
+}
+
+function getPublicCloudBadge() {
+  const st = getCloudStatus();
+  // Never expose Supabase project URL or internal config source to public users
+  return {
+    connected: st.connected,
+  };
+}
+
+router.get('/health', (_req, res) => {
+  res.json({
+    ok: true,
+    hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
+    defaultModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
+    todayDate: getTodayDateStr(),
+    cloud: getPublicCloudBadge(),
+  });
+});
+
+router.get('/admin/session', async (req, res) => {
+  if (verifyAdminSessionFromReq(req)) {
+    return res.json({
+      ok: true,
+      authenticated: true,
+      authType: 'master',
+      keyInfo: null,
+      cloud: getCloudStatus(),
+      schemaSql: getSchemaSql(),
+    });
+  }
+  const adminKey = await verifyAdminKeyFromReq(req);
+  if (adminKey.ok) {
+    return res.json({
+      ok: true,
+      authenticated: true,
+      authType: 'key',
+      keyInfo: adminKey.keyInfo,
+      cloud: getCloudStatus(),
+      schemaSql: getSchemaSql(),
+    });
+  }
+  return res.json({ ok: true, authenticated: false });
+});
+
+router.post('/admin/login', (req, res) => {
+  const ip = req.ip || req.socket?.remoteAddress || 'local';
+  const rate = checkLoginRateLimit(ip);
+  if (rate.blocked) {
+    return res.status(429).json({
+      error: `Nhập sai quá nhiều lần. Vui lòng thử lại sau ${rate.remainSec} giây.`,
+    });
+  }
+
+  const password = String(req.body?.password || '').trim();
+  if (!verifyAdminPassword(password)) {
+    recordLoginFailure(ip);
+    return res.status(401).json({ error: 'Mật khẩu quản trị không chính xác.' });
+  }
+
+  clearLoginFailures(ip);
+  const token = createAdminSession();
+  setAdminSessionCookie(res, token);
+  res.json({
+    ok: true,
+    cloud: getCloudStatus(),
+    schemaSql: getSchemaSql(),
+  });
+});
+
+router.post('/admin/logout', (req, res) => {
+  destroyAdminSessionFromReq(req);
+  clearAdminSessionCookie(res);
+  res.json({ ok: true });
+});
+
+router.post('/admin/change-password', requireAdmin, (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập bằng mật khẩu chính) mới có quyền đổi mật khẩu quản trị gốc.',
+    });
+  }
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (currentPassword !== undefined && !verifyAdminPassword(currentPassword)) {
+      return res.status(401).json({ error: 'Mật khẩu hiện tại không đúng.' });
+    }
+    saveNewAdminPassword(newPassword);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể đổi mật khẩu.' });
+  }
+});
+
+// ================= USER ACCESS KEY ENDPOINTS =================
+router.get('/access/status', async (req, res) => {
+  const store = await getAccessKeyStore();
+  if (verifyAdminSessionFromReq(req)) {
+    return res.json({
+      ok: true,
+      allowed: true,
+      role: 'admin',
+      requireKeyForUsers: store.requireKeyForUsers,
+      keyInfo: null,
+    });
+  }
+  const access = await verifyUserAccessFromReq(req);
+  if (access.ok) {
+    return res.json({
+      ok: true,
+      allowed: true,
+      role: access.mode === 'open' ? 'open' : 'key',
+      requireKeyForUsers: store.requireKeyForUsers,
+      keyInfo: access.keyInfo || null,
+    });
+  }
+  return res.json({
+    ok: true,
+    allowed: false,
+    role: 'guest',
+    requireKeyForUsers: store.requireKeyForUsers,
+    reason: access.reason,
+    error: access.error,
+  });
+});
+
+router.post('/access/login', async (req, res) => {
+  try {
+    const { code, deviceId } = req.body || {};
+    const result = await validateAndUseKey({
+      code,
+      deviceId,
+      req,
+      action: 'Đăng nhập bằng Key',
+    });
+    if (!result.ok) {
+      return res.status(403).json({ error: result.error, reason: result.reason });
+    }
+    setAccessKeyCookie(res, result.keyInfo.code);
+    res.json({ ok: true, keyInfo: result.keyInfo });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi xác thực Key.' });
+  }
+});
+
+router.post('/access/logout', async (req, res) => {
+  await recordKeyActivity(req, 'Đăng xuất Key').catch(() => {});
+  clearAccessKeyCookie(res);
+  res.json({ ok: true });
+});
+
+router.post('/access/ping', async (req, res) => {
+  const pathName = String(req.body?.path || '/');
+  await recordKeyActivity(req, '', { pathName }).catch(() => {});
+  res.json({ ok: true });
+});
+
+// ================= ADMIN KEY MANAGEMENT & TRACKING =================
+router.get('/admin/keys', requireAdmin, async (req, res) => {
+  const forceCloud = req.query.refresh === '1';
+  const store = await getAccessKeyStore(forceCloud);
+  const now = Date.now();
+  const ONLINE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+
+  const enrichedKeys = store.keys.map((k) => {
+    const effectiveStatus = getKeyEffectiveStatus(k);
+    const lastMs = k.lastUsedAt ? new Date(k.lastUsedAt).getTime() : 0;
+    const isOnline = effectiveStatus === 'active' && lastMs > 0 && now - lastMs <= ONLINE_WINDOW_MS;
+    return {
+      ...k,
+      role: normalizeKeyRole(k.role),
+      effectiveStatus,
+      isOnline,
+    };
+  });
+
+  const stats = {
+    total: enrichedKeys.length,
+    active: enrichedKeys.filter((k) => k.effectiveStatus === 'active').length,
+    online: enrichedKeys.filter((k) => k.isOnline).length,
+    admins: enrichedKeys.filter((k) => k.role === 'admin').length,
+    revokedOrExpired: enrichedKeys.filter((k) => k.effectiveStatus !== 'active').length,
+    totalAiScans: enrichedKeys.reduce((acc, k) => acc + (Number(k.aiScanCount) || 0), 0),
+    totalLogins: enrichedKeys.reduce((acc, k) => acc + (Number(k.loginCount) || 0), 0),
+  };
+
+  res.json({
+    ok: true,
+    requireKeyForUsers: store.requireKeyForUsers,
+    keys: enrichedKeys,
+    stats,
+  });
+});
+
+router.put('/admin/keys/settings', requireAdmin, async (req, res) => {
+  const store = await getAccessKeyStore();
+  store.requireKeyForUsers = Boolean(req.body?.requireKeyForUsers);
+  await saveAccessKeyStore(store);
+  res.json({ ok: true, requireKeyForUsers: store.requireKeyForUsers });
+});
+
+router.post('/admin/keys', requireAdmin, async (req, res) => {
+  const {
+    label = '',
+    customCode = '',
+    prefix = 'EMS',
+    expiresAt = '',
+    maxDevices = 1,
+    role = 'user',
+  } = req.body || {};
+  const store = await getAccessKeyStore();
+
+  let code = String(customCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '-');
+  if (!code) {
+    do {
+      code = generateKeyCode(prefix);
+    } while (store.keys.some((k) => k.code.toUpperCase() === code));
+  } else if (store.keys.some((k) => k.code.toUpperCase() === code)) {
+    return res.status(400).json({ error: `Mã Key "${code}" đã tồn tại. Hãy chọn mã khác!` });
+  }
+
+  const now = new Date().toISOString();
+  const newKey = {
+    id: makeId('key'),
+    code,
+    label: String(label || 'Người dùng EMS').trim(),
+    role: normalizeKeyRole(role),
+    status: 'active',
+    expiresAt: /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
+      ? String(expiresAt).trim()
+      : null,
+    maxDevices: Math.max(0, Number(maxDevices) || 0),
+    devices: [],
+    createdAt: now,
+    lastUsedAt: null,
+    lastActivePath: '',
+    lastIp: '',
+    lastUserAgent: '',
+    loginCount: 0,
+    aiScanCount: 0,
+    recentLogs: [],
+  };
+
+  store.keys.unshift(newKey);
+  await saveAccessKeyStore(store);
+  res.json({ ok: true, key: { ...newKey, effectiveStatus: 'active', isOnline: false } });
+});
+
+router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { label, status, role, expiresAt, maxDevices, resetDevices } = req.body || {};
+  const store = await getAccessKeyStore();
+  const idx = store.keys.findIndex((k) => k.id === id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Không tìm thấy Key.' });
+  }
+
+  const target = store.keys[idx];
+  const prevRole = normalizeKeyRole(target.role);
+  if (label !== undefined) target.label = String(label).trim() || target.label;
+  if (status === 'active' || status === 'revoked') target.status = status;
+  if (role === 'admin' || role === 'user') {
+    target.role = role;
+    if (role !== prevRole) {
+      if (!Array.isArray(target.recentLogs)) target.recentLogs = [];
+      target.recentLogs.unshift({
+        at: new Date().toISOString(),
+        action: role === 'admin' ? 'Được nâng quyền lên Admin' : 'Bị hạ quyền xuống Người dùng',
+        ip: getClientIp(req),
+        device: summarizeUserAgent(req.headers['user-agent']),
+      });
+      target.recentLogs = target.recentLogs.slice(0, 20);
+    }
+  }
+  if (expiresAt !== undefined) {
+    target.expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
+      ? String(expiresAt).trim()
+      : null;
+  }
+  if (maxDevices !== undefined) target.maxDevices = Math.max(0, Number(maxDevices) || 0);
+  if (resetDevices) target.devices = [];
+
+  await saveAccessKeyStore(store);
+  res.json({
+    ok: true,
+    key: {
+      ...target,
+      role: normalizeKeyRole(target.role),
+      effectiveStatus: getKeyEffectiveStatus(target),
+    },
+  });
+});
+
+router.delete('/admin/keys/:id', requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const store = await getAccessKeyStore();
+  store.keys = store.keys.filter((k) => k.id !== id);
+  await saveAccessKeyStore(store);
+  res.json({ ok: true });
+});
+
+router.get('/cloud/status', requireAdmin, (_req, res) => {
+  res.json({
+    ok: true,
+    cloud: getCloudStatus(),
+    schemaSql: getSchemaSql(),
+  });
+});
+
+router.post('/cloud/connect', requireAdmin, async (req, res) => {
+  try {
+    const { url, key, pushLocal = true } = req.body || {};
+    const saveRes = await saveCloudCredentials({ url, key });
+    if (!saveRes.ok) {
+      return res.status(400).json({
+        error: saveRes.error,
+        needsSchema: Boolean(saveRes.needsSchema),
+        cloud: getCloudStatus(),
+      });
+    }
+
+    let pushed = null;
+    if (pushLocal) {
+      const localDb = readDb();
+      pushed = await pushFullLocalDbToSupabase(localDb);
+    }
+
+    const db = await readDbAsync();
+    res.json({
+      ok: true,
+      cloud: getCloudStatus(),
+      pushed,
+      db: { ...db, cloud: getPublicCloudBadge() },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể kết nối tới Supabase.',
+      cloud: getCloudStatus(),
+    });
+  }
+});
+
+router.post('/cloud/sync-push', requireAdmin, async (_req, res) => {
+  try {
+    const localDb = readDb();
+    const pushed = await pushFullLocalDbToSupabase(localDb);
+    const db = await readDbAsync();
+    res.json({
+      ok: true,
+      pushed,
+      cloud: getCloudStatus(),
+      db: { ...db, cloud: getPublicCloudBadge() },
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể đồng bộ lên Supabase.',
+      cloud: getCloudStatus(),
+    });
+  }
+});
+
+router.post('/cloud/disconnect', requireAdmin, (_req, res) => {
+  disconnectCloudCredentials();
+  res.json({ ok: true, cloud: getCloudStatus() });
+});
+
+router.get('/models', async (req, res) => {
+  try {
+    const apiKey = req.headers['x-gemini-api-key'] || '';
+    const models = await listAvailableVisionModels(String(apiKey));
+    res.json({ ok: true, models });
+  } catch (err) {
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({ error: formatFriendlyError(err) });
+  }
+});
+
+router.get('/data', requireUserOrAdmin, async (_req, res) => {
+  const db = await readDbAsync();
+  res.json({ ...db, cloud: getPublicCloudBadge() });
+});
+
+router.post('/analyze/frames', requireUserOrAdmin, memoryUpload.array('files', 40), async (req, res) => {
+  try {
+    const files = req.files || [];
+    if (!files.length) {
+      return res.status(400).json({ error: 'Vui lòng tải lên ít nhất 1 hình ảnh hoặc khung hình video.' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body.apiKey || '';
+    const model = req.body.model || '';
+    const customPrompt = req.body.customPrompt || '';
+    const sourceType = req.body.sourceType || 'image';
+    const targetNames = parseTargetNames(req.body.targetNames);
+    const deepHunt = req.body.deepHunt === 'true' || req.body.deepHunt === true;
+    const recordDate = normalizeDateStr(req.body.recordDate);
+
+    const result = await analyzeImageBatch({
+      files,
+      apiKey: String(apiKey),
+      model: String(model),
+      customPrompt: String(customPrompt),
+      sourceType: String(sourceType),
+      targetNames,
+      deepHunt,
+      recordDate,
+    });
+
+    await recordKeyActivity(
+      req,
+      `Quét AI ${sourceType === 'video' ? 'Video' : 'Ảnh'} (${files.length} khung • Ngày ${formatDateVn(recordDate)})`,
+      { incrementAiScan: true, pathName: '/' }
+    ).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /analyze/frames:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'ANALYSIS_ERROR',
+    });
+  }
+});
+
+router.post('/analyze/video', requireUserOrAdmin, videoUpload.single('video'), async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      return res.status(400).json({ error: 'Vui lòng tải lên 1 tệp video (MP4, WebM, MOV).' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body.apiKey || '';
+    const model = req.body.model || '';
+    const customPrompt = req.body.customPrompt || '';
+    const targetNames = parseTargetNames(req.body.targetNames);
+    const recordDate = normalizeDateStr(req.body.recordDate);
+
+    const result = await analyzeNativeVideo({
+      filePath: file.path,
+      mimeType: file.mimetype,
+      apiKey: String(apiKey),
+      model: String(model),
+      customPrompt: String(customPrompt),
+      targetNames,
+      recordDate,
+    });
+
+    await recordKeyActivity(
+      req,
+      `Quét AI Video nguyên bản (Ngày ${formatDateVn(recordDate)})`,
+      { incrementAiScan: true, pathName: '/' }
+    ).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /analyze/video:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'ANALYSIS_ERROR',
+    });
+  }
+});
+
+router.post('/analyze/demo', requireUserOrAdmin, (req, res) => {
+  const { fileName, mediaType, targetNames, recordDate } = req.body || {};
+  const result = runDemoAnalysis({
+    fileName: fileName || 'ems-hieu-suat-mau.jpg',
+    mediaType: mediaType || 'image',
+    targetNames: parseTargetNames(targetNames),
+    recordDate: normalizeDateStr(recordDate),
+  });
+  res.json({ ok: true, result });
+});
+
+router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
+  const { enabled, fileName, columnName, names } = req.body || {};
+  const db = await readDbAsync();
+  const cleanNames = Array.from(
+    new Set(parseTargetNames(names).map((n) => n.trim()).filter(Boolean))
+  );
+  db.excelFilter = {
+    enabled: Boolean(enabled),
+    fileName: String(fileName || ''),
+    columnName: String(columnName || ''),
+    names: cleanNames,
+  };
+  writeDb(db);
+  await syncSettingToSupabase('excel_filter', db.excelFilter);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.post('/excel-filter/extract-names', requireUserOrAdmin, memoryUpload.array('files', 10), async (req, res) => {
+  try {
+    const files = req.files || [];
+    if (!files.length) {
+      return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 ảnh chụp danh sách tên.' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body.apiKey || '';
+    const model = req.body.model || '';
+    const result = await extractNamesFromImages({
+      files,
+      apiKey: String(apiKey),
+      model: String(model),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    console.error('Lỗi /excel-filter/extract-names:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'EXTRACT_NAMES_ERROR',
+    });
+  }
+});
+
+router.post('/chat/verify', requireUserOrAdmin, memoryUpload.array('files', 16), async (req, res) => {
+  try {
+    const question = String(req.body.question || '').trim();
+    if (!question) {
+      return res.status(400).json({ error: 'Vui lòng nhập câu hỏi hoặc tên cần AI kiểm tra.' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body.apiKey || '';
+    const model = req.body.model || '';
+    const files = req.files || [];
+
+    let history = [];
+    let frameIndices = [];
+    let excelNames = [];
+    try {
+      if (req.body.history) history = JSON.parse(String(req.body.history));
+    } catch {
+      history = [];
+    }
+    try {
+      if (req.body.frameIndices) frameIndices = JSON.parse(String(req.body.frameIndices));
+    } catch {
+      frameIndices = [];
+    }
+    excelNames = parseTargetNames(req.body.excelNames);
+
+    const result = await chatVerifyMedia({
+      files,
+      frameIndices,
+      question,
+      history,
+      excelNames,
+      apiKey: String(apiKey),
+      model: String(model),
+    });
+
+    await recordKeyActivity(req, 'Chat AI kiểm tra dữ liệu', { pathName: '/' }).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /chat/verify:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'CHAT_VERIFY_ERROR',
+    });
+  }
+});
+
+router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
+  try {
+    const {
+      recordDate,
+      mode = 'merge',
+      fileName = 'AI Scan',
+      mediaType = 'image',
+      scanId = '',
+      result,
+    } = req.body || {};
+
+    if (!result) {
+      return res.status(400).json({ error: 'Thiếu dữ liệu kết quả phân tích.' });
+    }
+
+    const db = await readDbAsync();
+    const dateKey = normalizeDateStr(recordDate);
+    const now = new Date().toISOString();
+    const dayBucket = ensureDay(db, dateKey);
+
+    db.organization.lastUpdated = now;
+    dayBucket.updatedAt = now;
+
+    if (result.overview) {
+      for (const k of ['caCuu', 'caBang', 'vienPhi', 'gioTruc']) {
+        if (
+          result.overview[k] !== null &&
+          result.overview[k] !== undefined &&
+          !Number.isNaN(Number(result.overview[k]))
+        ) {
+          dayBucket.overview[k] = Number(result.overview[k]);
+        }
+      }
+    }
+
+    const incomingStaff = Array.isArray(result.staff) ? result.staff : [];
+    const sourceLabel = `AI Ngày ${formatDateVn(dateKey)} (${mediaType === 'video' ? 'Video' : 'Ảnh'}: ${fileName})`;
+
+    if (mode === 'replace') {
+      dayBucket.staff = incomingStaff.map((s) => ({
+        id: makeId('staff'),
+        hoTen: String(s.hoTen || '').trim(),
+        gioCoLuong: Number(s.gioCoLuong) || 0,
+        caCuu: Number(s.caCuu) || 0,
+        caBang: Number(s.caBang) || 0,
+        vienPhi: Number(s.vienPhi) || 0,
+        cuoc911: Number(s.cuoc911) || 0,
+        diem: Number(s.diem) || 0,
+        ghiChu: String(s.ghiChu || ''),
+        nguon: sourceLabel,
+        updatedAt: now,
+      }));
+    } else {
+      const existingByName = new Map(dayBucket.staff.map((s) => [normalizeName(s.hoTen), s]));
+      for (const s of incomingStaff) {
+        const cleanName = String(s.hoTen || '').trim();
+        if (!cleanName) continue;
+        const key = normalizeName(cleanName);
+        const prev = existingByName.get(key);
+        if (prev) {
+          existingByName.set(key, {
+            ...prev,
+            hoTen: cleanName,
+            gioCoLuong: Number(s.gioCoLuong) || 0,
+            caCuu: Number(s.caCuu) || 0,
+            caBang: Number(s.caBang) || 0,
+            vienPhi: Number(s.vienPhi) || 0,
+            cuoc911: Number(s.cuoc911) || 0,
+            diem: Number(s.diem) || 0,
+            ghiChu: String(s.ghiChu || prev.ghiChu || ''),
+            nguon: sourceLabel,
+            updatedAt: now,
+          });
+        } else {
+          existingByName.set(key, {
+            id: makeId('staff'),
+            hoTen: cleanName,
+            gioCoLuong: Number(s.gioCoLuong) || 0,
+            caCuu: Number(s.caCuu) || 0,
+            caBang: Number(s.caBang) || 0,
+            vienPhi: Number(s.vienPhi) || 0,
+            cuoc911: Number(s.cuoc911) || 0,
+            diem: Number(s.diem) || 0,
+            ghiChu: String(s.ghiChu || ''),
+            nguon: sourceLabel,
+            updatedAt: now,
+          });
+        }
+      }
+      dayBucket.staff = Array.from(existingByName.values());
+    }
+
+    dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
+
+    const existingHistory = Array.isArray(db.scanHistory) ? db.scanHistory : [];
+    const DEDUPE_WINDOW_MS = 30 * 60 * 1000; // 30 minutes
+    const cleanScanId = String(scanId || '').trim();
+    const matchedExisting = existingHistory.find((item) => {
+      if (cleanScanId && item.id === cleanScanId) return true;
+      const sameKey =
+        item.recordDate === dateKey &&
+        String(item.fileName || '') === String(fileName || '') &&
+        String(item.mediaType || '') === String(mediaType || '');
+      if (!sameKey) return false;
+      const ageMs = Math.abs(Date.now() - new Date(item.createdAt || 0).getTime());
+      return !Number.isNaN(ageMs) && ageMs <= DEDUPE_WINDOW_MS;
+    });
+
+    const scanEntry = {
+      id: matchedExisting ? matchedExisting.id : makeId('scan'),
+      createdAt: now,
+      recordDate: dateKey,
+      mediaType,
+      fileName,
+      saveMode: mode,
+      modelUsed: result.modelUsed || 'Gemini Vision',
+      summary: result.summary || `Dữ liệu ngày ${formatDateVn(dateKey)}`,
+      detailedDescription: result.detailedDescription || '',
+      detectedItems: result.detectedItems || [],
+      overview: {
+        caCuu: dayBucket.overview.caCuu,
+        caBang: dayBucket.overview.caBang,
+        vienPhi: dayBucket.overview.vienPhi,
+        gioTruc: dayBucket.overview.gioTruc,
+      },
+      staffSnapshot: incomingStaff.map((s) => ({
+        hoTen: String(s.hoTen || '').trim(),
+        gioCoLuong: Number(s.gioCoLuong) || 0,
+        caCuu: Number(s.caCuu) || 0,
+        caBang: Number(s.caBang) || 0,
+        vienPhi: Number(s.vienPhi) || 0,
+        cuoc911: Number(s.cuoc911) || 0,
+        diem: Number(s.diem) || 0,
+        ghiChu: String(s.ghiChu || ''),
+      })),
+      extractedCount: incomingStaff.length,
+    };
+
+    const remainingHistory = existingHistory.filter((item) => item.id !== scanEntry.id);
+    db.scanHistory = [scanEntry, ...remainingHistory].slice(0, 100);
+    writeDb(db);
+
+    await Promise.all([
+      syncDayToSupabase(dayBucket),
+      insertScanToSupabase(scanEntry),
+      syncSettingToSupabase('organization', db.organization),
+      recordKeyActivity(
+        req,
+        `Lưu hiệu suất Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
+      ),
+    ]);
+
+    res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() }, scanEntry, recordDate: dateKey });
+  } catch (err) {
+    console.error('Lỗi /records/apply:', err);
+    res.status(500).json({ error: 'Không thể lưu dữ liệu trích xuất.' });
+  }
+});
+
+router.post('/staff', requireUserOrAdmin, async (req, res) => {
+  const { recordDate, staff } = req.body || {};
+  if (!staff || !String(staff.hoTen || '').trim()) {
+    return res.status(400).json({ error: 'Vui lòng nhập họ tên nhân sự.' });
+  }
+  const db = await readDbAsync();
+  const dateKey = normalizeDateStr(recordDate);
+  const dayBucket = ensureDay(db, dateKey);
+  const now = new Date().toISOString();
+
+  const record = {
+    id: makeId('staff'),
+    hoTen: String(staff.hoTen).trim(),
+    gioCoLuong: Number(staff.gioCoLuong) || 0,
+    caCuu: Number(staff.caCuu) || 0,
+    caBang: Number(staff.caBang) || 0,
+    vienPhi: Number(staff.vienPhi) || 0,
+    cuoc911: Number(staff.cuoc911) || 0,
+    diem: Number(staff.diem) || 0,
+    ghiChu: String(staff.ghiChu || ''),
+    nguon: `Nhập thủ công (${formatDateVn(dateKey)})`,
+    updatedAt: now,
+  };
+
+  dayBucket.staff.push(record);
+  dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
+  dayBucket.updatedAt = now;
+  db.organization.lastUpdated = now;
+  writeDb(db);
+  await syncDayToSupabase(dayBucket);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() }, record });
+});
+
+router.put('/staff/:id', requireUserOrAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { recordDate, updates = {} } = req.body || {};
+  const db = await readDbAsync();
+  const dateKey = normalizeDateStr(recordDate);
+  const dayBucket = ensureDay(db, dateKey);
+  const idx = dayBucket.staff.findIndex((s) => s.id === id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Không tìm thấy nhân sự.' });
+  }
+
+  const prev = dayBucket.staff[idx];
+  dayBucket.staff[idx] = {
+    ...prev,
+    hoTen: updates.hoTen !== undefined ? String(updates.hoTen).trim() : prev.hoTen,
+    gioCoLuong: updates.gioCoLuong !== undefined ? Number(updates.gioCoLuong) || 0 : prev.gioCoLuong,
+    caCuu: updates.caCuu !== undefined ? Number(updates.caCuu) || 0 : prev.caCuu,
+    caBang: updates.caBang !== undefined ? Number(updates.caBang) || 0 : prev.caBang,
+    vienPhi: updates.vienPhi !== undefined ? Number(updates.vienPhi) || 0 : prev.vienPhi,
+    cuoc911: updates.cuoc911 !== undefined ? Number(updates.cuoc911) || 0 : prev.cuoc911,
+    diem: updates.diem !== undefined ? Number(updates.diem) || 0 : prev.diem,
+    ghiChu: updates.ghiChu !== undefined ? String(updates.ghiChu) : prev.ghiChu,
+    updatedAt: new Date().toISOString(),
+  };
+
+  dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
+  dayBucket.updatedAt = new Date().toISOString();
+  writeDb(db);
+  await syncDayToSupabase(dayBucket);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.delete('/staff/:id', requireUserOrAdmin, async (req, res) => {
+  const { id } = req.params;
+  const dateKey = normalizeDateStr(req.query.date);
+  const db = await readDbAsync();
+  const dayBucket = ensureDay(db, dateKey);
+  dayBucket.staff = dayBucket.staff.filter((s) => s.id !== id);
+  dayBucket.updatedAt = new Date().toISOString();
+  writeDb(db);
+  await syncDayToSupabase(dayBucket);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.put('/overview/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const { overview = {} } = req.body || {};
+  const db = await readDbAsync();
+  const dayBucket = ensureDay(db, dateKey);
+
+  for (const k of ['caCuu', 'caBang', 'vienPhi', 'gioTruc']) {
+    if (overview[k] !== undefined) {
+      dayBucket.overview[k] = Number(overview[k]) || 0;
+    }
+  }
+  dayBucket.updatedAt = new Date().toISOString();
+  db.organization.lastUpdated = new Date().toISOString();
+  writeDb(db);
+  await syncDayToSupabase(dayBucket);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.delete('/days/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const db = await readDbAsync();
+  if (db.days && db.days[dateKey]) {
+    delete db.days[dateKey];
+  }
+  writeDb(db);
+  await deleteDayFromSupabase(dateKey);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.delete('/scans/:id', requireUserOrAdmin, async (req, res) => {
+  const db = await readDbAsync();
+  db.scanHistory = (db.scanHistory || []).filter((s) => s.id !== req.params.id);
+  writeDb(db);
+  await deleteScanFromSupabase(req.params.id);
+  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+});
+
+router.post('/reset-sample', requireAdmin, async (_req, res) => {
+  const prev = await readDbAsync();
+  const empty = createSeedData(prev.excelFilter || null);
+  writeDb(empty);
+  await clearAllCloudRecords(prev.excelFilter || null);
+  res.json({ ok: true, db: { ...empty, cloud: getPublicCloudBadge() } });
+});
+
+export default router;

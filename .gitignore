@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+server/node_modules/
+client/node_modules/
+
+# Build output
+client/dist/
+
+# Secrets & local runtime data (Supabase Cloud stores live data in production)
+.env
+.env.*
+server/.env
+server/.env.*
+client/.env
+client/.env.*
+server/src/data/cloud-config.json
+server/src/data/admin-config.json
+server/src/data/access-keys.json
+server/src/data/db.json
+
+# OS & Logs
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

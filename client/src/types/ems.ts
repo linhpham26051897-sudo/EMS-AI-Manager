@@ -1,0 +1,174 @@
+export interface StaffRecord {
+  id: string;
+  hoTen: string;
+  gioCoLuong: number;
+  caCuu: number;
+  caBang: number;
+  vienPhi: number;
+  cuoc911: number;
+  diem: number;
+  ghiChu?: string;
+  nguon?: string;
+  updatedAt?: string;
+}
+
+export interface OverviewMetrics {
+  caCuu: number;
+  caBang: number;
+  vienPhi: number;
+  gioTruc: number;
+}
+
+export interface DayData {
+  date: string; // YYYY-MM-DD
+  overview: OverviewMetrics;
+  staff: StaffRecord[];
+  updatedAt?: string;
+}
+
+export interface ScanHistoryItem {
+  id: string;
+  createdAt: string;
+  recordDate: string; // YYYY-MM-DD
+  mediaType: 'image' | 'video';
+  fileName: string;
+  saveMode?: 'merge' | 'replace';
+  modelUsed: string;
+  summary: string;
+  detailedDescription: string;
+  detectedItems: string[];
+  overview?: OverviewMetrics;
+  staffSnapshot?: AIExtractedStaff[];
+  extractedCount: number;
+}
+
+export interface ExcelFilterConfig {
+  enabled: boolean;
+  fileName: string;
+  columnName: string;
+  names: string[];
+}
+
+export interface CloudStatus {
+  provider: 'supabase' | 'local';
+  configured: boolean;
+  connected: boolean;
+  url: string;
+  source: 'env' | 'ui' | 'none';
+  lastError: string | null;
+}
+
+export interface EmsDatabase {
+  organization: {
+    agency: string;
+    department: string;
+    lastUpdated: string;
+  };
+  excelFilter: ExcelFilterConfig;
+  days: Record<string, DayData>;
+  scanHistory: ScanHistoryItem[];
+  cloud?: CloudStatus;
+}
+
+export interface AIExtractedStaff {
+  hoTen: string;
+  videoName?: string;
+  matchType?: 'exact' | 'fuzzy';
+  gioCoLuong: number;
+  caCuu: number;
+  caBang: number;
+  vienPhi: number;
+  cuoc911: number;
+  diem: number;
+  ghiChu?: string;
+  verified?: boolean;
+  verifyNote?: string;
+}
+
+export interface AIAnalysisResult {
+  modelUsed: string;
+  framesAnalyzed: number | null;
+  summary: string;
+  detailedDescription: string;
+  detectedItems: string[];
+  screenTab?: 'today' | 'week' | 'month' | 'unknown';
+  detectedDate?: string; // YYYY-MM-DD if found on screen
+  overview: {
+    caCuu: number | null;
+    caBang: number | null;
+    vienPhi: number | null;
+    gioTruc: number | null;
+  };
+  staff: AIExtractedStaff[];
+  excelFilterApplied?: boolean;
+  missingTargetNames?: string[];
+  unmatchedCandidates?: AIExtractedStaff[];
+  ignoredCount?: number;
+}
+
+export interface HealthStatus {
+  ok: boolean;
+  hasServerApiKey: boolean;
+  defaultModel: string;
+  todayDate?: string;
+  cloud?: CloudStatus;
+}
+
+export interface AvailableModelInfo {
+  id: string;
+  displayName: string;
+}
+
+export interface AccessKeyLogItem {
+  at: string;
+  action: string;
+  ip: string;
+  device: string;
+}
+
+export interface AccessKeyItem {
+  id: string;
+  code: string;
+  label: string;
+  role: 'user' | 'admin';
+  status: 'active' | 'revoked';
+  effectiveStatus: 'active' | 'revoked' | 'expired';
+  isOnline: boolean;
+  expiresAt: string | null;
+  maxDevices: number;
+  devices: string[];
+  createdAt: string;
+  lastUsedAt: string | null;
+  lastActivePath: string;
+  lastIp: string;
+  lastUserAgent: string;
+  loginCount: number;
+  aiScanCount: number;
+  recentLogs: AccessKeyLogItem[];
+}
+
+export interface AccessKeyStats {
+  total: number;
+  active: number;
+  online: number;
+  admins?: number;
+  revokedOrExpired: number;
+  totalAiScans: number;
+  totalLogins: number;
+}
+
+export interface UserAccessStatus {
+  ok: boolean;
+  allowed: boolean;
+  role: 'admin' | 'key' | 'open' | 'guest';
+  requireKeyForUsers: boolean;
+  keyInfo?: {
+    id: string;
+    code: string;
+    label: string;
+    role?: 'user' | 'admin';
+    expiresAt: string | null;
+  } | null;
+  reason?: string;
+  error?: string;
+}

@@ -1,0 +1,18 @@
+{
+  "name": "ems-ai-manager",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Web quản lý ngành EMS tích hợp AI xem video & hình ảnh trích xuất hiệu suất, ca cứu và băng gạc",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c blue,green \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server run start",
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
