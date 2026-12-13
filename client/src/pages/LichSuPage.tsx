@@ -19,9 +19,90 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
-import type { ScanHistoryItem } from '../types/ems';
+import type { AIExtractedStaff, ScanHistoryItem } from '../types/ems';
 import { buildExcelTsvCopy, exportStaffToExcel } from '../utils/excel';
 import { formatDateVn, formatMoney, formatNumber, getTodayDateStr } from '../utils/format';
+
+function normalizeKey(s: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+interface AlignedHistoryRow {
+  stt: number;
+  missing: boolean;
+  row: AIExtractedStaff;
+}
+
+function buildAlignedHistoryRows(
+  snapshot: AIExtractedStaff[],
+  excelNames: string[]
+): AlignedHistoryRow[] {
+  if (!snapshot.length) return [];
+  if (!excelNames.length) {
+    return snapshot.map((row, idx) => ({
+      stt: idx + 1,
+      missing:
+        row.caCuu === 0 &&
+        row.caBang === 0 &&
+        row.gioCoLuong === 0 &&
+        row.vienPhi === 0 &&
+        row.cuoc911 === 0 &&
+        row.diem === 0 &&
+        Boolean(row.ghiChu?.includes('Chưa thấy')),
+      row,
+    }));
+  }
+
+  const byKey = new Map(snapshot.map((r) => [normalizeKey(r.hoTen), r]));
+  const usedKeys = new Set<string>();
+  const rows: AlignedHistoryRow[] = excelNames.map((targetName, idx) => {
+    const k = normalizeKey(targetName);
+    const found = byKey.get(k);
+    if (found) {
+      usedKeys.add(k);
+      const isZeroMissing =
+        found.caCuu === 0 &&
+        found.caBang === 0 &&
+        found.gioCoLuong === 0 &&
+        found.vienPhi === 0 &&
+        found.cuoc911 === 0 &&
+        found.diem === 0 &&
+        Boolean(found.ghiChu?.includes('Chưa thấy'));
+      return {
+        stt: idx + 1,
+        missing: isZeroMissing,
+        row: { ...found, hoTen: targetName },
+      };
+    }
+    return {
+      stt: idx + 1,
+      missing: true,
+      row: {
+        hoTen: targetName,
+        gioCoLuong: 0,
+        caCuu: 0,
+        caBang: 0,
+        vienPhi: 0,
+        cuoc911: 0,
+        diem: 0,
+        ghiChu: 'Chưa thấy trên video (0)',
+      },
+    };
+  });
+
+  for (const extra of snapshot) {
+    const k = normalizeKey(extra.hoTen);
+    if (!usedKeys.has(k)) {
+      rows.push({ stt: rows.length + 1, missing: false, row: extra });
+    }
+  }
+
+  return rows;
+}
 
 export function LichSuPage() {
   const { db, availableDates, setSelectedDate, applyAnalysis, deleteScan, showToast } = useEmsData();
@@ -35,6 +116,10 @@ export function LichSuPage() {
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const history = db?.scanHistory || [];
+  const activeExcelNames = useMemo(
+    () => (db?.excelFilter?.enabled && db.excelFilter.names.length > 0 ? db.excelFilter.names : []),
+    [db?.excelFilter]
+  );
 
   const todayCount = useMemo(
     () => history.filter((item) => item.recordDate === today).length,
@@ -70,14 +155,15 @@ export function LichSuPage() {
   };
 
   const handleRestoreSnapshot = async (item: ScanHistoryItem) => {
-    const snapshot = item.staffSnapshot || [];
-    if (!snapshot.length) {
+    const rawSnapshot = item.staffSnapshot || [];
+    if (!rawSnapshot.length) {
       showToast('Bản ghi cũ này chưa lưu chi tiết bảng nhân sự để khôi phục.');
       return;
     }
+    const aligned = buildAlignedHistoryRows(rawSnapshot, activeExcelNames).map((x) => x.row);
     if (
       !window.confirm(
-        `Khôi phục lại bảng hiệu suất gồm ${snapshot.length} nhân sự từ lần chạy "${item.fileName}" về Ngày ${formatDateVn(
+        `Khôi phục lại bảng hiệu suất gồm ${aligned.length} nhân sự từ lần chạy "${item.fileName}" về Ngày ${formatDateVn(
           item.recordDate
         )}?`
       )
@@ -98,7 +184,7 @@ export function LichSuPage() {
           detailedDescription: item.detailedDescription,
           detectedItems: item.detectedItems || [],
           overview: item.overview || { caCuu: null, caBang: null, vienPhi: null, gioTruc: null },
-          staff: snapshot,
+          staff: aligned,
         },
       });
     } finally {
@@ -116,8 +202,9 @@ export function LichSuPage() {
       filename: `ems-lich-su-${item.recordDate}-${item.id.slice(-4)}.xlsx`,
       mode: 'hieu-suat',
       staff: rows,
+      excelTargetNames: activeExcelNames,
     });
-    showToast(`Đã xuất Excel lần chạy ngày ${formatDateVn(item.recordDate)}!`);
+    showToast(`Đã xuất Excel lần chạy ngày ${formatDateVn(item.recordDate)} đủ ${activeExcelNames.length || rows.length} STT!`);
   };
 
   const handleCopyRunTsv = (item: ScanHistoryItem) => {
@@ -129,6 +216,7 @@ export function LichSuPage() {
     const tsv = buildExcelTsvCopy({
       mode: 'hieu-suat',
       staff: rows,
+      excelTargetNames: activeExcelNames,
       includeHeader: true,
     });
     navigator.clipboard.writeText(tsv);
@@ -258,6 +346,8 @@ export function LichSuPage() {
           filteredHistory.map((item, idx) => {
             const expanded = isExpanded(item, idx);
             const snapshot = item.staffSnapshot || [];
+            const alignedRows = buildAlignedHistoryRows(snapshot, activeExcelNames);
+            const displayCount = alignedRows.length || item.extractedCount;
             return (
               <article
                 key={item.id}
@@ -297,7 +387,7 @@ export function LichSuPage() {
                       </span>
                       <span className="inline-flex items-center gap-1 font-semibold text-[#0F1B33]">
                         <Users className="w-3.5 h-3.5 text-[#2563EB]" />
-                        {item.extractedCount} nhân sự
+                        {displayCount} nhân sự
                       </span>
                       <span className="text-[11px] px-2 py-0.5 rounded bg-white border border-[#DCE6F5] font-semibold">
                         {item.modelUsed}
@@ -416,7 +506,7 @@ export function LichSuPage() {
                       </div>
                     )}
 
-                    {snapshot.length > 0 ? (
+                    {alignedRows.length > 0 ? (
                       <div className="overflow-x-auto rounded-2xl border border-[#E5EDF8]">
                         <table className="w-full text-sm text-left">
                           <thead className="bg-[#F4F8FD] text-xs font-bold text-[#5E7290]">
@@ -432,29 +522,45 @@ export function LichSuPage() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#EDF2FA]">
-                            {snapshot.map((row, rIdx) => (
-                              <tr key={`${row.hoTen}-${rIdx}`} className="hover:bg-[#F8FBFF]">
+                            {alignedRows.map((entry) => (
+                              <tr
+                                key={`${entry.row.hoTen}-${entry.stt}`}
+                                className={
+                                  entry.missing
+                                    ? 'bg-amber-50/60 hover:bg-amber-50'
+                                    : 'hover:bg-[#F8FBFF]'
+                                }
+                              >
                                 <td className="px-3 py-2.5 text-center text-xs font-extrabold text-[#1D4ED8] tabular-nums">
-                                  {rIdx + 1}
+                                  {entry.stt}
                                 </td>
-                                <td className="px-4 py-2.5 font-bold text-[#0F1B33]">{row.hoTen}</td>
+                                <td className="px-4 py-2.5 font-bold text-[#0F1B33]">
+                                  <span className="inline-flex items-center gap-2">
+                                    <span>{entry.row.hoTen}</span>
+                                    {entry.missing && (
+                                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                        Chưa thấy
+                                      </span>
+                                    )}
+                                  </span>
+                                </td>
                                 <td className="px-3 py-2.5 text-center tabular-nums text-[#334155]">
-                                  {row.gioCoLuong}
+                                  {entry.row.gioCoLuong}
                                 </td>
                                 <td className="px-3 py-2.5 text-center font-bold text-rose-600 tabular-nums">
-                                  {formatNumber(row.caCuu)}
+                                  {formatNumber(entry.row.caCuu)}
                                 </td>
                                 <td className="px-3 py-2.5 text-center font-bold text-emerald-700 tabular-nums">
-                                  {formatNumber(row.caBang)}
+                                  {formatNumber(entry.row.caBang)}
                                 </td>
                                 <td className="px-4 py-2.5 text-right font-semibold text-[#0F1B33] tabular-nums">
-                                  {formatMoney(row.vienPhi)}
+                                  {formatMoney(entry.row.vienPhi)}
                                 </td>
                                 <td className="px-3 py-2.5 text-center tabular-nums text-[#334155]">
-                                  {formatNumber(row.cuoc911)}
+                                  {formatNumber(entry.row.cuoc911)}
                                 </td>
                                 <td className="px-4 py-2.5 text-center font-extrabold text-[#1D4ED8] tabular-nums">
-                                  {formatNumber(row.diem)}
+                                  {formatNumber(entry.row.diem)}
                                 </td>
                               </tr>
                             ))}

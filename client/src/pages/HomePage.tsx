@@ -30,6 +30,7 @@ import {
   MessageSquareText,
   Crop,
   CalendarDays,
+  X,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { AIAnalysisResult, AIExtractedStaff } from '../types/ems';
@@ -193,6 +194,71 @@ function mergeBatchAnalysisResults(
   };
 }
 
+const HOME_WORKSPACE_SS_KEY = 'ems_ai_home_workspace_v1';
+
+interface SavedHomeWorkspace {
+  analysisResult: AIAnalysisResult | null;
+  editableStaff: AIExtractedStaff[];
+  recordDate: string;
+  dateAutoDetectedFrom: string | null;
+  saveMode: 'merge' | 'replace';
+  lastSavedScanId: string | null;
+  lastFileName: string;
+  lastMediaType: 'image' | 'video';
+}
+
+function loadSavedWorkspace(): SavedHomeWorkspace | null {
+  try {
+    const raw = sessionStorage.getItem(HOME_WORKSPACE_SS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as SavedHomeWorkspace;
+  } catch {
+    return null;
+  }
+}
+
+function buildFullStaffForSave(
+  staffList: AIExtractedStaff[],
+  excelTargetNames: string[]
+): AIExtractedStaff[] {
+  const cleanStaff = staffList.filter((s) => s.hoTen.trim().length > 0);
+  if (!excelTargetNames.length) return cleanStaff;
+
+  const byKey = new Map(cleanStaff.map((s) => [normalizeKey(s.hoTen), s]));
+  const usedKeys = new Set<string>();
+
+  const ordered: AIExtractedStaff[] = excelTargetNames.map((targetName) => {
+    const k = normalizeKey(targetName);
+    const found = byKey.get(k);
+    if (found) {
+      usedKeys.add(k);
+      return { ...found, hoTen: targetName };
+    }
+    return {
+      hoTen: targetName,
+      gioCoLuong: 0,
+      caCuu: 0,
+      caBang: 0,
+      vienPhi: 0,
+      cuoc911: 0,
+      diem: 0,
+      ghiChu: 'Chưa thấy trên video (0)',
+    };
+  });
+
+  // Preserve any extra manually-added rows not in Excel list
+  for (const extra of cleanStaff) {
+    const k = normalizeKey(extra.hoTen);
+    if (!usedKeys.has(k)) {
+      ordered.push(extra);
+    }
+  }
+
+  return ordered;
+}
+
 export function HomePage() {
   const {
     db,
@@ -209,9 +275,15 @@ export function HomePage() {
   } = useEmsData();
   const navigate = useNavigate();
 
+  const initialSaved = useRef<SavedHomeWorkspace | null>(loadSavedWorkspace()).current;
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [mediaType, setMediaType] = useState<'image' | 'video' | null>(null);
+  const [lastFileName, setLastFileName] = useState<string>(initialSaved?.lastFileName || '');
+  const [lastMediaType, setLastMediaType] = useState<'image' | 'video'>(
+    initialSaved?.lastMediaType || 'image'
+  );
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [videoMode, setVideoMode] = useState<'frames' | 'native'>('frames');
   const [frameInterval, setFrameInterval] = useState<number>(1.0);
@@ -231,13 +303,23 @@ export function HomePage() {
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [analysisResult, setAnalysisResult] = useState<AIAnalysisResult | null>(null);
-  const [editableStaff, setEditableStaff] = useState<AIExtractedStaff[]>([]);
-  const [recordDate, setRecordDate] = useState<string>(selectedDate);
-  const [dateAutoDetectedFrom, setDateAutoDetectedFrom] = useState<string | null>(null);
-  const [saveMode, setSaveMode] = useState<'merge' | 'replace'>('replace');
+  const [analysisResult, setAnalysisResult] = useState<AIAnalysisResult | null>(
+    initialSaved?.analysisResult || null
+  );
+  const [editableStaff, setEditableStaff] = useState<AIExtractedStaff[]>(
+    initialSaved?.editableStaff || []
+  );
+  const [recordDate, setRecordDate] = useState<string>(initialSaved?.recordDate || selectedDate);
+  const [dateAutoDetectedFrom, setDateAutoDetectedFrom] = useState<string | null>(
+    initialSaved?.dateAutoDetectedFrom || null
+  );
+  const [saveMode, setSaveMode] = useState<'merge' | 'replace'>(
+    initialSaved?.saveMode || 'replace'
+  );
   const [autoSaveAfterScan, setAutoSaveAfterScan] = useState<boolean>(true);
-  const [lastSavedScanId, setLastSavedScanId] = useState<string | null>(null);
+  const [lastSavedScanId, setLastSavedScanId] = useState<string | null>(
+    initialSaved?.lastSavedScanId || null
+  );
   const [saving, setSaving] = useState(false);
 
   const [dragActive, setDragActive] = useState(false);
@@ -314,9 +396,46 @@ export function HomePage() {
   const activeTargetNames =
     excelFilter?.enabled && excelFilter.names.length > 0 ? excelFilter.names : [];
 
+  // Persist AI result workspace in sessionStorage so even switching to /admin or refreshing keeps the table intact
   useEffect(() => {
-    setRecordDate(selectedDate);
-  }, [selectedDate]);
+    try {
+      if (!analysisResult) {
+        sessionStorage.removeItem(HOME_WORKSPACE_SS_KEY);
+        return;
+      }
+      const payload: SavedHomeWorkspace = {
+        analysisResult,
+        editableStaff,
+        recordDate,
+        dateAutoDetectedFrom,
+        saveMode,
+        lastSavedScanId,
+        lastFileName: selectedFiles[0]?.name || lastFileName || 'AI Scan',
+        lastMediaType: mediaType || lastMediaType || 'image',
+      };
+      sessionStorage.setItem(HOME_WORKSPACE_SS_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    analysisResult,
+    editableStaff,
+    recordDate,
+    dateAutoDetectedFrom,
+    saveMode,
+    lastSavedScanId,
+    selectedFiles,
+    mediaType,
+    lastFileName,
+    lastMediaType,
+  ]);
+
+  // Only sync selectedDate when no active AI scan/result is open on HomePage
+  useEffect(() => {
+    if (!analysisResult && selectedFiles.length === 0) {
+      setRecordDate(selectedDate);
+    }
+  }, [selectedDate, analysisResult, selectedFiles.length]);
 
   useEffect(() => {
     return () => {
@@ -672,13 +791,21 @@ export function HomePage() {
         );
       }
 
-      if (autoSaveAfterScan && (finalResult.staff?.length || 0) > 0) {
+      if (autoSaveAfterScan && ((finalResult.staff?.length || 0) > 0 || activeTargetNames.length > 0)) {
+        const fullStaffToSave = buildFullStaffForSave(finalResult.staff || [], activeTargetNames);
+        const fileNameToSave = selectedFiles[0]?.name || lastFileName || 'AI Scan';
+        const mediaTypeToSave = mediaType || lastMediaType || 'image';
+        setLastFileName(fileNameToSave);
+        setLastMediaType(mediaTypeToSave);
         const savedId = await applyAnalysis({
           recordDate: finalDate,
           mode: saveMode,
-          fileName: selectedFiles[0]?.name || 'AI Scan',
-          mediaType: mediaType || 'image',
-          result: finalResult,
+          fileName: fileNameToSave,
+          mediaType: mediaTypeToSave,
+          result: {
+            ...finalResult,
+            staff: fullStaffToSave,
+          },
         });
         setLastSavedScanId(savedId);
       } else {
@@ -786,16 +913,16 @@ export function HomePage() {
     if (!analysisResult) return;
     setSaving(true);
     try {
-      const cleanStaff = editableStaff.filter((s) => s.hoTen.trim().length > 0);
+      const fullStaffToSave = buildFullStaffForSave(editableStaff, activeTargetNames);
       const savedId = await applyAnalysis({
         recordDate,
         mode: saveMode,
-        fileName: selectedFiles[0]?.name || 'ems-hieu-suat-mau.jpg',
-        mediaType: mediaType || 'image',
+        fileName: selectedFiles[0]?.name || lastFileName || 'ems-hieu-suat-mau.jpg',
+        mediaType: mediaType || lastMediaType || 'image',
         scanId: lastSavedScanId,
         result: {
           ...analysisResult,
-          staff: cleanStaff,
+          staff: fullStaffToSave,
         },
       });
       if (savedId) setLastSavedScanId(savedId);
@@ -1475,6 +1602,18 @@ export function HomePage() {
               >
                 <Copy className="w-3.5 h-3.5" />
                 Sao chép nội dung
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnalysisResult(null);
+                  setEditableStaff([]);
+                  setLastSavedScanId(null);
+                }}
+                title="Đóng bảng kết quả hiện tại"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white/10 hover:bg-rose-500/80 text-white text-xs font-bold transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { EmsDataProvider } from './context/EmsDataContext';
 import { Layout } from './components/Layout';
 import { AccessKeyGate } from './components/AccessKeyGate';
@@ -9,6 +9,46 @@ import { BangGacPage } from './pages/BangGacPage';
 import { LichSuPage } from './pages/LichSuPage';
 import { CaiDatPage } from './pages/CaiDatPage';
 import { AdminPage } from './pages/AdminPage';
+
+function MainAppRoutes() {
+  const location = useLocation();
+  const isHome = location.pathname === '/';
+
+  return (
+    <>
+      {/* Keep HomePage mounted so uploaded video/frames, AI table, active scan, and Chat AI NEVER disappear when switching tabs */}
+      <div className={isHome ? '' : 'hidden'}>
+        <HomePage />
+      </div>
+
+      <Routes>
+        <Route path="/" element={null} />
+
+        <Route path="/hieu-suat" element={<HieuSuatPage />} />
+        <Route path="/hiệu-suất" element={<Navigate to="/hieu-suat" replace />} />
+        <Route path="/hiệu%20suất" element={<Navigate to="/hieu-suat" replace />} />
+
+        <Route path="/ca-cuu" element={<CaCuuPage />} />
+        <Route path="/ca-cứu" element={<Navigate to="/ca-cuu" replace />} />
+        <Route path="/ca%20cứu" element={<Navigate to="/ca-cuu" replace />} />
+
+        <Route path="/bang-gac" element={<BangGacPage />} />
+        <Route path="/băng-gạc" element={<Navigate to="/bang-gac" replace />} />
+        <Route path="/băng%20gạc" element={<Navigate to="/bang-gac" replace />} />
+
+        <Route path="/lich-su" element={<LichSuPage />} />
+        <Route path="/lịch-sử" element={<Navigate to="/lich-su" replace />} />
+        <Route path="/lịch%20sử" element={<Navigate to="/lich-su" replace />} />
+
+        <Route path="/cai-dat" element={<CaiDatPage />} />
+        <Route path="/cài-đặt" element={<Navigate to="/cai-dat" replace />} />
+        <Route path="/cài%20đặt" element={<Navigate to="/cai-dat" replace />} />
+
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </>
+  );
+}
 
 export default function App() {
   return (
@@ -24,31 +64,7 @@ export default function App() {
             element={
               <AccessKeyGate>
                 <Layout>
-                  <Routes>
-                    <Route path="/" element={<HomePage />} />
-
-                    <Route path="/hieu-suat" element={<HieuSuatPage />} />
-                    <Route path="/hiệu-suất" element={<Navigate to="/hieu-suat" replace />} />
-                    <Route path="/hiệu%20suất" element={<Navigate to="/hieu-suat" replace />} />
-
-                    <Route path="/ca-cuu" element={<CaCuuPage />} />
-                    <Route path="/ca-cứu" element={<Navigate to="/ca-cuu" replace />} />
-                    <Route path="/ca%20cứu" element={<Navigate to="/ca-cuu" replace />} />
-
-                    <Route path="/bang-gac" element={<BangGacPage />} />
-                    <Route path="/băng-gạc" element={<Navigate to="/bang-gac" replace />} />
-                    <Route path="/băng%20gạc" element={<Navigate to="/bang-gac" replace />} />
-
-                    <Route path="/lich-su" element={<LichSuPage />} />
-                    <Route path="/lịch-sử" element={<Navigate to="/lich-su" replace />} />
-                    <Route path="/lịch%20sử" element={<Navigate to="/lich-su" replace />} />
-
-                    <Route path="/cai-dat" element={<CaiDatPage />} />
-                    <Route path="/cài-đặt" element={<Navigate to="/cai-dat" replace />} />
-                    <Route path="/cài%20đặt" element={<Navigate to="/cai-dat" replace />} />
-
-                    <Route path="*" element={<Navigate to="/" replace />} />
-                  </Routes>
+                  <MainAppRoutes />
                 </Layout>
               </AccessKeyGate>
             }
