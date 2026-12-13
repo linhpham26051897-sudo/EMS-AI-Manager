@@ -85,7 +85,7 @@ export function buildDutyDiscordText(
   const header =
     kind === 'hospital'
       ? `DANH SÁCH TRỰC BỆNH VIỆN THÀNH PHỐ NGÀY ${formatDateVn(dateStr)}`
-      : `DANH SÁCH TRỰC QUÁN BAR NGÀY ${formatDateVn(dateStr)}`;
+      : `DANH SÁCH TRỰC TRẠM QUÁN BAR NGÀY ${formatDateVn(dateStr)}`;
   const divider = '--------------------';
   const lines: string[] = [header, divider];
 

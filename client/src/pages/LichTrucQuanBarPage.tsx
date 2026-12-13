@@ -494,7 +494,7 @@ export function LichTrucQuanBarPage() {
         <div className="px-6 py-4 bg-gradient-to-r from-[#1E103C] via-[#4C1D95] to-[#9D174D] text-white flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm sm:text-base font-extrabold tracking-wide uppercase">
-              DANH SÁCH TRỰC QUÁN BAR NGÀY {formatDateVn(activeDate)} ({weekdayLabel})
+              DANH SÁCH TRỰC TRẠM QUÁN BAR NGÀY {formatDateVn(activeDate)} ({weekdayLabel})
             </h3>
             <p className="text-xs text-purple-200 mt-0.5">
               {hasOverride
