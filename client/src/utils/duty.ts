@@ -97,7 +97,7 @@ export function buildDutyDiscordText(
     lines.push(shift.label);
     const names = slots[shift.id] || [];
     for (const name of names) {
-      lines.push(`- ${name}`);
+      lines.push(name);
     }
     lines.push(divider);
   }
