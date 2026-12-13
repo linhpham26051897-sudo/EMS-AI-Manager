@@ -219,5 +219,7 @@ export interface DutySchedulesResponse {
   ok: boolean;
   hospital: Record<string, DayDutySchedule>;
   barOverrides: Record<string, DayDutySchedule>;
+  hospitalHistory?: Record<string, DayDutySchedule>;
+  barHistory?: Record<string, DayDutySchedule>;
   updatedAt?: string;
 }

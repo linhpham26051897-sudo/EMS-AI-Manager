@@ -21,9 +21,8 @@ import {
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
 import {
+  deleteDutyHistoryApi,
   fetchDutySchedulesApi,
-  saveBarDutyApi,
-  saveHospitalDutyApi,
 } from '../services/api';
 import {
   addDaysToDateStr,
@@ -67,6 +66,8 @@ export function LichSuTrucPage() {
   const [activeTab, setActiveTab] = useState<DutyHistoryTab>('hospital');
   const [hospitalMap, setHospitalMap] = useState<Record<string, DayDutySchedule>>({});
   const [barOverrides, setBarOverrides] = useState<Record<string, DayDutySchedule>>({});
+  const [hospitalHistoryMap, setHospitalHistoryMap] = useState<Record<string, DayDutySchedule>>({});
+  const [barHistoryMap, setBarHistoryMap] = useState<Record<string, DayDutySchedule>>({});
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filterDate, setFilterDate] = useState('');
@@ -74,12 +75,14 @@ export function LichSuTrucPage() {
   const [showAll16ByKey, setShowAll16ByKey] = useState<Record<string, boolean>>({});
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  const loadSchedules = useCallback(async (forceRefresh = false) => {
+  const loadSchedules = useCallback(async (forceRefresh = true) => {
     setLoading(true);
     try {
       const res = await fetchDutySchedulesApi(forceRefresh);
       setHospitalMap(res.hospital || {});
       setBarOverrides(res.barOverrides || {});
+      setHospitalHistoryMap(res.hospitalHistory || {});
+      setBarHistoryMap(res.barHistory || {});
     } catch {
       // ignore
     } finally {
@@ -88,12 +91,16 @@ export function LichSuTrucPage() {
   }, []);
 
   useEffect(() => {
-    loadSchedules(false);
+    loadSchedules(true);
   }, [loadSchedules]);
 
-  // Build Hospital history list (newest first)
+  // Build Hospital history list (merged from saved hospitalHistory + active hospital schedules, newest first)
   const hospitalEntries = useMemo<DutyHistoryEntry[]>(() => {
-    return Object.entries(hospitalMap)
+    const merged: Record<string, DayDutySchedule> = {
+      ...hospitalHistoryMap,
+      ...hospitalMap,
+    };
+    return Object.entries(merged)
       .filter(([, sched]) => countDutyStats(sched?.slots).filledShifts > 0)
       .map(([date, sched]) => ({
         kind: 'hospital' as const,
@@ -104,9 +111,9 @@ export function LichSuTrucPage() {
         linkedDate: addDaysToDateStr(date, 7),
       }))
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [hospitalMap]);
+  }, [hospitalMap, hospitalHistoryMap]);
 
-  // Build Bar history list (auto-generated from Hospital +7 days merged with custom bar overrides, newest first)
+  // Build Bar history list (auto-generated from Hospital +7 days merged with saved barHistory & custom overrides, newest first)
   const barEntries = useMemo<DutyHistoryEntry[]>(() => {
     const byDate = new Map<string, DutyHistoryEntry>();
 
@@ -120,6 +127,19 @@ export function LichSuTrucPage() {
         updatedBy: h.updatedBy,
         linkedDate: h.date,
         isBarOverride: false,
+      });
+    }
+
+    for (const [barDate, sched] of Object.entries(barHistoryMap)) {
+      if (countDutyStats(sched?.slots).filledShifts === 0) continue;
+      byDate.set(barDate, {
+        kind: 'bar',
+        date: barDate,
+        slots: sched.slots || {},
+        updatedAt: sched.updatedAt,
+        updatedBy: sched.updatedBy,
+        linkedDate: addDaysToDateStr(barDate, -7),
+        isBarOverride: true,
       });
     }
 
@@ -141,7 +161,7 @@ export function LichSuTrucPage() {
     }
 
     return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date));
-  }, [hospitalEntries, barOverrides]);
+  }, [hospitalEntries, barOverrides, barHistoryMap]);
 
   const totalRegistrations = useMemo(() => {
     const hSum = hospitalEntries.reduce(
@@ -188,41 +208,26 @@ export function LichSuTrucPage() {
 
   const handleDeleteEntry = async (entry: DutyHistoryEntry) => {
     const key = `${entry.kind}-${entry.date}`;
-    if (entry.kind === 'hospital') {
-      if (
-        !window.confirm(
-          `Xóa lịch trực Bệnh viện ngày ${formatDateVn(entry.date)}? (Lưu ý: lịch Quán Bar tự động ngày ${formatDateVn(entry.linkedDate)} lấy từ ngày này cũng sẽ trống theo nếu chưa chỉnh riêng).`
-        )
-      ) {
-        return;
-      }
-      setBusyKey(key);
-      try {
-        const res = await saveHospitalDutyApi(entry.date, {});
-        setHospitalMap(res.hospital || {});
-        setBarOverrides(res.barOverrides || {});
-        showToast(`Đã xóa lịch trực Bệnh viện ngày ${formatDateVn(entry.date)}.`);
-      } finally {
-        setBusyKey(null);
-      }
-    } else {
-      if (
-        !window.confirm(
-          `Xóa lịch trực Trạm Quán Bar ngày ${formatDateVn(entry.date)}?`
-        )
-      ) {
-        return;
-      }
-      setBusyKey(key);
-      try {
-        // Save empty override so Bar day is cleared without touching Hospital source
-        const res = await saveBarDutyApi(entry.date, { slots: {} });
-        setHospitalMap(res.hospital || {});
-        setBarOverrides(res.barOverrides || {});
-        showToast(`Đã xóa lịch trực Trạm Quán Bar ngày ${formatDateVn(entry.date)}.`);
-      } finally {
-        setBusyKey(null);
-      }
+    const confirmText =
+      entry.kind === 'hospital'
+        ? `Xóa lịch sử trực Bệnh viện ngày ${formatDateVn(entry.date)}?`
+        : `Xóa lịch sử trực Trạm Quán Bar ngày ${formatDateVn(entry.date)}?`;
+    if (!window.confirm(confirmText)) return;
+
+    setBusyKey(key);
+    try {
+      const res = await deleteDutyHistoryApi(entry.kind, entry.date);
+      setHospitalMap(res.hospital || {});
+      setBarOverrides(res.barOverrides || {});
+      setHospitalHistoryMap(res.hospitalHistory || {});
+      setBarHistoryMap(res.barHistory || {});
+      showToast(
+        entry.kind === 'hospital'
+          ? `Đã xóa lịch sử trực Bệnh viện ngày ${formatDateVn(entry.date)}.`
+          : `Đã xóa lịch sử trực Trạm Quán Bar ngày ${formatDateVn(entry.date)}.`
+      );
+    } finally {
+      setBusyKey(null);
     }
   };
 

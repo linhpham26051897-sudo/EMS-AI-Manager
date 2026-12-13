@@ -44,6 +44,7 @@ export function LichTrucBenhVienPage() {
   const [slotInputs, setSlotInputs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [showDiscordPreview, setShowDiscordPreview] = useState(false);
 
   const excelNames = useMemo(() => db?.excelFilter?.names || [], [db?.excelFilter]);
@@ -61,7 +62,7 @@ export function LichTrucBenhVienPage() {
   }, []);
 
   useEffect(() => {
-    loadSchedules(false);
+    loadSchedules(true);
   }, [loadSchedules]);
 
   // Sync URL query param -> activeDate
@@ -76,11 +77,37 @@ export function LichTrucBenhVienPage() {
   useEffect(() => {
     const day = hospitalMap[activeDate];
     setSlots(day?.slots ? { ...day.slots } : {});
+    setLastSavedAt(day?.updatedAt || null);
   }, [activeDate, hospitalMap]);
 
   const changeDate = (nextDate: string) => {
     setActiveDate(nextDate);
     setSearchParams({ date: nextDate }, { replace: true });
+  };
+
+  const mergePendingInputsIntoSlots = (
+    baseSlots: Record<string, string[]>,
+    pendingInputs: Record<string, string>
+  ): Record<string, string[]> => {
+    const merged: Record<string, string[]> = {};
+    for (const [k, list] of Object.entries(baseSlots)) {
+      if (list.length > 0) merged[k] = [...list];
+    }
+    for (const [shiftId, raw] of Object.entries(pendingInputs)) {
+      const parts = String(raw || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!parts.length) continue;
+      const cur = merged[shiftId] ? [...merged[shiftId]] : [];
+      for (const p of parts) {
+        if (!cur.some((n) => n.toLowerCase() === p.toLowerCase())) {
+          cur.push(p);
+        }
+      }
+      if (cur.length > 0) merged[shiftId] = cur;
+    }
+    return merged;
   };
 
   const persistSlots = async (nextSlots: Record<string, string[]>, silentToast?: string) => {
@@ -89,12 +116,27 @@ export function LichTrucBenhVienPage() {
     try {
       const res = await saveHospitalDutyApi(activeDate, nextSlots);
       setHospitalMap(res.hospital || {});
+      setLastSavedAt(res.hospital?.[activeDate]?.updatedAt || new Date().toISOString());
       if (silentToast) showToast(silentToast);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể lưu lịch trực.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveFullDay = async () => {
+    const merged = mergePendingInputsIntoSlots(slots, slotInputs);
+    const st = countDutyStats(merged);
+    if (st.filledShifts === 0) {
+      showToast('Hãy điền ít nhất 1 nhân sự vào ca trực trước khi bấm Lưu danh sách!');
+      return;
+    }
+    setSlotInputs({});
+    await persistSlots(
+      merged,
+      `Đã lưu danh sách trực Bệnh viện ngày ${formatDateVn(activeDate)} (${st.filledShifts} ca, ${st.totalRegistrations} lượt) vào Lịch sử trực!`
+    );
   };
 
   const handleAddPersonToShift = async (shiftId: string, rawName?: string) => {
@@ -294,6 +336,15 @@ export function LichTrucBenhVienPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={saving}
+              onClick={handleSaveFullDay}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              Lưu danh sách ngày {formatDateVn(activeDate)}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowDiscordPreview((v) => !v)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F4F8FE] border border-[#CBD8EC] hover:border-[#2563EB] text-xs font-bold text-[#0F1B33] cursor-pointer"
             >
@@ -476,19 +527,37 @@ export function LichTrucBenhVienPage() {
 
         {/* Bottom Footer Save & Jump */}
         <div className="px-6 py-4 bg-[#F8FBFF] border-t border-[#EAF0FA] flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-[#64748B]">
-            <Save className="w-3.5 h-3.5 inline mr-1 text-emerald-600" />
-            Lịch trực ngày <strong>{formatDateVn(activeDate)}</strong> được tự động đồng bộ sang{' '}
-            <strong>Lịch trực Quán Bar {nextWeekWeekday} ({formatDateVn(nextWeekBarDate)})</strong>.
-          </p>
-          <button
-            type="button"
-            onClick={handleCopyDiscord}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
-          >
-            <Copy className="w-3.5 h-3.5" />
-            Copy toàn bộ danh sách trực ({stats.filledShifts}/16 ca)
-          </button>
+          <div className="space-y-0.5">
+            <p className="text-xs font-semibold text-[#334155]">
+              <CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-emerald-600" />
+              {lastSavedAt && stats.filledShifts > 0
+                ? `Đã lưu danh sách ngày ${formatDateVn(activeDate)} lúc ${new Date(lastSavedAt).toLocaleTimeString('vi-VN')} vào Lịch sử trực.`
+                : `Điền tên các ca rồi bấm "Lưu danh sách ngày ${formatDateVn(activeDate)}" để lưu vào Lịch sử trực.`}
+            </p>
+            <p className="text-[11px] text-[#64748B]">
+              Đồng thời tự động chuyển ca sang{' '}
+              <strong>Lịch trực Trạm Quán Bar {nextWeekWeekday} ({formatDateVn(nextWeekBarDate)})</strong>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveFullDay}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              Lưu danh sách ngày {formatDateVn(activeDate)}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyDiscord}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copy mẫu ({stats.filledShifts}/16 ca)
+            </button>
+          </div>
         </div>
       </section>
     </div>

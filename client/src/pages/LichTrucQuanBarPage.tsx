@@ -18,6 +18,7 @@ import {
   Eye,
   ArrowLeft,
   ClipboardList,
+  Save,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
@@ -62,7 +63,7 @@ export function LichTrucQuanBarPage() {
   }, []);
 
   useEffect(() => {
-    loadSchedules(false);
+    loadSchedules(true);
   }, [loadSchedules]);
 
   useEffect(() => {
@@ -197,6 +198,35 @@ export function LichTrucQuanBarPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveFullBarDay = async () => {
+    const merged: Record<string, string[]> = {};
+    for (const [k, list] of Object.entries(effectiveSlots)) {
+      if (list.length > 0) merged[k] = [...list];
+    }
+    for (const [shiftId, raw] of Object.entries(slotInputs)) {
+      const parts = String(raw || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!parts.length) continue;
+      const cur = merged[shiftId] ? [...merged[shiftId]] : [];
+      for (const p of parts) {
+        if (!cur.some((n) => n.toLowerCase() === p.toLowerCase())) cur.push(p);
+      }
+      if (cur.length > 0) merged[shiftId] = cur;
+    }
+    const st = countDutyStats(merged);
+    if (st.filledShifts === 0) {
+      showToast('Chưa có nhân sự nào trong lịch trực Trạm Quán Bar ngày này để lưu.');
+      return;
+    }
+    setSlotInputs({});
+    await persistBarSlots(
+      merged,
+      `Đã lưu danh sách trực Trạm Quán Bar ngày ${formatDateVn(activeDate)} (${st.filledShifts} ca) vào Lịch sử trực!`
+    );
   };
 
   const handleCopyDiscord = () => {
@@ -441,6 +471,15 @@ export function LichTrucQuanBarPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={saving}
+              onClick={handleSaveFullBarDay}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm transition cursor-pointer"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+              Lưu danh sách ngày {formatDateVn(activeDate)}
+            </button>
             <button
               type="button"
               onClick={() => setOnlyFilled((v) => !v)}

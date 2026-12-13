@@ -261,11 +261,7 @@ export async function saveHospitalDutyApi(
   date: string,
   slots: Record<string, string[]>,
   note = ''
-): Promise<{
-  ok: boolean;
-  hospital: Record<string, DayDutySchedule>;
-  barOverrides: Record<string, DayDutySchedule>;
-}> {
+): Promise<DutySchedulesResponse> {
   const res = await fetch(`${API_BASE}/duty/hospital/${encodeURIComponent(date)}`, {
     method: 'PUT',
     credentials: 'same-origin',
@@ -278,17 +274,27 @@ export async function saveHospitalDutyApi(
 export async function saveBarDutyApi(
   date: string,
   params: { slots?: Record<string, string[]>; note?: string; resetOverride?: boolean }
-): Promise<{
-  ok: boolean;
-  hospital: Record<string, DayDutySchedule>;
-  barOverrides: Record<string, DayDutySchedule>;
-}> {
+): Promise<DutySchedulesResponse> {
   const res = await fetch(`${API_BASE}/duty/bar/${encodeURIComponent(date)}`, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
   });
+  return handleResponse(res);
+}
+
+export async function deleteDutyHistoryApi(
+  kind: 'hospital' | 'bar',
+  date: string
+): Promise<DutySchedulesResponse> {
+  const res = await fetch(
+    `${API_BASE}/duty/history/${encodeURIComponent(kind)}/${encodeURIComponent(date)}`,
+    {
+      method: 'DELETE',
+      credentials: 'same-origin',
+    }
+  );
   return handleResponse(res);
 }
 

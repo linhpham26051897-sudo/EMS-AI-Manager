@@ -26,6 +26,8 @@ function defaultStore() {
   return {
     hospital: {},
     barOverrides: {},
+    hospitalHistory: {},
+    barHistory: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -42,6 +44,12 @@ function readLocalStore() {
       hospital: parsed?.hospital && typeof parsed.hospital === 'object' ? parsed.hospital : {},
       barOverrides:
         parsed?.barOverrides && typeof parsed.barOverrides === 'object' ? parsed.barOverrides : {},
+      hospitalHistory:
+        parsed?.hospitalHistory && typeof parsed.hospitalHistory === 'object'
+          ? parsed.hospitalHistory
+          : {},
+      barHistory:
+        parsed?.barHistory && typeof parsed.barHistory === 'object' ? parsed.barHistory : {},
       updatedAt: parsed?.updatedAt || new Date().toISOString(),
     };
   } catch {
@@ -72,7 +80,9 @@ export async function getDutySchedulesStore(forceCloud = false) {
         const cloudVal = data.value;
         const localEmpty =
           Object.keys(memoryStore.hospital || {}).length === 0 &&
-          Object.keys(memoryStore.barOverrides || {}).length === 0;
+          Object.keys(memoryStore.barOverrides || {}).length === 0 &&
+          Object.keys(memoryStore.hospitalHistory || {}).length === 0 &&
+          Object.keys(memoryStore.barHistory || {}).length === 0;
         if (
           forceCloud ||
           localEmpty ||
@@ -85,12 +95,22 @@ export async function getDutySchedulesStore(forceCloud = false) {
               cloudVal.barOverrides && typeof cloudVal.barOverrides === 'object'
                 ? cloudVal.barOverrides
                 : {},
+            hospitalHistory:
+              cloudVal.hospitalHistory && typeof cloudVal.hospitalHistory === 'object'
+                ? cloudVal.hospitalHistory
+                : {},
+            barHistory:
+              cloudVal.barHistory && typeof cloudVal.barHistory === 'object'
+                ? cloudVal.barHistory
+                : {},
             updatedAt: cloudVal.updatedAt || new Date().toISOString(),
           };
           writeLocalStore(memoryStore);
         }
+        loadedFromCloud = true;
+      } else if (!error) {
+        loadedFromCloud = true;
       }
-      loadedFromCloud = true;
     } catch {
       // keep local cache on cloud failure
     }

@@ -643,6 +643,8 @@ router.get('/duty/schedules', requireUserOrAdmin, async (req, res) => {
     ok: true,
     hospital: store.hospital || {},
     barOverrides: store.barOverrides || {},
+    hospitalHistory: store.hospitalHistory || {},
+    barHistory: store.barHistory || {},
     shiftSlots: DUTY_SHIFT_SLOTS,
     updatedAt: store.updatedAt,
   });
@@ -661,20 +663,26 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
       : 'Người dùng';
 
   const store = await getDutySchedulesStore();
+  if (!store.hospitalHistory) store.hospitalHistory = {};
+  const now = new Date().toISOString();
+
   if (Object.keys(cleanSlots).length === 0 && !cleanNote) {
     delete store.hospital[dateKey];
   } else {
-    store.hospital[dateKey] = {
+    const entry = {
       date: dateKey,
       slots: cleanSlots,
       note: cleanNote,
       updatedBy: actorLabel,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
+    store.hospital[dateKey] = entry;
+    // Always preserve saved snapshot in dedicated Hospital Duty History
+    store.hospitalHistory[dateKey] = entry;
   }
 
   await saveDutySchedulesStore(store);
-  await recordKeyActivity(req, `Cập nhật Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`, {
+  await recordKeyActivity(req, `Lưu Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-benh-vien',
   }).catch(() => {});
 
@@ -682,6 +690,8 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
     ok: true,
     hospital: store.hospital,
     barOverrides: store.barOverrides,
+    hospitalHistory: store.hospitalHistory,
+    barHistory: store.barHistory || {},
   });
 });
 
@@ -689,29 +699,35 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const { slots = {}, note = '', resetOverride = false } = req.body || {};
   const store = await getDutySchedulesStore();
+  if (!store.barHistory) store.barHistory = {};
 
   const actorLabel = req.accessKeyInfo?.label
     ? req.accessKeyInfo.label
     : verifyAdminSessionFromReq(req)
       ? 'Admin'
       : 'Người dùng';
+  const now = new Date().toISOString();
 
   if (resetOverride) {
     delete store.barOverrides[dateKey];
   } else {
     const cleanSlots = sanitizeShiftSlotsMap(slots);
     const cleanNote = String(note || '').trim();
-    store.barOverrides[dateKey] = {
+    const entry = {
       date: dateKey,
       slots: cleanSlots,
       note: cleanNote,
       updatedBy: actorLabel,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
+    store.barOverrides[dateKey] = entry;
+    if (Object.keys(cleanSlots).length > 0) {
+      store.barHistory[dateKey] = entry;
+    }
   }
 
   await saveDutySchedulesStore(store);
-  await recordKeyActivity(req, `Cập nhật Lịch trực Quán Bar ngày ${formatDateVn(dateKey)}`, {
+  await recordKeyActivity(req, `Lưu Lịch trực Trạm Quán Bar ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-quan-bar',
   }).catch(() => {});
 
@@ -719,6 +735,38 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
     ok: true,
     hospital: store.hospital,
     barOverrides: store.barOverrides,
+    hospitalHistory: store.hospitalHistory || {},
+    barHistory: store.barHistory,
+  });
+});
+
+router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) => {
+  const kind = req.params.kind === 'bar' ? 'bar' : 'hospital';
+  const dateKey = normalizeDateStr(req.params.date);
+  const store = await getDutySchedulesStore();
+  if (!store.hospitalHistory) store.hospitalHistory = {};
+  if (!store.barHistory) store.barHistory = {};
+
+  if (kind === 'hospital') {
+    delete store.hospital[dateKey];
+    delete store.hospitalHistory[dateKey];
+  } else {
+    delete store.barHistory[dateKey];
+    store.barOverrides[dateKey] = {
+      date: dateKey,
+      slots: {},
+      note: '',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  await saveDutySchedulesStore(store);
+  res.json({
+    ok: true,
+    hospital: store.hospital,
+    barOverrides: store.barOverrides,
+    hospitalHistory: store.hospitalHistory,
+    barHistory: store.barHistory,
   });
 });
 
