@@ -19,11 +19,21 @@ import {
   Shield,
   LogOut,
   KeyRound,
+  Bell,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
-import { accessKeyLogoutApi, adminSessionApi, fetchAccessStatusApi } from '../services/api';
+import type { UserNotificationItem } from '../types/ems';
+import {
+  accessKeyLogoutApi,
+  adminSessionApi,
+  fetchAccessStatusApi,
+  fetchUserNotificationsApi,
+  markAllNotificationsReadApi,
+  markNotificationReadApi,
+} from '../services/api';
 import { formatDateVn } from '../utils/format';
 import { ApiKeyModal } from './ApiKeyModal';
+import { UserInboxDrawer } from './UserInboxDrawer';
 
 function EmsCrest() {
   return (
@@ -88,13 +98,43 @@ export function Layout({ children }: { children: React.ReactNode }) {
     health,
     setSettingsOpen,
     toast,
+    showToast,
   } = useEmsData();
   const [clock, setClock] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [userKeyLabel, setUserKeyLabel] = useState<string | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [loadingInbox, setLoadingInbox] = useState(false);
+  const prevUnreadRef = React.useRef<number | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
+
+  const getReaderId = () => localStorage.getItem('ems_client_device_id') || '';
+
+  const loadInbox = React.useCallback(
+    async (forceRefresh = false) => {
+      setLoadingInbox(true);
+      try {
+        const res = await fetchUserNotificationsApi(getReaderId(), forceRefresh);
+        const list = res.notifications || [];
+        const nextUnread = Number(res.unreadCount) || 0;
+        if (prevUnreadRef.current !== null && nextUnread > prevUnreadRef.current) {
+          showToast('Bạn có thông báo mới từ Admin trong Hộp thư!');
+        }
+        prevUnreadRef.current = nextUnread;
+        setNotifications(list);
+        setUnreadCount(nextUnread);
+      } catch {
+        // ignore if not logged in yet
+      } finally {
+        setLoadingInbox(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     adminSessionApi()
@@ -103,7 +143,36 @@ export function Layout({ children }: { children: React.ReactNode }) {
     fetchAccessStatusApi()
       .then((res) => setUserKeyLabel(res.role === 'key' ? res.keyInfo?.label || 'Đang dùng Key' : null))
       .catch(() => setUserKeyLabel(null));
-  }, [location.pathname]);
+    loadInbox(false);
+  }, [location.pathname, loadInbox]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      loadInbox(true);
+    }, 30000);
+    return () => clearInterval(timer);
+  }, [loadInbox]);
+
+  const handleMarkNotificationRead = async (id: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, isRead: true, readAt: new Date().toISOString() } : n))
+    );
+    setUnreadCount((prev) => {
+      const next = Math.max(0, prev - 1);
+      prevUnreadRef.current = next;
+      return next;
+    });
+    await markNotificationReadApi(id, getReaderId()).catch(() => {});
+  };
+
+  const handleMarkAllRead = async () => {
+    setNotifications((prev) =>
+      prev.map((n) => ({ ...n, isRead: true, readAt: n.readAt || new Date().toISOString() }))
+    );
+    setUnreadCount(0);
+    prevUnreadRef.current = 0;
+    await markAllNotificationsReadApi(getReaderId()).catch(() => {});
+  };
 
   const handleLogoutUserKey = async () => {
     if (!window.confirm('Đăng xuất Key truy cập trên máy này?')) return;
@@ -207,6 +276,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
               </span>
             )}
           </NavLink>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setInboxOpen(true);
+              loadInbox(true);
+            }}
+            className="w-full group flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold text-slate-300 hover:bg-white/[0.07] hover:text-white transition-all cursor-pointer"
+          >
+            <span className="flex items-center gap-3">
+              <Bell className="w-4 h-4 shrink-0 text-sky-400" />
+              <span>Hộp thư</span>
+            </span>
+            {unreadCount > 0 ? (
+              <span className="px-2 py-0.5 rounded-full bg-rose-500 text-white text-[11px] font-extrabold tabular-nums animate-pulse">
+                {unreadCount}
+              </span>
+            ) : (
+              <span className="text-[11px] opacity-60 tabular-nums">{notifications.length}</span>
+            )}
+          </button>
         </nav>
       </div>
 
@@ -369,6 +460,29 @@ export function Layout({ children }: { children: React.ReactNode }) {
               />
             </button>
 
+            {/* User Inbox Bell Button */}
+            <button
+              type="button"
+              onClick={() => {
+                setInboxOpen(true);
+                loadInbox(true);
+              }}
+              title="Hộp thư thông báo từ Admin"
+              className={`relative inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                unreadCount > 0
+                  ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                  : 'bg-[#F4F7FC] border-[#E2EAF5] text-[#475569] hover:border-[#2563EB] hover:text-[#1D4ED8]'
+              }`}
+            >
+              <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'text-rose-600' : ''}`} />
+              <span className="hidden md:inline">Hộp thư</span>
+              {unreadCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+
             {/* Compact Live Clock + Home Shortcut */}
             <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#F4F7FC] border border-[#E2EAF5]">
               <span className="text-xs font-extrabold text-[#0F1B33] tabular-nums">
@@ -399,6 +513,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
       )}
 
       <ApiKeyModal />
+
+      <UserInboxDrawer
+        open={inboxOpen}
+        onClose={() => setInboxOpen(false)}
+        notifications={notifications}
+        unreadCount={unreadCount}
+        loading={loadingInbox}
+        onRefresh={() => loadInbox(true)}
+        onMarkRead={handleMarkNotificationRead}
+        onMarkAllRead={handleMarkAllRead}
+      />
     </div>
   );
 }

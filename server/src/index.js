@@ -8,6 +8,7 @@ import apiRoutes from './routes/api.js';
 import { readDbAsync } from './data/store.js';
 import { getAccessKeyStore } from './data/accessKeys.js';
 import { loadAdminPasswordFromCloud } from './data/adminAuth.js';
+import { getNotificationsStore } from './data/notifications.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -41,5 +42,6 @@ app.listen(PORT, HOST, () => {
     readDbAsync(),
     getAccessKeyStore(true),
     loadAdminPasswordFromCloud(),
+    getNotificationsStore(true),
   ]).catch(() => {});
 });

@@ -36,17 +36,31 @@ import {
   User,
   ArrowUpCircle,
   ArrowDownCircle,
+  Bell,
+  Send,
+  Users,
+  Eye,
+  Megaphone,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
-import type { AccessKeyItem, AccessKeyStats, CloudStatus } from '../types/ems';
+import type {
+  AccessKeyItem,
+  AccessKeyStats,
+  AdminNotificationItem,
+  CloudStatus,
+  NotificationPriority,
+} from '../types/ems';
 import {
   accessKeyLogoutApi,
   adminChangePasswordApi,
   adminCreateKeyApi,
   adminDeleteKeyApi,
+  adminDeleteNotificationApi,
   adminFetchKeysApi,
+  adminFetchNotificationsApi,
   adminLoginApi,
   adminLogoutApi,
+  adminSendNotificationApi,
   adminSessionApi,
   adminUpdateKeyApi,
   adminUpdateKeySettingsApi,
@@ -56,7 +70,7 @@ import {
   resetSampleApi,
 } from '../services/api';
 
-type AdminTab = 'create-keys' | 'track-keys' | 'cloud' | 'security';
+type AdminTab = 'create-keys' | 'track-keys' | 'notifications' | 'cloud' | 'security';
 type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
 
 const PATH_LABELS: Record<string, string> = {
@@ -193,6 +207,18 @@ export function AdminPage() {
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
 
+  // Admin Notifications states
+  const [notificationsList, setNotificationsList] = useState<AdminNotificationItem[]>([]);
+  const [loadingNotifs, setLoadingNotifs] = useState(false);
+  const [notifTitle, setNotifTitle] = useState('');
+  const [notifMessage, setNotifMessage] = useState('');
+  const [notifPriority, setNotifPriority] = useState<NotificationPriority>('normal');
+  const [notifTargetType, setNotifTargetType] = useState<'all' | 'keys'>('all');
+  const [notifSelectedKeyIds, setNotifSelectedKeyIds] = useState<string[]>([]);
+  const [sendingNotif, setSendingNotif] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
+  const [busyNotifId, setBusyNotifId] = useState<string | null>(null);
+
   // Cloud states
   const [adminCloud, setAdminCloud] = useState<CloudStatus | null>(null);
   const [schemaSql, setSchemaSql] = useState('');
@@ -236,6 +262,19 @@ export function AdminPage() {
     }
   }, []);
 
+  const loadNotifications = useCallback(async (forceRefresh = false) => {
+    setLoadingNotifs(true);
+    setNotifError(null);
+    try {
+      const res = await adminFetchNotificationsApi(forceRefresh);
+      setNotificationsList(res.notifications || []);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Không thể tải danh sách thông báo.');
+    } finally {
+      setLoadingNotifs(false);
+    }
+  }, []);
+
   useEffect(() => {
     adminSessionApi()
       .then((res) => {
@@ -248,12 +287,13 @@ export function AdminPage() {
           setSchemaSql(res.schemaSql || '');
           if (res.cloud?.url) setUrl(res.cloud.url);
           loadKeys(false);
+          loadNotifications(false);
           refresh();
         }
       })
       .catch(() => {})
       .finally(() => setCheckingSession(false));
-  }, [loadKeys, refresh]);
+  }, [loadKeys, loadNotifications, refresh]);
 
   // Auto-refresh tracking tab every 15 seconds while viewing it
   useEffect(() => {
@@ -278,7 +318,7 @@ export function AdminPage() {
       setAdminKeyId(null);
       setAuthenticated(true);
       setPasswordInput('');
-      await Promise.all([loadKeys(true), refresh()]);
+      await Promise.all([loadKeys(true), loadNotifications(true), refresh()]);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Mật khẩu không đúng.');
     } finally {
@@ -298,7 +338,58 @@ export function AdminPage() {
     setAdminCloud(null);
     setKey('');
     setKeysList([]);
+    setNotificationsList([]);
     setJustCreatedKey(null);
+  };
+
+  // ==================== NOTIFICATION HANDLERS ====================
+  const handleToggleNotifTargetKey = (id: string) => {
+    setNotifSelectedKeyIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleSendNotification = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotifError(null);
+    if (notifTargetType === 'keys' && notifSelectedKeyIds.length === 0) {
+      setNotifError('Vui lòng chọn ít nhất 1 người dùng (Key) nhận thông báo.');
+      return;
+    }
+    setSendingNotif(true);
+    try {
+      await adminSendNotificationApi({
+        title: notifTitle.trim(),
+        message: notifMessage.trim(),
+        priority: notifPriority,
+        targetType: notifTargetType,
+        targetKeyIds: notifTargetType === 'keys' ? notifSelectedKeyIds : [],
+      });
+      setNotifTitle('');
+      setNotifMessage('');
+      setNotifPriority('normal');
+      setNotifSelectedKeyIds([]);
+      showToast('Đã gửi thông báo vào hộp thư người dùng thành công!');
+      await loadNotifications(false);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Không thể gửi thông báo.');
+    } finally {
+      setSendingNotif(false);
+    }
+  };
+
+  const handleDeleteNotification = async (item: AdminNotificationItem) => {
+    if (!window.confirm(`Thu hồi và xóa thông báo "${item.title}" khỏi hộp thư người dùng?`)) return;
+    setBusyNotifId(item.id);
+    try {
+      await adminDeleteNotificationApi(item.id);
+      showToast('Đã thu hồi thông báo khỏi hộp thư người dùng.');
+      await loadNotifications(false);
+    } catch (err) {
+      setNotifError(err instanceof Error ? err.message : 'Không thể xóa thông báo.');
+    } finally {
+      setBusyNotifId(null);
+    }
   };
 
   // ==================== ACCESS KEY HANDLERS ====================
@@ -734,6 +825,31 @@ export function AdminPage() {
                 {keyStats.online} online
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('notifications');
+              loadNotifications(true);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'notifications'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Bell className="w-4 h-4" />
+            Thông báo
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                activeTab === 'notifications'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-indigo-50 text-indigo-700'
+              }`}
+            >
+              {notificationsList.length}
+            </span>
           </button>
 
           <button
@@ -1564,7 +1680,302 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* ==================== TAB 3: ĐÁM MÂY SUPABASE ==================== */}
+        {/* ==================== TAB 3: GỬI THÔNG BÁO ĐẾN HỘP THƯ NGƯỜI DÙNG ==================== */}
+        {activeTab === 'notifications' && (
+          <div className="space-y-6">
+            {/* Compose Notification Card */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-5">
+              <div className="flex items-center gap-3 pb-4 border-b border-[#EAF0FA]">
+                <div className="w-10 h-10 rounded-2xl bg-indigo-600 text-white flex items-center justify-center">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33]">
+                    Gửi thông báo đến Hộp thư người dùng
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Thông báo sẽ xuất hiện ngay trong biểu tượng chuông / Hộp thư của người dùng và đồng bộ qua Supabase Cloud
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSendNotification} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Tiêu đề thông báo *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={notifTitle}
+                      onChange={(e) => setNotifTitle(e.target.value)}
+                      placeholder="VD: Thông báo chốt hiệu suất ca tối hôm nay..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-indigo-600 outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mức độ ưu tiên
+                    </label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'normal', label: 'Thường', active: 'bg-[#2563EB] text-white border-[#2563EB]' },
+                          { id: 'important', label: 'Quan trọng', active: 'bg-amber-500 text-white border-amber-500' },
+                          { id: 'urgent', label: 'Khẩn cấp', active: 'bg-rose-600 text-white border-rose-600' },
+                        ] as { id: NotificationPriority; label: string; active: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setNotifPriority(opt.id)}
+                          className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                            notifPriority === opt.id
+                              ? opt.active
+                              : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                    Nội dung chi tiết *
+                  </label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={notifMessage}
+                    onChange={(e) => setNotifMessage(e.target.value)}
+                    placeholder="Nhập nội dung thông báo gửi đến hộp thư người dùng..."
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-indigo-600 outline-none text-sm resize-y"
+                  />
+                </div>
+
+                {/* Target Recipients */}
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-bold text-[#1E293B]">
+                    Gửi đến hộp thư của ai?
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setNotifTargetType('all')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        notifTargetType === 'all'
+                          ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                          : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                      }`}
+                    >
+                      <Users className="w-3.5 h-3.5" /> Tất cả người dùng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNotifTargetType('keys')}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        notifTargetType === 'keys'
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                      }`}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" /> Chọn từng người dùng (Key cụ thể)
+                    </button>
+                  </div>
+
+                  {notifTargetType === 'keys' && (
+                    <div className="rounded-2xl bg-[#F8FBFF] border border-[#DCE6F5] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-[#334155]">
+                          Đã chọn {notifSelectedKeyIds.length}/{keysList.length} Key
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setNotifSelectedKeyIds(keysList.map((k) => k.id))}
+                            className="text-[#2563EB] font-bold hover:underline cursor-pointer"
+                          >
+                            Chọn tất cả
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setNotifSelectedKeyIds([])}
+                            className="text-[#64748B] font-bold hover:underline cursor-pointer"
+                          >
+                            Bỏ chọn
+                          </button>
+                        </div>
+                      </div>
+                      {keysList.length === 0 ? (
+                        <p className="text-xs text-[#64748B]">
+                          Chưa có Key nào trong hệ thống. Hãy tạo Key ở tab &quot;Tạo &amp; Cấp Key&quot; hoặc chọn gửi &quot;Tất cả người dùng&quot;.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {keysList.map((k) => {
+                            const checked = notifSelectedKeyIds.includes(k.id);
+                            return (
+                              <button
+                                key={k.id}
+                                type="button"
+                                onClick={() => handleToggleNotifTargetKey(k.id)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                                  checked
+                                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                                    : 'bg-white text-[#334155] border-[#CBD8EC] hover:bg-[#EEF4FF]'
+                                }`}
+                              >
+                                <span>{k.label}</span>
+                                <span
+                                  className={`font-mono text-[10px] ${
+                                    checked ? 'text-indigo-200' : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  ({k.code})
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {notifError && (
+                  <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{notifError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={sendingNotif}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  {sendingNotif ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Đang gửi thông báo...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" /> Gửi thông báo vào Hộp thư
+                    </>
+                  )}
+                </button>
+              </form>
+            </section>
+
+            {/* Sent Notifications History & Read Receipts */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EAF0FA]">
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33]">
+                    Thông báo đã gửi ({notificationsList.length})
+                  </h3>
+                  <p className="text-xs text-[#64748B]">
+                    Theo dõi ai đã mở đọc trong hộp thư hoặc thu hồi thông báo bất cứ lúc nào
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingNotifs}
+                  onClick={() => loadNotifications(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:bg-[#F8FBFF] text-xs font-bold text-[#334155] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingNotifs ? 'animate-spin' : ''}`} /> Làm mới
+                </button>
+              </div>
+
+              {notificationsList.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-8 text-center">
+                  <Bell className="w-8 h-8 text-[#94A3B8] mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#334155]">Chưa gửi thông báo nào</p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Soạn tiêu đề và nội dung ở khung phía trên để gửi đến hộp thư người dùng.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3.5">
+                  {notificationsList.map((n) => (
+                    <div
+                      key={n.id}
+                      className={`rounded-2xl border p-4 space-y-2.5 ${
+                        n.priority === 'urgent'
+                          ? 'bg-rose-50/40 border-rose-200'
+                          : n.priority === 'important'
+                            ? 'bg-amber-50/40 border-amber-200'
+                            : 'bg-[#F8FBFF]/70 border-[#DCE6F5]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {n.priority === 'urgent' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase">
+                                Khẩn cấp
+                              </span>
+                            ) : n.priority === 'important' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">
+                                Quan trọng
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-[#2563EB] text-white text-[10px] font-extrabold uppercase">
+                                Thông báo
+                              </span>
+                            )}
+                            <span className="text-sm font-extrabold text-[#0F1B33]">{n.title}</span>
+                          </div>
+                          <p className="text-[11px] text-[#64748B]">
+                            Gửi bởi <strong className="text-[#334155]">{n.senderLabel}</strong> lúc{' '}
+                            {formatDateTimeVn(n.createdAt)} • Người nhận:{' '}
+                            <strong className="text-[#1D4ED8]">
+                              {n.targetType === 'all'
+                                ? 'Tất cả người dùng'
+                                : n.targetLabels.join(', ')}
+                            </strong>
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyNotifId === n.id}
+                          onClick={() => handleDeleteNotification(n)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Thu hồi
+                        </button>
+                      </div>
+
+                      <p className="text-xs sm:text-sm text-[#1E293B] whitespace-pre-line bg-white/80 rounded-xl border border-[#E6EEF8] px-3.5 py-2.5">
+                        {n.message}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#475569]">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold">
+                          <Eye className="w-3 h-3" /> Đã đọc: {n.readCount} người
+                        </span>
+                        {n.readList.length > 0 && (
+                          <span className="text-[#64748B]">
+                            ({n.readList.map((r) => `${r.label} - ${formatRelativeTime(r.readAt)}`).join(' • ')})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB 4: ĐÁM MÂY SUPABASE ==================== */}
         {activeTab === 'cloud' && (
           <div className="space-y-6">
             {/* Stats Summary */}

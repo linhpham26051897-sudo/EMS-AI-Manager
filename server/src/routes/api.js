@@ -55,6 +55,12 @@ import {
   verifyUserAccessFromReq,
 } from '../data/accessKeys.js';
 import {
+  getNotificationsStore,
+  isNotificationVisibleToUser,
+  normalizePriority,
+  saveNotificationsStore,
+} from '../data/notifications.js';
+import {
   analyzeImageBatch,
   analyzeNativeVideo,
   chatVerifyMedia,
@@ -435,6 +441,192 @@ router.delete('/admin/keys/:id', requireAdmin, async (req, res) => {
   const store = await getAccessKeyStore();
   store.keys = store.keys.filter((k) => k.id !== id);
   await saveAccessKeyStore(store);
+  res.json({ ok: true });
+});
+
+// ================= ADMIN -> USER INBOX NOTIFICATIONS =================
+function resolveNotificationReader(req) {
+  if (req.accessKeyInfo?.id) {
+    return {
+      role: 'key',
+      keyId: req.accessKeyInfo.id,
+      readerId: req.accessKeyInfo.id,
+      readerLabel: req.accessKeyInfo.label || req.accessKeyInfo.code || 'Người dùng',
+    };
+  }
+  if (verifyAdminSessionFromReq(req)) {
+    return {
+      role: 'admin',
+      keyId: null,
+      readerId: 'master_admin',
+      readerLabel: 'Admin',
+    };
+  }
+  const clientDeviceId = String(req.query?.readerId || req.body?.readerId || '').trim().slice(0, 64);
+  return {
+    role: 'open',
+    keyId: null,
+    readerId: clientDeviceId || 'guest_reader',
+    readerLabel: 'Người dùng',
+  };
+}
+
+router.get('/notifications', requireUserOrAdmin, async (req, res) => {
+  const reader = resolveNotificationReader(req);
+  const store = await getNotificationsStore(req.query.refresh === '1');
+  const visible = store.items
+    .filter((n) => isNotificationVisibleToUser(n, reader))
+    .map((n) => {
+      const readMap = n.readBy && typeof n.readBy === 'object' ? n.readBy : {};
+      const readEntry = readMap[reader.readerId] || null;
+      return {
+        id: n.id,
+        title: n.title,
+        message: n.message,
+        priority: normalizePriority(n.priority),
+        targetType: n.targetType === 'keys' ? 'keys' : 'all',
+        senderLabel: n.senderLabel || 'Admin',
+        createdAt: n.createdAt,
+        isRead: Boolean(readEntry),
+        readAt: readEntry?.readAt || null,
+      };
+    });
+
+  const unreadCount = visible.filter((n) => !n.isRead).length;
+  res.json({ ok: true, notifications: visible, unreadCount });
+});
+
+router.post('/notifications/:id/read', requireUserOrAdmin, async (req, res) => {
+  const { id } = req.params;
+  const reader = resolveNotificationReader(req);
+  const store = await getNotificationsStore();
+  const target = store.items.find((n) => n.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Thông báo không tồn tại.' });
+  }
+  if (!target.readBy || typeof target.readBy !== 'object') {
+    target.readBy = {};
+  }
+  if (!target.readBy[reader.readerId]) {
+    target.readBy[reader.readerId] = {
+      label: reader.readerLabel,
+      readAt: new Date().toISOString(),
+    };
+    await saveNotificationsStore(store);
+  }
+  res.json({ ok: true });
+});
+
+router.post('/notifications/read-all', requireUserOrAdmin, async (req, res) => {
+  const reader = resolveNotificationReader(req);
+  const store = await getNotificationsStore();
+  const now = new Date().toISOString();
+  let changed = false;
+  for (const n of store.items) {
+    if (!isNotificationVisibleToUser(n, reader)) continue;
+    if (!n.readBy || typeof n.readBy !== 'object') n.readBy = {};
+    if (!n.readBy[reader.readerId]) {
+      n.readBy[reader.readerId] = { label: reader.readerLabel, readAt: now };
+      changed = true;
+    }
+  }
+  if (changed) {
+    await saveNotificationsStore(store);
+  }
+  res.json({ ok: true });
+});
+
+router.get('/admin/notifications', requireAdmin, async (req, res) => {
+  const store = await getNotificationsStore(req.query.refresh === '1');
+  const notifications = store.items.map((n) => {
+    const readMap = n.readBy && typeof n.readBy === 'object' ? n.readBy : {};
+    const readList = Object.entries(readMap)
+      .map(([readerId, info]) => ({
+        readerId,
+        label: info?.label || readerId,
+        readAt: info?.readAt || '',
+      }))
+      .sort((a, b) => (b.readAt || '').localeCompare(a.readAt || ''));
+    return {
+      ...n,
+      priority: normalizePriority(n.priority),
+      readCount: readList.length,
+      readList,
+    };
+  });
+  res.json({ ok: true, notifications });
+});
+
+router.post('/admin/notifications', requireAdmin, async (req, res) => {
+  const {
+    title = '',
+    message = '',
+    priority = 'normal',
+    targetType = 'all',
+    targetKeyIds = [],
+  } = req.body || {};
+
+  const cleanTitle = String(title || '').trim();
+  const cleanMessage = String(message || '').trim();
+  if (!cleanTitle) {
+    return res.status(400).json({ error: 'Vui lòng nhập tiêu đề thông báo.' });
+  }
+  if (!cleanMessage) {
+    return res.status(400).json({ error: 'Vui lòng nhập nội dung thông báo.' });
+  }
+
+  const cleanTargetType = targetType === 'keys' ? 'keys' : 'all';
+  const keyStore = await getAccessKeyStore();
+  let finalKeyIds = [];
+  let targetLabels = [];
+
+  if (cleanTargetType === 'keys') {
+    const requested = Array.isArray(targetKeyIds) ? targetKeyIds.map(String) : [];
+    const matched = keyStore.keys.filter((k) => requested.includes(k.id));
+    if (matched.length === 0) {
+      return res.status(400).json({ error: 'Vui lòng chọn ít nhất 1 người dùng (Key) nhận thông báo.' });
+    }
+    finalKeyIds = matched.map((k) => k.id);
+    targetLabels = matched.map((k) => `${k.label} (${k.code})`);
+  }
+
+  const senderLabel =
+    req.adminAuth?.type === 'key' && req.adminAuth?.keyInfo?.label
+      ? `Admin • ${req.adminAuth.keyInfo.label}`
+      : 'Admin';
+
+  const notif = {
+    id: makeId('notif'),
+    title: cleanTitle,
+    message: cleanMessage,
+    priority: normalizePriority(priority),
+    targetType: cleanTargetType,
+    targetKeyIds: finalKeyIds,
+    targetLabels,
+    senderLabel,
+    createdAt: new Date().toISOString(),
+    readBy: {},
+  };
+
+  const store = await getNotificationsStore();
+  store.items.unshift(notif);
+  await saveNotificationsStore(store);
+
+  res.json({
+    ok: true,
+    notification: {
+      ...notif,
+      readCount: 0,
+      readList: [],
+    },
+  });
+});
+
+router.delete('/admin/notifications/:id', requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const store = await getNotificationsStore();
+  store.items = store.items.filter((n) => n.id !== id);
+  await saveNotificationsStore(store);
   res.json({ ok: true });
 });
 

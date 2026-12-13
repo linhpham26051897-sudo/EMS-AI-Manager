@@ -172,3 +172,37 @@ export interface UserAccessStatus {
   reason?: string;
   error?: string;
 }
+
+export type NotificationPriority = 'normal' | 'important' | 'urgent';
+
+export interface UserNotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  priority: NotificationPriority;
+  targetType: 'all' | 'keys';
+  senderLabel: string;
+  createdAt: string;
+  isRead: boolean;
+  readAt: string | null;
+}
+
+export interface AdminNotificationReadEntry {
+  readerId: string;
+  label: string;
+  readAt: string;
+}
+
+export interface AdminNotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  priority: NotificationPriority;
+  targetType: 'all' | 'keys';
+  targetKeyIds: string[];
+  targetLabels: string[];
+  senderLabel: string;
+  createdAt: string;
+  readCount: number;
+  readList: AdminNotificationReadEntry[];
+}

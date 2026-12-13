@@ -1,15 +1,18 @@
 import type {
   AccessKeyItem,
   AccessKeyStats,
+  AdminNotificationItem,
   AIAnalysisResult,
   AvailableModelInfo,
   CloudStatus,
   EmsDatabase,
   ExcelFilterConfig,
   HealthStatus,
+  NotificationPriority,
   OverviewMetrics,
   StaffRecord,
   UserAccessStatus,
+  UserNotificationItem,
 } from '../types/ems';
 
 const API_BASE = '/api';
@@ -172,6 +175,72 @@ export async function adminUpdateKeyApi(
 
 export async function adminDeleteKeyApi(id: string): Promise<{ ok: boolean }> {
   const res = await fetch(`${API_BASE}/admin/keys/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+// ================= NOTIFICATIONS (ADMIN -> USER INBOX) =================
+export async function fetchUserNotificationsApi(
+  readerId = '',
+  refresh = false
+): Promise<{ ok: boolean; notifications: UserNotificationItem[]; unreadCount: number }> {
+  const qs = new URLSearchParams();
+  if (readerId) qs.set('readerId', readerId);
+  if (refresh) qs.set('refresh', '1');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await fetch(`${API_BASE}/notifications${suffix}`, { credentials: 'same-origin' });
+  return handleResponse(res);
+}
+
+export async function markNotificationReadApi(id: string, readerId = ''): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/notifications/${encodeURIComponent(id)}/read`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ readerId }),
+  });
+  return handleResponse(res);
+}
+
+export async function markAllNotificationsReadApi(readerId = ''): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/notifications/read-all`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ readerId }),
+  });
+  return handleResponse(res);
+}
+
+export async function adminFetchNotificationsApi(
+  refresh = false
+): Promise<{ ok: boolean; notifications: AdminNotificationItem[] }> {
+  const res = await fetch(`${API_BASE}/admin/notifications${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminSendNotificationApi(params: {
+  title: string;
+  message: string;
+  priority: NotificationPriority;
+  targetType: 'all' | 'keys';
+  targetKeyIds?: string[];
+}): Promise<{ ok: boolean; notification: AdminNotificationItem }> {
+  const res = await fetch(`${API_BASE}/admin/notifications`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return handleResponse(res);
+}
+
+export async function adminDeleteNotificationApi(id: string): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/admin/notifications/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
   });
