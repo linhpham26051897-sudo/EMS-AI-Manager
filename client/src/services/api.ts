@@ -5,6 +5,8 @@ import type {
   AIAnalysisResult,
   AvailableModelInfo,
   CloudStatus,
+  DayDutySchedule,
+  DutySchedulesResponse,
   EmsDatabase,
   ExcelFilterConfig,
   HealthStatus,
@@ -243,6 +245,49 @@ export async function adminDeleteNotificationApi(id: string): Promise<{ ok: bool
   const res = await fetch(`${API_BASE}/admin/notifications/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+// ================= DUTY SCHEDULES (HOSPITAL & BAR) =================
+export async function fetchDutySchedulesApi(refresh = false): Promise<DutySchedulesResponse> {
+  const res = await fetch(`${API_BASE}/duty/schedules${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function saveHospitalDutyApi(
+  date: string,
+  slots: Record<string, string[]>,
+  note = ''
+): Promise<{
+  ok: boolean;
+  hospital: Record<string, DayDutySchedule>;
+  barOverrides: Record<string, DayDutySchedule>;
+}> {
+  const res = await fetch(`${API_BASE}/duty/hospital/${encodeURIComponent(date)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ slots, note }),
+  });
+  return handleResponse(res);
+}
+
+export async function saveBarDutyApi(
+  date: string,
+  params: { slots?: Record<string, string[]>; note?: string; resetOverride?: boolean }
+): Promise<{
+  ok: boolean;
+  hospital: Record<string, DayDutySchedule>;
+  barOverrides: Record<string, DayDutySchedule>;
+}> {
+  const res = await fetch(`${API_BASE}/duty/bar/${encodeURIComponent(date)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
   });
   return handleResponse(res);
 }

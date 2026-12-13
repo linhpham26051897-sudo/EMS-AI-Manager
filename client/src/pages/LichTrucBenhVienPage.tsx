@@ -1,0 +1,486 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  Building2,
+  CalendarDays,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Plus,
+  X,
+  Save,
+  Trash2,
+  ArrowRight,
+  RefreshCw,
+  CheckCircle2,
+  Users,
+  Clock,
+  Wine,
+  Loader2,
+  Eye,
+} from 'lucide-react';
+import { useEmsData } from '../context/EmsDataContext';
+import type { DayDutySchedule } from '../types/ems';
+import { fetchDutySchedulesApi, saveHospitalDutyApi } from '../services/api';
+import {
+  addDaysToDateStr,
+  buildDutyDiscordText,
+  countDutyStats,
+  DUTY_SHIFTS,
+  getVietnameseWeekday,
+} from '../utils/duty';
+import { formatDateVn, getTodayDateStr } from '../utils/format';
+
+export function LichTrucBenhVienPage() {
+  const { db, showToast } = useEmsData();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const initialDate = searchParams.get('date') || getTodayDateStr();
+  const [activeDate, setActiveDate] = useState<string>(initialDate);
+  const [hospitalMap, setHospitalMap] = useState<Record<string, DayDutySchedule>>({});
+  const [slots, setSlots] = useState<Record<string, string[]>>({});
+  const [slotInputs, setSlotInputs] = useState<Record<string, string>>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showDiscordPreview, setShowDiscordPreview] = useState(false);
+
+  const excelNames = useMemo(() => db?.excelFilter?.names || [], [db?.excelFilter]);
+
+  const loadSchedules = useCallback(async (forceRefresh = false) => {
+    setLoading(true);
+    try {
+      const res = await fetchDutySchedulesApi(forceRefresh);
+      setHospitalMap(res.hospital || {});
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSchedules(false);
+  }, [loadSchedules]);
+
+  // Sync URL query param -> activeDate
+  useEffect(() => {
+    const qDate = searchParams.get('date');
+    if (qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) && qDate !== activeDate) {
+      setActiveDate(qDate);
+    }
+  }, [searchParams, activeDate]);
+
+  // Sync activeDate -> current slots
+  useEffect(() => {
+    const day = hospitalMap[activeDate];
+    setSlots(day?.slots ? { ...day.slots } : {});
+  }, [activeDate, hospitalMap]);
+
+  const changeDate = (nextDate: string) => {
+    setActiveDate(nextDate);
+    setSearchParams({ date: nextDate }, { replace: true });
+  };
+
+  const persistSlots = async (nextSlots: Record<string, string[]>, silentToast?: string) => {
+    setSlots(nextSlots);
+    setSaving(true);
+    try {
+      const res = await saveHospitalDutyApi(activeDate, nextSlots);
+      setHospitalMap(res.hospital || {});
+      if (silentToast) showToast(silentToast);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể lưu lịch trực.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddPersonToShift = async (shiftId: string, rawName?: string) => {
+    const clean = String(rawName ?? slotInputs[shiftId] ?? '').trim();
+    if (!clean) return;
+    const current = slots[shiftId] || [];
+    if (current.some((n) => n.toLowerCase() === clean.toLowerCase())) {
+      showToast(`"${clean}" đã đăng ký ở ca này rồi.`);
+      return;
+    }
+    const nextSlots = {
+      ...slots,
+      [shiftId]: [...current, clean],
+    };
+    setSlotInputs((prev) => ({ ...prev, [shiftId]: '' }));
+    await persistSlots(nextSlots, `Đã đăng ký "${clean}" vào ${DUTY_SHIFTS.find((s) => s.id === shiftId)?.label}!`);
+  };
+
+  const handleRemovePersonFromShift = async (shiftId: string, nameToRemove: string) => {
+    const current = slots[shiftId] || [];
+    const filtered = current.filter((n) => n !== nameToRemove);
+    const nextSlots = { ...slots };
+    if (filtered.length > 0) {
+      nextSlots[shiftId] = filtered;
+    } else {
+      delete nextSlots[shiftId];
+    }
+    await persistSlots(nextSlots, `Đã gỡ "${nameToRemove}" khỏi ca trực.`);
+  };
+
+  const handleClearDay = async () => {
+    if (
+      !window.confirm(
+        `Xóa toàn bộ danh sách đăng ký trực Bệnh viện ngày ${formatDateVn(activeDate)}?`
+      )
+    ) {
+      return;
+    }
+    await persistSlots({}, `Đã xóa lịch trực ngày ${formatDateVn(activeDate)}.`);
+  };
+
+  const handleCopyDiscord = () => {
+    const text = buildDutyDiscordText('hospital', activeDate, slots, false);
+    navigator.clipboard.writeText(text);
+    showToast(`Đã sao chép mẫu danh sách trực Bệnh viện ngày ${formatDateVn(activeDate)}!`);
+  };
+
+  const stats = useMemo(() => countDutyStats(slots), [slots]);
+  const nextWeekBarDate = useMemo(() => addDaysToDateStr(activeDate, 7), [activeDate]);
+  const weekdayLabel = useMemo(() => getVietnameseWeekday(activeDate), [activeDate]);
+  const nextWeekWeekday = useMemo(() => getVietnameseWeekday(nextWeekBarDate), [nextWeekBarDate]);
+
+  const scheduledDates = useMemo(() => {
+    return Object.keys(hospitalMap)
+      .filter((d) => countDutyStats(hospitalMap[d]?.slots).filledShifts > 0)
+      .sort()
+      .reverse();
+  }, [hospitalMap]);
+
+  const previewText = useMemo(
+    () => buildDutyDiscordText('hospital', activeDate, slots, false),
+    [activeDate, slots]
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Top Header & Date Controls */}
+      <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-5 sm:p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#0EA5E9] text-white flex items-center justify-center shadow-md shadow-blue-600/20">
+              <Building2 className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F1B33] tracking-tight">
+                  Đăng ký lịch trực Bệnh viện
+                </h2>
+                <span className="px-2.5 py-0.5 rounded-full bg-[#EEF4FF] border border-[#C8DCFF] text-[#1D4ED8] text-xs font-extrabold">
+                  {weekdayLabel} • {formatDateVn(activeDate)}
+                </span>
+              </div>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Đủ 16 ca trực từ 8h-9h đến 23h-24h theo mẫu — tự động đồng bộ đám mây Supabase
+              </p>
+            </div>
+          </div>
+
+          {/* Date Navigation */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-xl bg-[#F4F8FE] border border-[#CBD8EC] p-1">
+              <button
+                type="button"
+                onClick={() => changeDate(addDaysToDateStr(activeDate, -1))}
+                className="p-1.5 rounded-lg hover:bg-white text-[#475569] hover:text-[#0F1B33] transition cursor-pointer"
+                title="Ngày hôm trước"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-extrabold text-[#0F1B33] cursor-pointer">
+                <CalendarDays className="w-3.5 h-3.5 text-[#2563EB]" />
+                <input
+                  type="date"
+                  value={activeDate}
+                  onChange={(e) => e.target.value && changeDate(e.target.value)}
+                  className="bg-transparent outline-none tabular-nums cursor-pointer"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => changeDate(addDaysToDateStr(activeDate, 1))}
+                className="p-1.5 rounded-lg hover:bg-white text-[#475569] hover:text-[#0F1B33] transition cursor-pointer"
+                title="Ngày hôm sau"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => changeDate(getTodayDateStr())}
+              className="px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:border-[#2563EB] text-xs font-bold text-[#334155] cursor-pointer"
+            >
+              Hôm nay
+            </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => loadSchedules(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:border-[#2563EB] text-xs font-bold text-[#334155] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Đồng bộ
+            </button>
+          </div>
+        </div>
+
+        {/* Auto-Link Info Banner: Hospital Today -> Bar Next Week Same Weekday (+7 days) */}
+        <div className="rounded-2xl bg-gradient-to-r from-violet-50 via-indigo-50 to-sky-50 border border-indigo-200 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Wine className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold text-indigo-950">
+                Liên kết tự động sang Lịch trực Quán Bar tuần sau (+7 ngày)
+              </p>
+              <p className="text-xs text-indigo-800/90 mt-0.5">
+                Mọi ca trực Bệnh viện ngày <strong>{weekdayLabel} ({formatDateVn(activeDate)})</strong> sẽ{' '}
+                <strong>tự động tạo ca trực Quán Bar</strong> vào đúng ngày{' '}
+                <strong>
+                  {nextWeekWeekday} tuần sau ({formatDateVn(nextWeekBarDate)})
+                </strong>
+                !
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate(`/lich-truc-quan-bar?date=${nextWeekBarDate}`)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition cursor-pointer shrink-0"
+          >
+            Xem lịch Quán Bar {formatDateVn(nextWeekBarDate)}
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Summary Stats & Action Buttons */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF4FF] text-[#1D4ED8] font-extrabold tabular-nums">
+              <Clock className="w-3.5 h-3.5" />
+              Đã đăng ký: {stats.filledShifts} / 16 ca
+            </span>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 font-extrabold tabular-nums">
+              <Users className="w-3.5 h-3.5" />
+              {stats.totalRegistrations} lượt trực ({stats.uniqueStaffCount} người)
+            </span>
+            {saving && (
+              <span className="inline-flex items-center gap-1.5 text-[#2563EB] font-bold">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Đang lưu...
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDiscordPreview((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F4F8FE] border border-[#CBD8EC] hover:border-[#2563EB] text-xs font-bold text-[#0F1B33] cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-[#2563EB]" />
+              {showDiscordPreview ? 'Ẩn bản xem mẫu' : 'Xem đúng mẫu form'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyDiscord}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B1528] hover:bg-[#162747] text-white text-xs font-bold shadow-xs transition cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copy mẫu gửi Discord
+            </button>
+            {stats.totalRegistrations > 0 && (
+              <button
+                type="button"
+                onClick={handleClearDay}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Xóa ngày này
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Quick Date Pills of Existing Hospital Schedules */}
+        {scheduledDates.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#EAF0FA]">
+            <span className="text-[11px] font-bold text-[#64748B] mr-1">Ngày đã có lịch:</span>
+            {scheduledDates.slice(0, 10).map((d) => {
+              const st = countDutyStats(hospitalMap[d]?.slots);
+              const isCurrent = d === activeDate;
+              return (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => changeDate(d)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    isCurrent
+                      ? 'bg-[#2563EB] text-white'
+                      : 'bg-[#F1F5FD] text-[#334155] hover:bg-[#E2ECFB]'
+                  }`}
+                >
+                  {getVietnameseWeekday(d)} {formatDateVn(d)} ({st.filledShifts} ca)
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Optional Exact Form Preview (Styled like user's reference screenshot) */}
+      {showDiscordPreview && (
+        <section className="rounded-3xl bg-gradient-to-br from-[#1C0B38] via-[#2B0F4E] to-[#3B174A] text-white p-6 shadow-lg border border-purple-500/30 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-purple-200 uppercase tracking-wider">
+              Bản xem trước đúng định dạng mẫu (sẵn sàng Copy dán Discord)
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyDiscord}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" /> Sao chép ngay
+            </button>
+          </div>
+          <pre className="text-xs sm:text-sm font-mono leading-relaxed text-purple-50 whitespace-pre-wrap overflow-x-auto max-h-[480px] overflow-y-auto pr-2">
+            {previewText}
+          </pre>
+        </section>
+      )}
+
+      {/* Autocomplete datalist from 21 Excel staff names */}
+      <datalist id="ems-hospital-staff-suggestions">
+        {excelNames.map((n) => (
+          <option key={n} value={n} />
+        ))}
+      </datalist>
+
+      {/* Exact 16-Shift Registration Form (Ca 1: 8h-9h -> Ca 16: 23h-24h) */}
+      <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs overflow-hidden">
+        <div className="px-6 py-4 bg-gradient-to-r from-[#0B1528] via-[#142342] to-[#1D4ED8] text-white flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm sm:text-base font-extrabold tracking-wide uppercase">
+              DANH SÁCH TRỰC BỆNH VIỆN THÀNH PHỐ NGÀY {formatDateVn(activeDate)}
+            </h3>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Điền tên nhân sự vào từng ca (có gợi ý sẵn từ danh sách Excel) — bấm Enter hoặc nút + Đăng ký để lưu ngay
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 text-xs font-bold">
+            <CheckCircle2 className="w-3.5 h-3.5" />
+            Tự động lưu
+          </span>
+        </div>
+
+        <div className="divide-y divide-dashed divide-[#CBD8EC]">
+          {DUTY_SHIFTS.map((shift) => {
+            const registered = slots[shift.id] || [];
+            const inputVal = slotInputs[shift.id] || '';
+            return (
+              <div
+                key={shift.id}
+                className={`px-5 sm:px-6 py-3.5 flex flex-col md:flex-row md:items-center gap-3 transition ${
+                  registered.length > 0 ? 'bg-[#F8FBFF]' : 'bg-white hover:bg-[#FAFBFD]'
+                }`}
+              >
+                {/* Shift Label matching exact screenshot format */}
+                <div className="md:w-44 shrink-0 flex items-center gap-2.5">
+                  <span
+                    className={`w-7 h-7 rounded-lg text-xs font-extrabold flex items-center justify-center tabular-nums shrink-0 ${
+                      registered.length > 0
+                        ? 'bg-[#2563EB] text-white'
+                        : 'bg-[#EEF4FF] text-[#1D4ED8]'
+                    }`}
+                  >
+                    {shift.number}
+                  </span>
+                  <span className="text-sm font-extrabold text-[#0F1B33] tabular-nums">
+                    {shift.label}
+                  </span>
+                </div>
+
+                {/* Registered Staff Chips */}
+                <div className="flex-1 flex flex-wrap items-center gap-2">
+                  {registered.map((person) => (
+                    <span
+                      key={person}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF4FF] border border-[#C8DCFF] text-[#0F1B33] text-xs font-bold"
+                    >
+                      <span>{person}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemovePersonFromShift(shift.id, person)}
+                        className="text-[#64748B] hover:text-rose-600 transition cursor-pointer"
+                        title={`Xóa ${person} khỏi ${shift.label}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+
+                  {/* Inline Register Input */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleAddPersonToShift(shift.id);
+                    }}
+                    className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-sm"
+                  >
+                    <input
+                      type="text"
+                      list="ems-hospital-staff-suggestions"
+                      value={inputVal}
+                      onChange={(e) =>
+                        setSlotInputs((prev) => ({ ...prev, [shift.id]: e.target.value }))
+                      }
+                      placeholder={
+                        registered.length > 0
+                          ? 'Thêm người trực cùng ca...'
+                          : `Nhập tên đăng ký ${shift.label}...`
+                      }
+                      className="flex-1 px-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 outline-none text-xs font-medium"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!inputVal.trim() || saving}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 text-white text-xs font-bold transition cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Đăng ký
+                    </button>
+                  </form>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Bottom Footer Save & Jump */}
+        <div className="px-6 py-4 bg-[#F8FBFF] border-t border-[#EAF0FA] flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-[#64748B]">
+            <Save className="w-3.5 h-3.5 inline mr-1 text-emerald-600" />
+            Lịch trực ngày <strong>{formatDateVn(activeDate)}</strong> được tự động đồng bộ sang{' '}
+            <strong>Lịch trực Quán Bar {nextWeekWeekday} ({formatDateVn(nextWeekBarDate)})</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={handleCopyDiscord}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            Copy toàn bộ danh sách trực ({stats.filledShifts}/16 ca)
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}

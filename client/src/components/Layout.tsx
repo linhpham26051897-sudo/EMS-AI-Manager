@@ -20,6 +20,8 @@ import {
   LogOut,
   KeyRound,
   Bell,
+  Building2,
+  Wine,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { UserNotificationItem } from '../types/ems';
@@ -68,6 +70,18 @@ function getPageMeta(pathname: string) {
     return {
       title: 'Lịch sử',
       subtitle: 'Lưu trữ lịch sử các lần chạy hiệu suất AI theo ngày',
+    };
+  }
+  if (pathname === '/lich-truc-benh-vien') {
+    return {
+      title: 'Lịch trực Bệnh viện',
+      subtitle: 'Đăng ký trực 16 ca (8h–24h) theo ngày & đồng bộ tự động sang Quán Bar tuần sau',
+    };
+  }
+  if (pathname === '/lich-truc-quan-bar') {
+    return {
+      title: 'Lịch trực Quán Bar',
+      subtitle: 'Tự động nhận lịch từ ca trực Bệnh viện đúng thứ tuần trước (+7 ngày)',
     };
   }
   if (pathname === '/cai-dat') {
@@ -263,6 +277,28 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <span>Lịch sử</span>
             </span>
             <span className="text-[11px] opacity-75 tabular-nums">{historyCount}</span>
+          </NavLink>
+
+          <NavLink
+            to="/lich-truc-benh-vien"
+            className={navLinkClass}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <span className="flex items-center gap-3">
+              <Building2 className="w-4 h-4 shrink-0 text-cyan-400 group-[.active]:text-white" />
+              <span>Trực bệnh viện</span>
+            </span>
+          </NavLink>
+
+          <NavLink
+            to="/lich-truc-quan-bar"
+            className={navLinkClass}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <span className="flex items-center gap-3">
+              <Wine className="w-4 h-4 shrink-0 text-fuchsia-400 group-[.active]:text-white" />
+              <span>Trực quán bar</span>
+            </span>
           </NavLink>
 
           <NavLink to="/cai-dat" className={navLinkClass} onClick={() => setMobileMenuOpen(false)}>

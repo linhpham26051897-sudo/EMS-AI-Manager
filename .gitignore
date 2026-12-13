@@ -17,6 +17,7 @@ server/src/data/cloud-config.json
 server/src/data/admin-config.json
 server/src/data/access-keys.json
 server/src/data/notifications.json
+server/src/data/duty-schedules.json
 server/src/data/db.json
 
 # OS & Logs

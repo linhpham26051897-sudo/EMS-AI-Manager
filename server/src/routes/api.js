@@ -61,6 +61,12 @@ import {
   saveNotificationsStore,
 } from '../data/notifications.js';
 import {
+  DUTY_SHIFT_SLOTS,
+  getDutySchedulesStore,
+  sanitizeShiftSlotsMap,
+  saveDutySchedulesStore,
+} from '../data/dutySchedules.js';
+import {
   analyzeImageBatch,
   analyzeNativeVideo,
   chatVerifyMedia,
@@ -628,6 +634,78 @@ router.delete('/admin/notifications/:id', requireAdmin, async (req, res) => {
   store.items = store.items.filter((n) => n.id !== id);
   await saveNotificationsStore(store);
   res.json({ ok: true });
+});
+
+// ================= DUTY SCHEDULES (HOSPITAL & BAR +7 DAYS) =================
+router.get('/duty/schedules', requireUserOrAdmin, async (req, res) => {
+  const store = await getDutySchedulesStore(req.query.refresh === '1');
+  res.json({
+    ok: true,
+    hospital: store.hospital || {},
+    barOverrides: store.barOverrides || {},
+    shiftSlots: DUTY_SHIFT_SLOTS,
+    updatedAt: store.updatedAt,
+  });
+});
+
+router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const { slots = {}, note = '' } = req.body || {};
+  const cleanSlots = sanitizeShiftSlotsMap(slots);
+  const cleanNote = String(note || '').trim();
+
+  const store = await getDutySchedulesStore();
+  if (Object.keys(cleanSlots).length === 0 && !cleanNote) {
+    delete store.hospital[dateKey];
+  } else {
+    store.hospital[dateKey] = {
+      date: dateKey,
+      slots: cleanSlots,
+      note: cleanNote,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  await saveDutySchedulesStore(store);
+  await recordKeyActivity(req, `Cập nhật Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`, {
+    pathName: '/lich-truc-benh-vien',
+  }).catch(() => {});
+
+  res.json({
+    ok: true,
+    hospital: store.hospital,
+    barOverrides: store.barOverrides,
+  });
+});
+
+router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const { slots = {}, note = '', resetOverride = false } = req.body || {};
+  const store = await getDutySchedulesStore();
+
+  if (resetOverride) {
+    delete store.barOverrides[dateKey];
+  } else {
+    const cleanSlots = sanitizeShiftSlotsMap(slots);
+    const cleanNote = String(note || '').trim();
+    store.barOverrides[dateKey] = {
+      date: dateKey,
+      slots: cleanSlots,
+      note: cleanNote,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  await saveDutySchedulesStore(store);
+  await recordKeyActivity(req, `Cập nhật Lịch trực Quán Bar ngày ${formatDateVn(dateKey)}`, {
+    pathName: '/lich-truc-quan-bar',
+  }).catch(() => {});
+
+  res.json({
+    ok: true,
+    hospital: store.hospital,
+    barOverrides: store.barOverrides,
+  });
 });
 
 router.get('/cloud/status', requireAdmin, (_req, res) => {

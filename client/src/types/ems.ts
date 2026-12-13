@@ -206,3 +206,17 @@ export interface AdminNotificationItem {
   readCount: number;
   readList: AdminNotificationReadEntry[];
 }
+
+export interface DayDutySchedule {
+  date: string; // YYYY-MM-DD
+  slots: Record<string, string[]>; // 'ca-1' .. 'ca-16' -> array of staff names
+  note?: string;
+  updatedAt?: string;
+}
+
+export interface DutySchedulesResponse {
+  ok: boolean;
+  hospital: Record<string, DayDutySchedule>;
+  barOverrides: Record<string, DayDutySchedule>;
+  updatedAt?: string;
+}
