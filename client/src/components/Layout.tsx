@@ -22,6 +22,7 @@ import {
   Bell,
   Building2,
   Wine,
+  ClipboardList,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { UserNotificationItem } from '../types/ems';
@@ -82,6 +83,12 @@ function getPageMeta(pathname: string) {
     return {
       title: 'Lịch trực Quán Bar',
       subtitle: 'Tự động nhận lịch từ ca trực Bệnh viện đúng thứ tuần trước (+7 ngày)',
+    };
+  }
+  if (pathname === '/lich-su-truc') {
+    return {
+      title: 'Lịch sử trực',
+      subtitle: 'Lưu trữ riêng lịch sử trực Bệnh viện & Trạm Quán Bar theo từng ngày',
     };
   }
   if (pathname === '/cai-dat') {
@@ -298,6 +305,17 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <span className="flex items-center gap-3">
               <Wine className="w-4 h-4 shrink-0 text-fuchsia-400 group-[.active]:text-white" />
               <span>Trực quán bar</span>
+            </span>
+          </NavLink>
+
+          <NavLink
+            to="/lich-su-truc"
+            className={navLinkClass}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <span className="flex items-center gap-3">
+              <ClipboardList className="w-4 h-4 shrink-0 text-teal-400 group-[.active]:text-white" />
+              <span>Lịch sử trực</span>
             </span>
           </NavLink>
 

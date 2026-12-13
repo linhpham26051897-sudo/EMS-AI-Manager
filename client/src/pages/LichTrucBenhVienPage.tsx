@@ -18,6 +18,7 @@ import {
   Wine,
   Loader2,
   Eye,
+  ClipboardList,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
@@ -218,6 +219,15 @@ export function LichTrucBenhVienPage() {
               className="px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:border-[#2563EB] text-xs font-bold text-[#334155] cursor-pointer"
             >
               Hôm nay
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/lich-su-truc')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-teal-50 border border-teal-200 hover:bg-teal-100 text-xs font-bold text-teal-800 cursor-pointer"
+            >
+              <ClipboardList className="w-3.5 h-3.5" />
+              Lịch sử trực
             </button>
 
             <button

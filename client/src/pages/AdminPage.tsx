@@ -81,6 +81,7 @@ const PATH_LABELS: Record<string, string> = {
   '/lich-su': 'Lịch sử',
   '/lich-truc-benh-vien': 'Trực bệnh viện',
   '/lich-truc-quan-bar': 'Trực quán bar',
+  '/lich-su-truc': 'Lịch sử trực',
   '/cai-dat': 'Cài đặt',
 };
 

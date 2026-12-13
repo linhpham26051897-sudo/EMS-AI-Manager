@@ -654,6 +654,12 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
   const cleanSlots = sanitizeShiftSlotsMap(slots);
   const cleanNote = String(note || '').trim();
 
+  const actorLabel = req.accessKeyInfo?.label
+    ? req.accessKeyInfo.label
+    : verifyAdminSessionFromReq(req)
+      ? 'Admin'
+      : 'Người dùng';
+
   const store = await getDutySchedulesStore();
   if (Object.keys(cleanSlots).length === 0 && !cleanNote) {
     delete store.hospital[dateKey];
@@ -662,6 +668,7 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
       date: dateKey,
       slots: cleanSlots,
       note: cleanNote,
+      updatedBy: actorLabel,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -683,6 +690,12 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
   const { slots = {}, note = '', resetOverride = false } = req.body || {};
   const store = await getDutySchedulesStore();
 
+  const actorLabel = req.accessKeyInfo?.label
+    ? req.accessKeyInfo.label
+    : verifyAdminSessionFromReq(req)
+      ? 'Admin'
+      : 'Người dùng';
+
   if (resetOverride) {
     delete store.barOverrides[dateKey];
   } else {
@@ -692,6 +705,7 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
       date: dateKey,
       slots: cleanSlots,
       note: cleanNote,
+      updatedBy: actorLabel,
       updatedAt: new Date().toISOString(),
     };
   }

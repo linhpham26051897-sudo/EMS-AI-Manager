@@ -11,6 +11,7 @@ import { CaiDatPage } from './pages/CaiDatPage';
 import { AdminPage } from './pages/AdminPage';
 import { LichTrucBenhVienPage } from './pages/LichTrucBenhVienPage';
 import { LichTrucQuanBarPage } from './pages/LichTrucQuanBarPage';
+import { LichSuTrucPage } from './pages/LichSuTrucPage';
 
 function MainAppRoutes() {
   const location = useLocation();
@@ -44,6 +45,7 @@ function MainAppRoutes() {
 
         <Route path="/lich-truc-benh-vien" element={<LichTrucBenhVienPage />} />
         <Route path="/lich-truc-quan-bar" element={<LichTrucQuanBarPage />} />
+        <Route path="/lich-su-truc" element={<LichSuTrucPage />} />
 
         <Route path="/cai-dat" element={<CaiDatPage />} />
         <Route path="/cài-đặt" element={<Navigate to="/cai-dat" replace />} />
