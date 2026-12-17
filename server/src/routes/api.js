@@ -95,7 +95,7 @@ const videoUpload = multer({
     },
   }),
   limits: {
-    fileSize: 150 * 1024 * 1024,
+    fileSize: 500 * 1024 * 1024,
   },
 });
 

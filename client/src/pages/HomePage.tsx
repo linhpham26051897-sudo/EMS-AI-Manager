@@ -677,9 +677,7 @@ export function HomePage() {
     try {
       let finalResult: AIAnalysisResult;
 
-      if (mediaType === 'image') {
-        finalResult = await runBatchedImageAnalysis(selectedFiles, 'image');
-      } else if (videoMode === 'frames') {
+      const runHdFrameScan = async () => {
         setStatusMessage('Đang tách nhanh khung hình HD theo vùng cắt bảng EMS...');
         const extracted = await extractFramesFromVideo(selectedFiles[0], {
           intervalSec: frameInterval,
@@ -695,24 +693,53 @@ export function HomePage() {
           throw new Error('Không tách được khung hình nào từ video này.');
         }
 
-        finalResult = await runBatchedImageAnalysis(
+        return runBatchedImageAnalysis(
           extracted.frames.map((f) => f.file),
           'video'
         );
+      };
+
+      if (mediaType === 'image') {
+        finalResult = await runBatchedImageAnalysis(selectedFiles, 'image');
+      } else if (videoMode === 'frames') {
+        finalResult = await runHdFrameScan();
       } else {
-        setStatusMessage(
-          'Đang gửi nguyên tệp video lên Gemini AI (có tự động thử lại nếu máy chủ Google bận)...'
-        );
-        setProgressPct(45);
-        finalResult = await analyzeNativeVideoApi({
-          video: selectedFiles[0],
-          apiKey,
-          model,
-          customPrompt,
-          targetNames: activeTargetNames,
-          recordDate,
-        });
-        setProgressPct(100);
+        const fileSizeMb = selectedFiles[0].size / (1024 * 1024);
+        // Render / cloud proxies reject or timeout on >95MB raw uploads — automatically switch to HD Frame Extraction
+        if (fileSizeMb > 95) {
+          showToast(
+            `Video nặng ${fileSizeMb.toFixed(1)} MB — tự động chuyển sang Quét khung HD + Zoom bảng để quét nhanh và không bị lỗi máy chủ!`
+          );
+          setVideoMode('frames');
+          finalResult = await runHdFrameScan();
+        } else {
+          try {
+            setStatusMessage(
+              'Đang gửi nguyên tệp video lên Gemini AI (có tự động thử lại nếu máy chủ Google bận)...'
+            );
+            setProgressPct(45);
+            finalResult = await analyzeNativeVideoApi({
+              video: selectedFiles[0],
+              apiKey,
+              model,
+              customPrompt,
+              targetNames: activeTargetNames,
+              recordDate,
+            });
+            setProgressPct(100);
+          } catch (nativeErr) {
+            const msg = nativeErr instanceof Error ? nativeErr.message : '';
+            // Do not swallow missing/invalid API key errors; for upload/500/413/timeout fall back cleanly to HD Frames
+            if (msg.includes('API Key') || msg.includes('401')) {
+              throw nativeErr;
+            }
+            showToast(
+              'Gửi nguyên tệp video gặp giới hạn máy chủ — đang tự động chuyển sang Quét khung HD + Zoom bảng!'
+            );
+            setVideoMode('frames');
+            finalResult = await runHdFrameScan();
+          }
+        }
       }
 
       // Automatic Pass 2 Deep Verification if any Excel STT names are still missing!

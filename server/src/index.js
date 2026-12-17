@@ -27,6 +27,28 @@ app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 app.use('/api', apiRoutes);
 
+// Express JSON error handler for /api (e.g. Multer file size limits, body parse errors)
+app.use('/api', (err, _req, res, _next) => {
+  if (err && err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({
+      error:
+        'Video quá lớn vượt giới hạn tải lên trực tiếp của máy chủ. Hãy dùng chế độ "Quét khung HD + Zoom bảng" để phân tích mượt mọi dung lượng video!',
+      code: 'FILE_TOO_LARGE',
+    });
+  }
+  if (err && err.name === 'MulterError') {
+    return res.status(400).json({
+      error: `Lỗi tải tệp lên máy chủ (${err.code || err.message}). Hãy thử chế độ "Quét khung HD + Zoom bảng".`,
+      code: err.code || 'UPLOAD_ERROR',
+    });
+  }
+  console.error('Unhandled /api error:', err);
+  return res.status(err?.status || 500).json({
+    error: err?.message || 'Lỗi máy chủ khi xử lý yêu cầu AI.',
+    code: err?.code || 'SERVER_ERROR',
+  });
+});
+
 // Serve built React frontend in production if present
 const clientDist = path.resolve(__dirname, '../../client/dist');
 if (fs.existsSync(clientDist)) {
