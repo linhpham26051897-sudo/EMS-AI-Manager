@@ -1207,12 +1207,26 @@ export async function analyzeNativeVideo({
   }
 }
 
+// Short-lived in-memory map for resumable upload sessions (prevents SSRF & browser CORS issues)
+const activeVideoUploads = new Map(); // sessionId -> { uploadUrl, createdAt }
+const UPLOAD_SESSION_TTL_MS = 30 * 60 * 1000;
+
+function cleanupExpiredUploadSessions() {
+  const now = Date.now();
+  for (const [sid, entry] of activeVideoUploads.entries()) {
+    if (now - entry.createdAt > UPLOAD_SESSION_TTL_MS) {
+      activeVideoUploads.delete(sid);
+    }
+  }
+}
+
 export async function startGeminiVideoUploadSession({
   fileName = 'ems-video.mp4',
   mimeType = 'video/mp4',
   fileSize = 0,
   apiKey,
 }) {
+  cleanupExpiredUploadSessions();
   const resolvedKey = resolveApiKey(apiKey);
   const sizeNum = Number(fileSize) || 0;
   if (sizeNum <= 0) {
@@ -1250,7 +1264,68 @@ export async function startGeminiVideoUploadSession({
     throw new Error('Không nhận được đường dẫn tải lên từ Google Gemini File API.');
   }
 
-  return { uploadUrl };
+  const granularity = Number(res.headers.get('x-goog-upload-chunk-granularity')) || 8 * 1024 * 1024;
+  // Use exact multiple of Google's chunk granularity around 8 MiB (always well under Render's proxy limit)
+  const targetChunk = 8 * 1024 * 1024;
+  const chunkSize =
+    granularity >= targetChunk
+      ? granularity
+      : Math.max(granularity, Math.floor(targetChunk / granularity) * granularity);
+
+  const sessionId = `vid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  activeVideoUploads.set(sessionId, { uploadUrl, createdAt: Date.now() });
+
+  return { sessionId, chunkSize };
+}
+
+export async function uploadGeminiVideoChunk({ sessionId, offset = 0, chunkBuffer, isFinal = false }) {
+  const entry = activeVideoUploads.get(String(sessionId || ''));
+  if (!entry?.uploadUrl) {
+    const err = new Error('Phiên tải video đã hết hạn hoặc máy chủ vừa khởi động lại. Hãy bấm Thử lại!');
+    err.status = 410;
+    throw err;
+  }
+
+  const command = isFinal ? 'upload, finalize' : 'upload';
+  const res = await fetch(entry.uploadUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Length': String(chunkBuffer.length),
+      'X-Goog-Upload-Offset': String(Number(offset) || 0),
+      'X-Goog-Upload-Command': command,
+    },
+    body: chunkBuffer,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(errText || `Google File API lỗi khi nhận gói dữ liệu (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+
+  if (isFinal) {
+    activeVideoUploads.delete(String(sessionId));
+    const json = await res.json().catch(() => ({}));
+    const fileObj = json.file || json;
+    if (!fileObj?.uri || !fileObj?.name) {
+      throw new Error('Google File API không trả về mã video sau khi tải xong.');
+    }
+    return {
+      done: true,
+      file: {
+        name: fileObj.name,
+        uri: fileObj.uri,
+        mimeType: fileObj.mimeType || 'video/mp4',
+        state: fileObj.state || 'PROCESSING',
+      },
+    };
+  }
+
+  return {
+    done: false,
+    uploadStatus: res.headers.get('x-goog-upload-status') || 'active',
+  };
 }
 
 export async function getGeminiFileStatus({ fileName, apiKey }) {

@@ -77,6 +77,7 @@ import {
   listAvailableVisionModels,
   runDemoAnalysis,
   startGeminiVideoUploadSession,
+  uploadGeminiVideoChunk,
 } from '../services/geminiService.js';
 
 const router = express.Router();
@@ -916,6 +917,39 @@ router.post('/analyze/video/start-upload', requireUserOrAdmin, async (req, res) 
     });
   }
 });
+
+router.post(
+  '/analyze/video/upload-chunk',
+  requireUserOrAdmin,
+  express.raw({ type: 'application/octet-stream', limit: '20mb' }),
+  async (req, res) => {
+    try {
+      const sessionId = String(req.headers['x-upload-session-id'] || '').trim();
+      const offset = Number(req.headers['x-upload-offset'] || 0);
+      const isFinal = String(req.headers['x-upload-final'] || '') === '1';
+      const chunkBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+
+      if (!sessionId) {
+        return res.status(400).json({ error: 'Thiếu mã phiên tải video.' });
+      }
+
+      const result = await uploadGeminiVideoChunk({
+        sessionId,
+        offset,
+        chunkBuffer,
+        isFinal,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      console.error('Lỗi /analyze/video/upload-chunk:', err);
+      const status = err.status || 500;
+      res.status(status).json({
+        error: formatFriendlyError(err),
+        code: err.code || 'VIDEO_UPLOAD_CHUNK_ERROR',
+      });
+    }
+  }
+);
 
 router.post('/analyze/video/status', requireUserOrAdmin, async (req, res) => {
   try {
