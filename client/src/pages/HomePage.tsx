@@ -285,7 +285,7 @@ export function HomePage() {
     initialSaved?.lastMediaType || 'image'
   );
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
-  const [videoMode, setVideoMode] = useState<'frames' | 'native'>('frames');
+  const [videoMode, setVideoMode] = useState<'frames' | 'native'>('native');
   const [frameInterval, setFrameInterval] = useState<number>(1.0);
   const [skipDuplicates, setSkipDuplicates] = useState<boolean>(true);
   const [cropRect, setCropRect] = useState<CropRect>(CROP_PRESETS.tableZoom.rect);
@@ -704,42 +704,20 @@ export function HomePage() {
       } else if (videoMode === 'frames') {
         finalResult = await runHdFrameScan();
       } else {
-        const fileSizeMb = selectedFiles[0].size / (1024 * 1024);
-        // Render / cloud proxies reject or timeout on >95MB raw uploads — automatically switch to HD Frame Extraction
-        if (fileSizeMb > 95) {
-          showToast(
-            `Video nặng ${fileSizeMb.toFixed(1)} MB — tự động chuyển sang Quét khung HD + Zoom bảng để quét nhanh và không bị lỗi máy chủ!`
-          );
-          setVideoMode('frames');
-          finalResult = await runHdFrameScan();
-        } else {
-          try {
-            setStatusMessage(
-              'Đang gửi nguyên tệp video lên Gemini AI (có tự động thử lại nếu máy chủ Google bận)...'
-            );
-            setProgressPct(45);
-            finalResult = await analyzeNativeVideoApi({
-              video: selectedFiles[0],
-              apiKey,
-              model,
-              customPrompt,
-              targetNames: activeTargetNames,
-              recordDate,
-            });
-            setProgressPct(100);
-          } catch (nativeErr) {
-            const msg = nativeErr instanceof Error ? nativeErr.message : '';
-            // Do not swallow missing/invalid API key errors; for upload/500/413/timeout fall back cleanly to HD Frames
-            if (msg.includes('API Key') || msg.includes('401')) {
-              throw nativeErr;
-            }
-            showToast(
-              'Gửi nguyên tệp video gặp giới hạn máy chủ — đang tự động chuyển sang Quét khung HD + Zoom bảng!'
-            );
-            setVideoMode('frames');
-            finalResult = await runHdFrameScan();
-          }
-        }
+        // Pure Native Video scanning via direct Browser -> Google Gemini File API (supports up to 2 GB, never falls back to frames!)
+        finalResult = await analyzeNativeVideoApi({
+          video: selectedFiles[0],
+          apiKey,
+          model,
+          customPrompt,
+          targetNames: activeTargetNames,
+          recordDate,
+          onProgress: (pct, msg) => {
+            setProgressPct(pct);
+            setStatusMessage(msg);
+          },
+        });
+        setProgressPct(100);
       }
 
       // Automatic Pass 2 Deep Verification if any Excel STT names are still missing!
@@ -1327,14 +1305,16 @@ export function HomePage() {
                           <input
                             type="radio"
                             name="videoMode"
-                            checked={videoMode === 'frames'}
-                            onChange={() => setVideoMode('frames')}
+                            checked={videoMode === 'native'}
+                            onChange={() => setVideoMode('native')}
                             className="mt-0.5 accent-[#2563EB]"
                           />
                           <div>
-                            <p className="text-xs font-bold text-[#0F1B33]">Quét khung HD + Zoom bảng (Khuyên dùng)</p>
+                            <p className="text-xs font-bold text-[#0F1B33]">
+                              Xem nguyên file Video (Khuyên dùng • Tới 2GB)
+                            </p>
                             <p className="text-[11px] text-[#64748B]">
-                              Cắt sát vào bảng số liệu rồi đọc từng cặp 2 ảnh — sắc nét gấp 3 lần
+                              Tải nguyên tệp video trực tiếp lên Google Gemini AI (xem xuyên suốt cả video, không cắt khung)
                             </p>
                           </div>
                         </label>
@@ -1342,14 +1322,14 @@ export function HomePage() {
                           <input
                             type="radio"
                             name="videoMode"
-                            checked={videoMode === 'native'}
-                            onChange={() => setVideoMode('native')}
+                            checked={videoMode === 'frames'}
+                            onChange={() => setVideoMode('frames')}
                             className="mt-0.5 accent-[#2563EB]"
                           />
                           <div>
-                            <p className="text-xs font-bold text-[#0F1B33]">Xem nguyên file Video</p>
+                            <p className="text-xs font-bold text-[#0F1B33]">Quét khung HD + Zoom bảng</p>
                             <p className="text-[11px] text-[#64748B]">
-                              Gửi toàn bộ video lên Gemini File API
+                              Cắt sát vào bảng số liệu rồi đọc từng cụm ảnh
                             </p>
                           </div>
                         </label>

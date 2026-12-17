@@ -1207,6 +1207,137 @@ export async function analyzeNativeVideo({
   }
 }
 
+export async function startGeminiVideoUploadSession({
+  fileName = 'ems-video.mp4',
+  mimeType = 'video/mp4',
+  fileSize = 0,
+  apiKey,
+}) {
+  const resolvedKey = resolveApiKey(apiKey);
+  const sizeNum = Number(fileSize) || 0;
+  if (sizeNum <= 0) {
+    throw new Error('Dung lượng video không hợp lệ.');
+  }
+  const MAX_GEMINI_FILE_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB Gemini File API limit
+  if (sizeNum > MAX_GEMINI_FILE_BYTES) {
+    throw new Error('Video vượt quá giới hạn tối đa 2 GB của Google Gemini File API.');
+  }
+
+  const res = await fetch('https://generativelanguage.googleapis.com/upload/v1beta/files', {
+    method: 'POST',
+    headers: {
+      'x-goog-api-key': resolvedKey,
+      'X-Goog-Upload-Protocol': 'resumable',
+      'X-Goog-Upload-Command': 'start',
+      'X-Goog-Upload-Header-Content-Length': String(sizeNum),
+      'X-Goog-Upload-Header-Content-Type': mimeType || 'video/mp4',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      file: { display_name: String(fileName || 'ems-video.mp4').slice(0, 120) },
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(errText || `Google File API trả về lỗi (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+
+  const uploadUrl = res.headers.get('x-goog-upload-url');
+  if (!uploadUrl) {
+    throw new Error('Không nhận được đường dẫn tải lên từ Google Gemini File API.');
+  }
+
+  return { uploadUrl };
+}
+
+export async function getGeminiFileStatus({ fileName, apiKey }) {
+  const resolvedKey = resolveApiKey(apiKey);
+  const ai = new GoogleGenAI({ apiKey: resolvedKey });
+  const f = await ai.files.get({ name: String(fileName || '').trim() });
+  return {
+    name: f.name,
+    uri: f.uri,
+    mimeType: f.mimeType || 'video/mp4',
+    state: f.state || 'PROCESSING',
+  };
+}
+
+export async function analyzeUploadedVideoUri({
+  fileUri,
+  fileName,
+  mimeType = 'video/mp4',
+  apiKey,
+  model,
+  customPrompt = '',
+  targetNames = [],
+  recordDate = '',
+}) {
+  const resolvedKey = resolveApiKey(apiKey);
+  const resolvedModel = resolveModelName(model);
+  const ai = new GoogleGenAI({ apiKey: resolvedKey });
+  const promptHeader = buildSystemPrompt(targetNames, false, recordDate);
+
+  try {
+    const { response, usedModel, fallbackUsed } = await generateContentResilient(
+      ai,
+      resolvedModel,
+      [
+        {
+          role: 'user',
+          parts: [
+            {
+              fileData: {
+                fileUri,
+                mimeType: mimeType || 'video/mp4',
+              },
+              videoMetadata: { fps: 2 },
+            },
+            {
+              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng, tự kiểm chứng số liệu theo công thức Viện phí & Điểm rồi xuất JSON.${
+                customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
+              }`,
+            },
+          ],
+        },
+      ],
+      {
+        temperature: 0.0,
+        mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+        responseMimeType: 'application/json',
+      }
+    );
+
+    const parsed = normalizeResult(safeParseJson(response.text));
+    const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } =
+      applyExcelNameFilter(parsed.staff, targetNames);
+
+    return {
+      modelUsed: fallbackUsed
+        ? `${usedModel} (Video 2fps • Dự phòng)`
+        : `${usedModel} (Video 2fps HD)`,
+      framesAnalyzed: null,
+      ...parsed,
+      detectedDate: parsed.detectedDate || recordDate || '',
+      staff: filteredStaff,
+      excelFilterApplied: Array.isArray(targetNames) && targetNames.length > 0,
+      missingTargetNames,
+      unmatchedCandidates,
+      ignoredCount,
+    };
+  } finally {
+    if (fileName) {
+      try {
+        await ai.files.delete({ name: String(fileName) });
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
 export function runDemoAnalysis({
   fileName = 'ems-hieu-suat-demo.jpg',
   mediaType = 'image',

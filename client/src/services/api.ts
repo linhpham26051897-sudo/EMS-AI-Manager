@@ -399,27 +399,140 @@ export async function analyzeNativeVideoApi(params: {
   customPrompt: string;
   targetNames?: string[];
   recordDate: string;
+  onProgress?: (pct: number, message: string) => void;
 }): Promise<AIAnalysisResult> {
-  const form = new FormData();
-  form.append('video', params.video);
-  form.append('model', params.model);
-  form.append('customPrompt', params.customPrompt);
-  form.append('recordDate', params.recordDate);
-  if (params.targetNames && params.targetNames.length > 0) {
-    form.append('targetNames', JSON.stringify(params.targetNames));
-  }
-
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
   if (params.apiKey.trim()) {
     headers['x-gemini-api-key'] = params.apiKey.trim();
   }
 
-  const res = await fetch(`${API_BASE}/analyze/video`, {
+  const totalMb = (params.video.size / (1024 * 1024)).toFixed(1);
+  params.onProgress?.(5, `Đang khởi tạo phiên tải nguyên file video (${totalMb} MB) trực tiếp lên Google AI...`);
+
+  // Step 1: Server initiates resumable upload session with Google Gemini File API (0 video bytes through Render!)
+  const startRes = await fetch(`${API_BASE}/analyze/video/start-upload`, {
     method: 'POST',
+    credentials: 'same-origin',
     headers,
-    body: form,
+    body: JSON.stringify({
+      fileName: params.video.name || 'ems-video.mp4',
+      mimeType: params.video.type || 'video/mp4',
+      fileSize: params.video.size,
+    }),
   });
-  const data = await handleResponse<{ ok: boolean; result: AIAnalysisResult }>(res);
+  const startData = await handleResponse<{ ok: boolean; uploadUrl: string }>(startRes);
+  if (!startData.uploadUrl) {
+    throw new Error('Không khởi tạo được liên kết tải lên trực tiếp Google AI.');
+  }
+
+  // Step 2: Stream the ENTIRE original video directly from Browser -> Google File API (supports up to 2 GB!)
+  const uploadedFile = await new Promise<{
+    name: string;
+    uri: string;
+    mimeType?: string;
+    state?: string;
+  }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', startData.uploadUrl, true);
+    xhr.setRequestHeader('X-Goog-Upload-Offset', '0');
+    xhr.setRequestHeader('X-Goog-Upload-Command', 'upload, finalize');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const ratio = ev.loaded / ev.total;
+        const pct = Math.min(68, Math.max(8, Math.round(8 + ratio * 60)));
+        const uploadedMb = (ev.loaded / (1024 * 1024)).toFixed(1);
+        params.onProgress?.(
+          pct,
+          `Đang tải nguyên file video trực tiếp lên Google AI: ${Math.round(ratio * 100)}% (${uploadedMb} / ${totalMb} MB)...`
+        );
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new Error(
+          'Mất kết nối mạng khi tải nguyên file video lên Google AI. Vui lòng kiểm tra mạng và bấm Thử lại.'
+        )
+      );
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          const fileObj = parsed.file || parsed;
+          if (!fileObj?.uri || !fileObj?.name) {
+            reject(new Error('Google File API không trả về thông tin tệp video sau khi tải lên.'));
+            return;
+          }
+          resolve(fileObj);
+        } catch {
+          reject(new Error('Không đọc được phản hồi từ Google File API.'));
+        }
+      } else {
+        reject(
+          new Error(
+            `Google File API từ chối tệp video (mã ${xhr.status}). Vui lòng kiểm tra Gemini API Key hoặc thử lại.`
+          )
+        );
+      }
+    };
+
+    xhr.send(params.video);
+  });
+
+  // Step 3: Poll until Google finishes indexing the native video (keeps Render free from timeout!)
+  let currentFile = uploadedFile;
+  let attempts = 0;
+  while ((currentFile.state || 'PROCESSING') === 'PROCESSING' && attempts < 75) {
+    const pct = Math.min(84, 70 + Math.round((attempts / 15) * 14));
+    params.onProgress?.(
+      pct,
+      `Google Gemini đang xử lý nguyên file video (${totalMb} MB)... (${attempts * 2 + 2}s)`
+    );
+    await new Promise((r) => setTimeout(r, 2000));
+    const stRes = await fetch(`${API_BASE}/analyze/video/status`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ fileName: currentFile.name }),
+    });
+    const stData = await handleResponse<{
+      ok: boolean;
+      file: { name: string; uri: string; mimeType?: string; state: string };
+    }>(stRes);
+    currentFile = stData.file;
+    attempts++;
+  }
+
+  if (currentFile.state === 'FAILED') {
+    throw new Error('Google Gemini không thể giải mã định dạng video này. Hãy thử xuất lại MP4 chuẩn H.264.');
+  }
+
+  // Step 4: Analyze the full native video URI on server using full 2fps HD Vision prompt + Excel STT filter
+  params.onProgress?.(
+    88,
+    'AI đang xem TOÀN BỘ nguyên file video (2fps HD) & đối chiếu bảng STT Excel...'
+  );
+  const analyzeRes = await fetch(`${API_BASE}/analyze/video/analyze-uri`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      fileUri: currentFile.uri,
+      fileName: currentFile.name,
+      mimeType: currentFile.mimeType || params.video.type || 'video/mp4',
+      model: params.model,
+      customPrompt: params.customPrompt,
+      targetNames: params.targetNames || [],
+      recordDate: params.recordDate,
+    }),
+  });
+  const data = await handleResponse<{ ok: boolean; result: AIAnalysisResult }>(analyzeRes);
+  params.onProgress?.(100, 'Hoàn tất phân tích nguyên file video!');
   return data.result;
 }
 

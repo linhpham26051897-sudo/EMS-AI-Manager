@@ -69,11 +69,14 @@ import {
 import {
   analyzeImageBatch,
   analyzeNativeVideo,
+  analyzeUploadedVideoUri,
   chatVerifyMedia,
   extractNamesFromImages,
   formatFriendlyError,
+  getGeminiFileStatus,
   listAvailableVisionModels,
   runDemoAnalysis,
+  startGeminiVideoUploadSession,
 } from '../services/geminiService.js';
 
 const router = express.Router();
@@ -889,6 +892,94 @@ router.post('/analyze/frames', requireUserOrAdmin, memoryUpload.array('files', 4
     res.status(status).json({
       error: formatFriendlyError(err),
       code: err.code || 'ANALYSIS_ERROR',
+    });
+  }
+});
+
+router.post('/analyze/video/start-upload', requireUserOrAdmin, async (req, res) => {
+  try {
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const { fileName, mimeType, fileSize } = req.body || {};
+    const session = await startGeminiVideoUploadSession({
+      fileName,
+      mimeType,
+      fileSize,
+      apiKey: String(apiKey),
+    });
+    res.json({ ok: true, ...session });
+  } catch (err) {
+    console.error('Lỗi /analyze/video/start-upload:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'VIDEO_UPLOAD_START_ERROR',
+    });
+  }
+});
+
+router.post('/analyze/video/status', requireUserOrAdmin, async (req, res) => {
+  try {
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const { fileName } = req.body || {};
+    if (!fileName) {
+      return res.status(400).json({ error: 'Thiếu mã tệp video cần kiểm tra.' });
+    }
+    const statusInfo = await getGeminiFileStatus({
+      fileName: String(fileName),
+      apiKey: String(apiKey),
+    });
+    res.json({ ok: true, file: statusInfo });
+  } catch (err) {
+    console.error('Lỗi /analyze/video/status:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'VIDEO_STATUS_ERROR',
+    });
+  }
+});
+
+router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) => {
+  try {
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const {
+      fileUri,
+      fileName,
+      mimeType = 'video/mp4',
+      model = '',
+      customPrompt = '',
+      targetNames = [],
+      recordDate = '',
+    } = req.body || {};
+
+    if (!fileUri) {
+      return res.status(400).json({ error: 'Thiếu đường dẫn tệp video trên Google Gemini.' });
+    }
+
+    const result = await analyzeUploadedVideoUri({
+      fileUri: String(fileUri),
+      fileName: String(fileName || ''),
+      mimeType: String(mimeType),
+      apiKey: String(apiKey),
+      model: String(model),
+      customPrompt: String(customPrompt),
+      targetNames: parseTargetNames(targetNames),
+      recordDate: normalizeDateStr(recordDate),
+    });
+
+    await recordKeyActivity(
+      req,
+      `Quét AI Video nguyên bản (Ngày ${formatDateVn(normalizeDateStr(recordDate))})`,
+      { incrementAiScan: true, pathName: '/' }
+    ).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /analyze/video/analyze-uri:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'VIDEO_ANALYZE_URI_ERROR',
     });
   }
 });
