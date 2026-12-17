@@ -921,7 +921,7 @@ router.post('/analyze/video/start-upload', requireUserOrAdmin, async (req, res) 
 router.post(
   '/analyze/video/upload-chunk',
   requireUserOrAdmin,
-  express.raw({ type: 'application/octet-stream', limit: '20mb' }),
+  express.raw({ type: 'application/octet-stream', limit: '25mb' }),
   async (req, res) => {
     try {
       const sessionId = String(req.headers['x-upload-session-id'] || '').trim();
@@ -974,22 +974,83 @@ router.post('/analyze/video/status', requireUserOrAdmin, async (req, res) => {
 });
 
 router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) => {
-  try {
-    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
-    const {
-      fileUri,
-      fileName,
-      mimeType = 'video/mp4',
-      model = '',
-      customPrompt = '',
-      targetNames = [],
-      recordDate = '',
-    } = req.body || {};
+  const wantsStream = String(req.headers['x-stream-progress'] || '') === '1';
+  const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+  const {
+    fileUri,
+    fileName,
+    mimeType = 'video/mp4',
+    model = '',
+    customPrompt = '',
+    targetNames = [],
+    recordDate = '',
+  } = req.body || {};
 
-    if (!fileUri) {
-      return res.status(400).json({ error: 'Thiếu đường dẫn tệp video trên Google Gemini.' });
+  if (!fileUri) {
+    return res.status(400).json({ error: 'Thiếu đường dẫn tệp video trên Google Gemini.' });
+  }
+
+  const parsedTargets = parseTargetNames(targetNames);
+  const expectedCount = parsedTargets.length > 0 ? parsedTargets.length : 20;
+
+  if (!wantsStream) {
+    try {
+      const result = await analyzeUploadedVideoUri({
+        fileUri: String(fileUri),
+        fileName: String(fileName || ''),
+        mimeType: String(mimeType),
+        apiKey: String(apiKey),
+        model: String(model),
+        customPrompt: String(customPrompt),
+        targetNames: parsedTargets,
+        recordDate: normalizeDateStr(recordDate),
+      });
+
+      await recordKeyActivity(
+        req,
+        `Quét AI Video nguyên bản (Ngày ${formatDateVn(normalizeDateStr(recordDate))})`,
+        { incrementAiScan: true, pathName: '/' }
+      ).catch(() => {});
+
+      return res.json({ ok: true, result });
+    } catch (err) {
+      console.error('Lỗi /analyze/video/analyze-uri:', err);
+      const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
+      return res.status(status).json({
+        error: formatFriendlyError(err),
+        code: err.code || 'VIDEO_ANALYZE_URI_ERROR',
+      });
     }
+  }
 
+  // Live NDJSON Streaming Progress mode (keeps Render connection alive & moves progress bar in real time!)
+  res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  const sendLine = (obj) => {
+    if (!res.writableEnded) {
+      res.write(`${JSON.stringify(obj)}\n`);
+    }
+  };
+
+  let receivedFirstStaff = false;
+  let waitingTicks = 0;
+  let activeModelLabel = String(model || 'Gemini AI');
+  const heartbeat = setInterval(() => {
+    if (receivedFirstStaff) return;
+    waitingTicks++;
+    const pct = Math.min(65, 56 + waitingTicks);
+    sendLine({
+      type: 'progress',
+      pct,
+      message: `AI (${activeModelLabel}) đang xem toàn bộ video HD... (${waitingTicks * 3}s)`,
+    });
+  }, 3000);
+
+  try {
     const result = await analyzeUploadedVideoUri({
       fileUri: String(fileUri),
       fileName: String(fileName || ''),
@@ -997,8 +1058,43 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
       apiKey: String(apiKey),
       model: String(model),
       customPrompt: String(customPrompt),
-      targetNames: parseTargetNames(targetNames),
+      targetNames: parsedTargets,
       recordDate: normalizeDateStr(recordDate),
+      onProgress: (ev) => {
+        if (ev.stage === 'model_start') {
+          activeModelLabel = ev.model;
+          sendLine({
+            type: 'progress',
+            pct: 56,
+            message: `AI (${ev.model}) đang bắt đầu xem toàn bộ nguyên file video (1fps HD)...`,
+          });
+        } else if (ev.stage === 'retrying') {
+          sendLine({
+            type: 'progress',
+            pct: 58,
+            message: `Google AI đang bận, tự động thử lại nhanh (${ev.model})...`,
+          });
+        } else if (ev.stage === 'streaming_staff') {
+          receivedFirstStaff = true;
+          const ratio = Math.min(1, ev.count / Math.max(1, expectedCount));
+          const pct = Math.min(96, Math.round(66 + ratio * 30));
+          const totalHint = parsedTargets.length > 0 ? `/${parsedTargets.length}` : '';
+          sendLine({
+            type: 'progress',
+            pct,
+            message: `AI đang đọc dữ liệu: đã quét ${ev.count}${totalHint} nhân sự${
+              ev.latestName ? ` (vừa đọc: ${ev.latestName})` : ''
+            }...`,
+          });
+        } else if (ev.stage === 'finalizing') {
+          receivedFirstStaff = true;
+          sendLine({
+            type: 'progress',
+            pct: 98,
+            message: 'Đang đối chiếu chính xác với bảng STT Excel & kiểm chứng 7 cột số liệu...',
+          });
+        }
+      },
     });
 
     await recordKeyActivity(
@@ -1007,14 +1103,18 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
       { incrementAiScan: true, pathName: '/' }
     ).catch(() => {});
 
-    res.json({ ok: true, result });
+    sendLine({ type: 'result', ok: true, result });
+    res.end();
   } catch (err) {
-    console.error('Lỗi /analyze/video/analyze-uri:', err);
-    const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
-    res.status(status).json({
+    console.error('Lỗi stream /analyze/video/analyze-uri:', err);
+    sendLine({
+      type: 'error',
       error: formatFriendlyError(err),
       code: err.code || 'VIDEO_ANALYZE_URI_ERROR',
     });
+    res.end();
+  } finally {
+    clearInterval(heartbeat);
   }
 });
 

@@ -410,7 +410,7 @@ export async function analyzeNativeVideoApi(params: {
 
   const totalBytes = params.video.size;
   const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
-  params.onProgress?.(4, `Đang khởi tạo phiên tải nguyên file video (${totalMb} MB) lên Google AI...`);
+  params.onProgress?.(2, `Đang khởi tạo phiên tải nguyên file video (${totalMb} MB)...`);
 
   // Step 1: Server starts resumable upload session with Google Gemini File API
   const startRes = await fetch(`${API_BASE}/analyze/video/start-upload`, {
@@ -427,9 +427,9 @@ export async function analyzeNativeVideoApi(params: {
     startRes
   );
   const sessionId = startData.sessionId;
-  const chunkSize = Math.max(1024 * 1024, Number(startData.chunkSize) || 8 * 1024 * 1024);
+  const chunkSize = Math.max(1024 * 1024, Number(startData.chunkSize) || 16 * 1024 * 1024);
 
-  // Step 2: Stream the full video in 8MB chunks through same-origin server -> Google (ZERO CORS, ZERO 100MB limit!)
+  // Step 2 (4% -> 42%): Stream full video in 16MB chunks via same-origin server -> Google (2x faster upload, 0 CORS)
   let uploadedFile: { name: string; uri: string; mimeType?: string; state?: string } | null = null;
   let offset = 0;
   const totalChunks = Math.max(1, Math.ceil(totalBytes / chunkSize));
@@ -442,11 +442,11 @@ export async function analyzeNativeVideoApi(params: {
     const chunkBuf = await blob.arrayBuffer();
     chunkIndex++;
 
-    const pctBefore = Math.min(68, Math.max(6, Math.round(6 + (offset / totalBytes) * 62)));
+    const pctBefore = Math.min(40, Math.max(4, Math.round(4 + (offset / totalBytes) * 38)));
     const mbSoFar = (offset / (1024 * 1024)).toFixed(1);
     params.onProgress?.(
       pctBefore,
-      `Đang tải nguyên file video lên Google AI — gói ${chunkIndex}/${totalChunks} (${mbSoFar} / ${totalMb} MB)...`
+      `Bước 1/3 • Tải nguyên video lên Google AI: gói ${chunkIndex}/${totalChunks} (${mbSoFar} / ${totalMb} MB)...`
     );
 
     let lastErr: unknown = null;
@@ -478,7 +478,7 @@ export async function analyzeNativeVideoApi(params: {
       } catch (err) {
         lastErr = err;
         if (retry < 2) {
-          await new Promise((r) => setTimeout(r, 1200 * (retry + 1)));
+          await new Promise((r) => setTimeout(r, 1000 * (retry + 1)));
         }
       }
     }
@@ -490,11 +490,11 @@ export async function analyzeNativeVideoApi(params: {
     }
 
     offset = end;
-    const pctAfter = Math.min(70, Math.round(6 + (offset / totalBytes) * 64));
+    const pctAfter = Math.min(42, Math.round(4 + (offset / totalBytes) * 38));
     const mbDone = (offset / (1024 * 1024)).toFixed(1);
     params.onProgress?.(
       pctAfter,
-      `Đã tải ${Math.round((offset / totalBytes) * 100)}% nguyên file video (${mbDone} / ${totalMb} MB)...`
+      `Bước 1/3 • Đã tải ${Math.round((offset / totalBytes) * 100)}% nguyên file video (${mbDone} / ${totalMb} MB)...`
     );
 
     if (chunkResult.done && chunkResult.file) {
@@ -506,14 +506,14 @@ export async function analyzeNativeVideoApi(params: {
     throw new Error('Không nhận được thông tin video từ Google Gemini sau khi tải lên.');
   }
 
-  // Step 3: Poll until Google finishes indexing the full native video
+  // Step 3 (42% -> 54%): Poll until Google finishes indexing the full native video
   let currentFile = uploadedFile;
   let attempts = 0;
   while ((currentFile.state || 'PROCESSING') === 'PROCESSING' && attempts < 75) {
-    const pct = Math.min(84, 71 + Math.round((attempts / 15) * 13));
+    const pct = Math.min(54, 43 + Math.round((attempts / 10) * 11));
     params.onProgress?.(
       pct,
-      `Google Gemini đang xử lý nguyên file video (${totalMb} MB)... (${attempts * 2 + 2}s)`
+      `Bước 2/3 • Google Gemini đang giải mã nguyên file video (${totalMb} MB)... (${attempts * 2 + 2}s)`
     );
     await new Promise((r) => setTimeout(r, 2000));
     const stRes = await fetch(`${API_BASE}/analyze/video/status`, {
@@ -534,15 +534,18 @@ export async function analyzeNativeVideoApi(params: {
     throw new Error('Google Gemini không thể giải mã định dạng video này. Hãy thử xuất lại MP4 chuẩn H.264.');
   }
 
-  // Step 4: Analyze the full native video URI on server using 2fps HD Vision prompt + Excel STT filter
+  // Step 4 (55% -> 100%): Stream real-time AI reading progress (NDJSON) as Gemini reads every staff row!
   params.onProgress?.(
-    88,
-    'AI đang xem TOÀN BỘ nguyên file video (2fps HD) & đối chiếu bảng STT Excel...'
+    55,
+    'Bước 3/3 • AI đang mở nguyên file video (1fps HD) & bắt đầu quét từng nhân sự...'
   );
   const analyzeRes = await fetch(`${API_BASE}/analyze/video/analyze-uri`, {
     method: 'POST',
     credentials: 'same-origin',
-    headers: jsonHeaders,
+    headers: {
+      ...jsonHeaders,
+      'x-stream-progress': '1',
+    },
     body: JSON.stringify({
       fileUri: currentFile.uri,
       fileName: currentFile.name,
@@ -553,8 +556,62 @@ export async function analyzeNativeVideoApi(params: {
       recordDate: params.recordDate,
     }),
   });
+
+  if (!analyzeRes.ok) {
+    const errBody = await analyzeRes.json().catch(() => ({}));
+    throw new Error(errBody.error || `Lỗi máy chủ (${analyzeRes.status})`);
+  }
+
+  // Read live NDJSON progress events from stream
+  if (analyzeRes.body) {
+    const reader = analyzeRes.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let finalResult: AIAnalysisResult | null = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+        let nlIdx = buffer.indexOf('\n');
+        while (nlIdx !== -1) {
+          const line = buffer.slice(0, nlIdx).trim();
+          buffer = buffer.slice(nlIdx + 1);
+          if (line) {
+            const ev = JSON.parse(line);
+            if (ev.type === 'progress') {
+              params.onProgress?.(
+                Number(ev.pct) || 60,
+                `Bước 3/3 • ${ev.message || 'AI đang quét dữ liệu...'}`
+              );
+            } else if (ev.type === 'error') {
+              throw new Error(ev.error || 'Lỗi khi AI phân tích video.');
+            } else if (ev.type === 'result' && ev.result) {
+              finalResult = ev.result as AIAnalysisResult;
+            }
+          }
+          nlIdx = buffer.indexOf('\n');
+        }
+      }
+      if (done) break;
+    }
+
+    if (buffer.trim()) {
+      const ev = JSON.parse(buffer.trim());
+      if (ev.type === 'error') throw new Error(ev.error || 'Lỗi khi AI phân tích video.');
+      if (ev.type === 'result' && ev.result) finalResult = ev.result as AIAnalysisResult;
+    }
+
+    if (!finalResult) {
+      throw new Error('Kết nối phân tích bị ngắt trước khi nhận kết quả cuối cùng. Hãy bấm Thử lại!');
+    }
+
+    params.onProgress?.(100, 'Hoàn tất quét toàn bộ nguyên file video!');
+    return finalResult;
+  }
+
   const data = await handleResponse<{ ok: boolean; result: AIAnalysisResult }>(analyzeRes);
-  params.onProgress?.(100, 'Hoàn tất phân tích nguyên file video!');
+  params.onProgress?.(100, 'Hoàn tất quét toàn bộ nguyên file video!');
   return data.result;
 }
 

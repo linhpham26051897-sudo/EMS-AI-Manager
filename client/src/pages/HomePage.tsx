@@ -1522,10 +1522,10 @@ export function HomePage() {
                     {elapsedSec.toFixed(1)}s • {progressPct}%
                   </span>
                 </div>
-                <div className="h-2 w-full rounded-full bg-white overflow-hidden">
+                <div className="h-2.5 w-full rounded-full bg-white overflow-hidden">
                   <div
                     className="h-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] transition-all duration-300"
-                    style={{ width: `${Math.max(8, progressPct)}%` }}
+                    style={{ width: `${Math.max(2, Math.min(100, progressPct))}%` }}
                   />
                 </div>
               </div>

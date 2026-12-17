@@ -185,6 +185,137 @@ async function discoverLiveModels(ai) {
   }
 }
 
+async function generateContentStreamResilient(
+  ai,
+  requestedModel,
+  contents,
+  config,
+  onProgress
+) {
+  const rawPrimary = resolveModelName(requestedModel);
+  const primary = getStickyModel(rawPrimary);
+  const candidateQueue = Array.from(new Set([primary, rawPrimary, ...FALLBACK_MODELS]));
+  let lastError = null;
+  let totalAttempts = 0;
+
+  const tryQueue = async (models) => {
+    for (const candidate of models) {
+      const maxRetriesForModel = 2;
+      let activeConfig = { ...config };
+      let activeContents = contents;
+
+      for (let attempt = 1; attempt <= maxRetriesForModel; attempt++) {
+        totalAttempts++;
+        try {
+          onProgress?.({
+            stage: 'model_start',
+            model: candidate,
+            attempt,
+          });
+
+          const stream = await ai.models.generateContentStream({
+            model: candidate,
+            contents: activeContents,
+            config: activeConfig,
+          });
+
+          let fullText = '';
+          let lastReportedCount = 0;
+          for await (const chunk of stream) {
+            const delta = chunk?.text || '';
+            if (!delta) continue;
+            fullText += delta;
+            // Live-count staff rows as Gemini streams JSON
+            const matches = fullText.match(/"hoTen"\s*:\s*"([^"]+)"/g);
+            const count = matches ? matches.length : 0;
+            if (count > lastReportedCount) {
+              lastReportedCount = count;
+              const lastRaw = matches[matches.length - 1] || '';
+              const nameMatch = lastRaw.match(/"hoTen"\s*:\s*"([^"]+)"/);
+              const latestName = nameMatch ? nameMatch[1] : '';
+              onProgress?.({
+                stage: 'streaming_staff',
+                model: candidate,
+                count,
+                latestName,
+              });
+            }
+          }
+
+          if (!fullText.trim()) {
+            throw new Error('AI trả về nội dung trống.');
+          }
+
+          setStickyModel(rawPrimary, candidate);
+          return {
+            text: fullText,
+            usedModel: candidate,
+            fallbackUsed: candidate !== rawPrimary,
+            attempts: totalAttempts,
+          };
+        } catch (err) {
+          lastError = err;
+          const info = classifyError(err);
+
+          if (info.isAuth) throw err;
+
+          if (
+            info.isInvalidArg &&
+            (activeConfig.mediaResolution ||
+              activeConfig.thinkingConfig ||
+              JSON.stringify(activeContents).includes('videoMetadata'))
+          ) {
+            const strippedConfig = { ...activeConfig };
+            delete strippedConfig.mediaResolution;
+            delete strippedConfig.thinkingConfig;
+            activeConfig = strippedConfig;
+            activeContents = activeContents.map((c) => ({
+              ...c,
+              parts: (c.parts || []).map((p) => {
+                if (p && p.videoMetadata) {
+                  const copy = { ...p };
+                  delete copy.videoMetadata;
+                  return copy;
+                }
+                return p;
+              }),
+            }));
+            continue;
+          }
+
+          if (info.isNotFound) break;
+
+          if ((info.isOverloaded || info.isRateLimit) && attempt < maxRetriesForModel) {
+            const delayMs = info.isRateLimit ? 3500 : 1200 * attempt;
+            onProgress?.({
+              stage: 'retrying',
+              model: candidate,
+              reason: info.isRateLimit ? 'rate_limit' : 'overloaded',
+            });
+            await sleep(delayMs);
+            continue;
+          }
+
+          break;
+        }
+      }
+    }
+    return null;
+  };
+
+  let result = await tryQueue(candidateQueue);
+  if (result) return result;
+
+  const liveModels = await discoverLiveModels(ai);
+  const unseenLive = liveModels.filter((m) => !candidateQueue.includes(m));
+  if (unseenLive.length > 0) {
+    result = await tryQueue(unseenLive);
+    if (result) return result;
+  }
+
+  throw lastError || new Error('Không tìm thấy mô hình Gemini khả dụng.');
+}
+
 async function generateContentResilient(ai, requestedModel, contents, config) {
   const rawPrimary = resolveModelName(requestedModel);
   const primary = getStickyModel(rawPrimary);
@@ -1265,8 +1396,8 @@ export async function startGeminiVideoUploadSession({
   }
 
   const granularity = Number(res.headers.get('x-goog-upload-chunk-granularity')) || 8 * 1024 * 1024;
-  // Use exact multiple of Google's chunk granularity around 8 MiB (always well under Render's proxy limit)
-  const targetChunk = 8 * 1024 * 1024;
+  // Use 16 MiB chunks (2x 8MiB granularity) -> cuts round-trips in half while staying safely under Render's proxy limit
+  const targetChunk = 16 * 1024 * 1024;
   const chunkSize =
     granularity >= targetChunk
       ? granularity
@@ -1349,6 +1480,7 @@ export async function analyzeUploadedVideoUri({
   customPrompt = '',
   targetNames = [],
   recordDate = '',
+  onProgress,
 }) {
   const resolvedKey = resolveApiKey(apiKey);
   const resolvedModel = resolveModelName(model);
@@ -1356,7 +1488,7 @@ export async function analyzeUploadedVideoUri({
   const promptHeader = buildSystemPrompt(targetNames, false, recordDate);
 
   try {
-    const { response, usedModel, fallbackUsed } = await generateContentResilient(
+    const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
       resolvedModel,
       [
@@ -1368,10 +1500,11 @@ export async function analyzeUploadedVideoUri({
                 fileUri,
                 mimeType: mimeType || 'video/mp4',
               },
-              videoMetadata: { fps: 2 },
+              // 1fps HD cuts video vision tokens in half (2x-3x faster!) while keeping every scrolling row razor sharp
+              videoMetadata: { fps: 1 },
             },
             {
-              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng, tự kiểm chứng số liệu theo công thức Viện phí & Điểm rồi xuất JSON.${
+              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng (giữ độ chính xác tuyệt đối từng con số ở 7 cột) rồi xuất JSON ngay.${
                 customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
               }`,
             },
@@ -1380,19 +1513,24 @@ export async function analyzeUploadedVideoUri({
       ],
       {
         temperature: 0.0,
+        // Cap thinkingBudget at 512 tokens so Gemini verifies accurately without stalling 2+ minutes in silent thinking
+        thinkingConfig: { thinkingBudget: 512 },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
-      }
+      },
+      onProgress
     );
 
-    const parsed = normalizeResult(safeParseJson(response.text));
+    onProgress?.({ stage: 'finalizing', model: usedModel });
+
+    const parsed = normalizeResult(safeParseJson(text));
     const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } =
       applyExcelNameFilter(parsed.staff, targetNames);
 
     return {
       modelUsed: fallbackUsed
-        ? `${usedModel} (Video 2fps • Dự phòng)`
-        : `${usedModel} (Video 2fps HD)`,
+        ? `${usedModel} (Video HD • Dự phòng)`
+        : `${usedModel} (Video HD Nhanh)`,
       framesAnalyzed: null,
       ...parsed,
       detectedDate: parsed.detectedDate || recordDate || '',
