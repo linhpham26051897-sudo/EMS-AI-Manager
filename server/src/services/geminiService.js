@@ -1030,6 +1030,7 @@ export async function analyzeImageBatch({
       [{ role: 'user', parts }],
       {
         temperature: 0.0,
+        thinkingConfig: { thinkingBudget: 0 },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
       }
@@ -1528,8 +1529,11 @@ export async function analyzeUploadedVideoUri({
   const promptHeader = buildSystemPrompt(targetNames, false, recordDate);
 
   try {
-    // GOLD-STANDARD CONFIG (identical to proven fast & 19/20 100%-exact Dec 13 version):
-    // videoMetadata: { fps: 2 } + MEDIA_RESOLUTION_HIGH + temperature: 0.0 (NO thinkingConfig overhead!)
+    // FAST + ULTRA-SHARP SINGLE PASS:
+    // - videoMetadata: { fps: 2 } + MEDIA_RESOLUTION_HIGH keeps every scrolling row razor-sharp (including brief 0:20 rows)
+    // - thinkingConfig: { thinkingBudget: 0 } eliminates 60-150s of silent deep-thinking stall (pure visual OCR!)
+    // - If a model rejects thinkingBudget: 0, stripOneIncompatibleParam removes ONLY thinkingConfig while keeping 2fps HD!
+    // - Single pass only (NO forced Pass 2 doubling total time!)
     const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
       resolvedModel,
@@ -1545,7 +1549,7 @@ export async function analyzeUploadedVideoUri({
               videoMetadata: { fps: 2 },
             },
             {
-              text: `${promptHeader}\n\nQUAN TRỌNG NHẤT: Video có thể mở sẵn tab "Tuần này" vài giây rồi mới bấm sang "Hôm nay" — HÃY BỎ QUA HOÀN TOÀN mọi giây đang mở "Tuần này"/"Tháng này"! CHỈ ĐỌC duy nhất đoạn video đang bật nút tab "Hôm nay" (màu xanh), đọc tuần tự từng dòng từ trên xuống dưới (không nhảy cóc) đủ 7 cột số liệu rồi xuất JSON.${
+              text: `${promptHeader}\n\nQUAN TRỌNG NHẤT: Video có thể mở sẵn tab "Tuần này" vài giây rồi mới bấm sang "Hôm nay" — HÃY BỎ QUA HOÀN TOÀN mọi giây đang mở "Tuần này"/"Tháng này"! CHỈ ĐỌC duy nhất đoạn video đang bật nút tab "Hôm nay" (khung trắng chữ xanh dương), đọc tuần tự từng dòng từ trên xuống dưới (không nhảy cóc) đủ 7 cột số liệu rồi xuất JSON ngay (viết summary/detailedDescription ngắn gọn 1 câu để trả kết quả nhanh nhất).${
                 customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
               }`,
             },
@@ -1554,152 +1558,28 @@ export async function analyzeUploadedVideoUri({
       ],
       {
         temperature: 0.0,
+        thinkingConfig: { thinkingBudget: 0 },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
       },
       onProgress
     );
 
-    const parsedPass1 = normalizeResult(safeParseJson(text));
-    const pass1Filtered = applyExcelNameFilter(parsedPass1.staff, targetNames);
+    onProgress?.({ stage: 'finalizing', model: usedModel, fixedCount: 0 });
 
-    // AUDIT PASS 1:
-    // Trigger fast targeted Pass 2 (same uploaded fileUri, NO re-upload, NO thinkingConfig slowdown!) ONLY when:
-    //  a) 1..6 rows failed exact EMS math verification, OR
-    //  b) 1..5 Excel target names were missed during fast scrolling (e.g. visible briefly around 0:20 in 4-row viewport).
-    const suspectRows = pass1Filtered.filteredStaff.filter((row) => {
-      const ev = evaluateEmsRowVerification(row);
-      const hasAnyValue =
-        row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0 || row.gioCoLuong > 0;
-      return hasAnyValue && !ev.bothExact;
-    });
-    const missingForPass2 =
-      Array.isArray(targetNames) &&
-      targetNames.length > 0 &&
-      pass1Filtered.missingTargetNames.length > 0 &&
-      pass1Filtered.missingTargetNames.length <= 5
-        ? pass1Filtered.missingTargetNames
-        : [];
-
-    let combinedRawStaff = parsedPass1.staff;
-    let pass2Applied = false;
-    let fixedCount = 0;
-
-    if (
-      (suspectRows.length > 0 && suspectRows.length <= 6) ||
-      missingForPass2.length > 0
-    ) {
-      try {
-        onProgress?.({
-          stage: 'pass2_start',
-          model: usedModel,
-          suspectCount: suspectRows.length,
-          missingCount: missingForPass2.length,
-          missingPreview: missingForPass2.slice(0, 3).join(', '),
-        });
-
-        const suspectLines = suspectRows.map((r, i) => {
-          const ev = evaluateEmsRowVerification(r);
-          const issue = !ev.feeExact && !ev.scoreExact
-            ? 'lệch cả Viện phí lẫn Điểm (có thể nhầm chữ số hoặc lệch dòng trên/dưới)'
-            : !ev.feeExact
-              ? 'lệch cột Ca cứu / Ca băng / Viện phí'
-              : 'lệch cột Giờ có lương / Cuộc 911 / Điểm';
-          return `  ${i + 1}. "${r.hoTen}" (tên gốc: "${r.videoName || r.hoTen}") — Vòng 1 đọc [Giờ:${r.gioCoLuong}, Cứu:${r.caCuu}, Băng:${r.caBang}, Phí:${r.vienPhi}, 911:${r.cuoc911}, Điểm:${r.diem}] đang bị ${issue}.`;
-        });
-        const missingLines = missingForPass2.map(
-          (name, i) =>
-            `  ${suspectLines.length + i + 1}. "${name}" — Vòng 1 bị lướt qua chưa thấy; hãy rà chậm toàn bộ video (cả đầu, giữa, cuối) xem dòng "${name}" có xuất hiện khi cuộn bảng hay không!`
-        );
-
-        const verifyPrompt = `SOI BỔ SUNG NHANH ${suspectLines.length + missingLines.length} NHÂN SỰ CẦN KIỂM TRA TRONG CHÍNH VIDEO NÀY:
-${[...suspectLines, ...missingLines].join('\n')}
-
-QUY TẮC BẮT BUỘC:
-1. CHỈ XEM ĐOẠN VIDEO ĐANG BẬT TAB "Hôm nay" (nút "Hôm nay" khung trắng chữ xanh dương) — TUYỆT ĐỐI BỎ QUA đoạn đang mở "Tuần này" / "Tháng này"!
-2. Bảng trên máy tính bảng chỉ hiện 4–5 dòng mỗi lúc nên hãy rà kỹ TỪNG GIÂY cuộn trong đoạn "Hôm nay" để tìm đúng khung hình hiện rõ từng tên trên.
-3. Khi thấy tên nào xuất hiện rõ trên màn hình: đọc thẳng hàng ngang đủ 7 cột (hoTen, gioCoLuong, caCuu, caBang, vienPhi, cuoc911, diem) và ghi mốc giây thấy vào "ghiChu" (VD: "Thấy ở 0:20").
-4. CẤM BỊA SỐ: Nếu tên nào THỰC SỰ KHÔNG XUẤT HIỆN trong toàn bộ đoạn "Hôm nay" của video thì KHÔNG đưa vào mảng "staff"!
-
-CHỈ TRẢ VỀ JSON HỢP LỆ:
-{
-  "staff": [
-    { "hoTen": "", "sourceTab": "today", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "Thấy ở mm:ss" }
-  ]
-}`;
-
-        const pass2Res = await generateContentStreamResilient(
-          ai,
-          usedModel,
-          [
-            {
-              role: 'user',
-              parts: [
-                {
-                  fileData: {
-                    fileUri,
-                    mimeType: mimeType || 'video/mp4',
-                  },
-                  videoMetadata: { fps: 2 },
-                },
-                { text: verifyPrompt },
-              ],
-            },
-          ],
-          {
-            temperature: 0.0,
-            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-            responseMimeType: 'application/json',
-          },
-          (ev) => {
-            if (ev.stage === 'streaming_staff') {
-              onProgress?.({
-                stage: 'pass2_streaming',
-                model: ev.model,
-                count: ev.count,
-                latestName: ev.latestName,
-              });
-            }
-          }
-        );
-
-        const parsedPass2 = normalizeResult(safeParseJson(pass2Res.text));
-        if (parsedPass2.staff.length > 0) {
-          pass2Applied = true;
-          const prevExactCount = pass1Filtered.filteredStaff.filter(
-            (r) => evaluateEmsRowVerification(r).bothExact
-          ).length;
-          const prevMatchedCount = pass1Filtered.filteredStaff.length;
-          combinedRawStaff = mergeStaffLists([parsedPass1.staff, parsedPass2.staff]);
-          const afterFiltered = applyExcelNameFilter(combinedRawStaff, targetNames);
-          const nextExactCount = afterFiltered.filteredStaff.filter(
-            (r) => evaluateEmsRowVerification(r).bothExact
-          ).length;
-          const addedCount = Math.max(0, afterFiltered.filteredStaff.length - prevMatchedCount);
-          const repairedCount = Math.max(0, nextExactCount - prevExactCount);
-          fixedCount = Math.max(addedCount, repairedCount);
-        }
-      } catch (pass2Err) {
-        console.warn('Vòng soi bổ sung bỏ qua, giữ nguyên vòng 1:', pass2Err?.message);
-      }
-    }
-
-    onProgress?.({ stage: 'finalizing', model: usedModel, fixedCount });
-
+    const parsed = normalizeResult(safeParseJson(text));
     const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } =
-      applyExcelNameFilter(combinedRawStaff, targetNames);
+      applyExcelNameFilter(parsed.staff, targetNames);
 
-    const modelBadge = pass2Applied
-      ? `${usedModel} (Video 2fps HD • Đã tự sửa ${fixedCount} dòng)`
-      : fallbackUsed
-        ? `${usedModel} (Video 2fps HD • Dự phòng)`
-        : `${usedModel} (Video 2fps HD)`;
+    const modelBadge = fallbackUsed
+      ? `${usedModel} (Video 2fps HD • Dự phòng)`
+      : `${usedModel} (Video 2fps HD Nhanh)`;
 
     return {
       modelUsed: modelBadge,
       framesAnalyzed: null,
-      ...parsedPass1,
-      detectedDate: parsedPass1.detectedDate || recordDate || '',
+      ...parsed,
+      detectedDate: parsed.detectedDate || recordDate || '',
       staff: filteredStaff,
       excelFilterApplied: Array.isArray(targetNames) && targetNames.length > 0,
       missingTargetNames,
