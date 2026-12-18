@@ -581,13 +581,13 @@ export function HomePage() {
       let framesToHunt: File[];
       if (mediaType === 'video') {
         setStatusMessage(
-          `Đang trích xuất khung hình siêu dày (0.5s + phóng to vùng bảng) để truy tìm ${missingList.length} tên còn thiếu...`
+          `Đang trích xuất khung hình rõ cả tab "Hôm nay" + bảng EMS để truy tìm đúng ${missingList.length} tên còn thiếu...`
         );
         const extracted = await extractFramesFromVideo(selectedFiles[0], {
-          intervalSec: 0.7,
-          maxFrames: 28,
+          intervalSec: 0.6,
+          maxFrames: 36,
           skipDuplicates: true,
-          cropRect,
+          cropRect: CROP_PRESETS.tableZoom.rect,
           onProgress: (pct) => setProgressPct(Math.round(pct * 0.25)),
         });
         setExtractedFrames(extracted.frames);
@@ -599,26 +599,36 @@ export function HomePage() {
 
       const huntRes = await runBatchedImageAnalysis(framesToHunt, mediaType, missingList, true);
 
-      // Merge newly discovered staff into existing editableStaff
+      // STRICT MERGE:
+      // 1. NEVER touch or overwrite people already found in Pass 1!
+      // 2. ONLY accept a hunted person if their name is in missingList AND their numbers pass EMS math verification (prevents garbage/hallucinations)!
+      const missingKeySet = new Set(missingList.map((n) => normalizeKey(n)));
       const combinedMap = new Map<string, AIExtractedStaff>();
       for (const s of editableStaff) {
         combinedMap.set(normalizeKey(s.hoTen), s);
       }
       let newlyFoundCount = 0;
+      let rejectedInvalidCount = 0;
       for (const s of huntRes.staff || []) {
         const k = normalizeKey(s.hoTen);
-        if (!combinedMap.has(k)) newlyFoundCount++;
-        const prev = combinedMap.get(k);
-        combinedMap.set(k, prev ? {
-          ...prev,
-          gioCoLuong: Math.max(prev.gioCoLuong, s.gioCoLuong),
-          caCuu: Math.max(prev.caCuu, s.caCuu),
-          caBang: Math.max(prev.caBang, s.caBang),
-          vienPhi: Math.max(prev.vienPhi, s.vienPhi),
-          cuoc911: Math.max(prev.cuoc911, s.cuoc911),
-          diem: Math.max(prev.diem, s.diem),
-          ghiChu: prev.ghiChu || s.ghiChu,
-        } : s);
+        if (!missingKeySet.has(k) || combinedMap.has(k)) continue;
+        const ev = scoreEmsRow(s);
+        const isZeroSalaryValid =
+          s.caCuu === 0 &&
+          s.caBang === 0 &&
+          s.vienPhi === 0 &&
+          s.gioCoLuong > 0 &&
+          s.diem === s.gioCoLuong + s.cuoc911;
+        if (!ev.verified && !isZeroSalaryValid) {
+          rejectedInvalidCount++;
+          continue;
+        }
+        newlyFoundCount++;
+        combinedMap.set(k, {
+          ...s,
+          verified: true,
+          verifyNote: ev.verifyNote || 'Chuẩn 100%',
+        });
       }
 
       const orderMap = new Map(activeTargetNames.map((n, idx) => [normalizeKey(n), idx]));
@@ -631,28 +641,21 @@ export function HomePage() {
       const foundKeys = new Set(mergedList.map((s) => normalizeKey(s.hoTen)));
       const stillMissing = activeTargetNames.filter((t) => !foundKeys.has(normalizeKey(t)));
 
-      const extraUnmatchedMap = new Map<string, AIExtractedStaff>();
-      for (const u of [...(analysisResult.unmatchedCandidates || []), ...(huntRes.unmatchedCandidates || [])]) {
-        const k = normalizeKey(u.hoTen);
-        if (k && !foundKeys.has(k) && !extraUnmatchedMap.has(k)) {
-          extraUnmatchedMap.set(k, u);
-        }
-      }
-
       setEditableStaff(mergedList);
       setAnalysisResult({
         ...analysisResult,
-        modelUsed: `${huntRes.modelUsed} • Đã quét sâu vòng 2`,
+        modelUsed: `${analysisResult.modelUsed}${newlyFoundCount > 0 ? ` + Quét sâu (+${newlyFoundCount})` : ''}`,
         framesAnalyzed: framesToHunt.length,
         staff: mergedList,
         missingTargetNames: stillMissing,
-        unmatchedCandidates: Array.from(extraUnmatchedMap.values()),
       });
 
       showToast(
         newlyFoundCount > 0
-          ? `Tuyệt vời! Quét sâu đã tìm thêm được ${newlyFoundCount}/${missingList.length} tên còn thiếu!`
-          : 'Đã quét sâu 0.5s toàn video nhưng không thấy thêm tên nào khớp — hãy kiểm tra mục "Tên khác thấy trên video" bên dưới!'
+          ? `Quét sâu đã tìm chuẩn xác thêm ${newlyFoundCount}/${missingList.length} tên còn thiếu (đã khớp công thức 100%)!`
+          : rejectedInvalidCount > 0
+            ? 'Đã quét sâu nhưng loại bỏ kết quả không khớp công thức để tránh sai số — bạn có thể dùng Chat AI soi 1 khung hình cụ thể!'
+            : 'Đã rà kỹ toàn video (chỉ tab Hôm nay) nhưng các tên này không xuất hiện trong video!'
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Lỗi khi quét sâu tìm tên còn thiếu.');

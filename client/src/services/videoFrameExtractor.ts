@@ -21,8 +21,8 @@ export const CROP_PRESETS: Record<string, { label: string; rect: CropRect }> = {
     rect: { left: 0.14, top: 0.08, right: 0.86, bottom: 0.92 },
   },
   tableZoom: {
-    label: 'Zoom sát bảng EMS (3x nét)',
-    rect: { left: 0.27, top: 0.27, right: 0.77, bottom: 0.84 },
+    label: 'Zoom sát bảng EMS (rõ cả tab Hôm nay)',
+    rect: { left: 0.24, top: 0.17, right: 0.78, bottom: 0.85 },
   },
 };
 

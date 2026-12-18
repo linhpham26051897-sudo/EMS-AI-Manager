@@ -481,11 +481,14 @@ function buildSystemPrompt(targetNames = [], deepHunt = false, recordDate = '') 
 
   const extractionRule = deepHunt && hasWhitelist
     ? `
-CHẾ ĐỘ SOI CHUYÊN SÂU VÒNG 2 (TRUY TÌM TÊN CÒN THIẾU):
-- Ở vòng 1 còn thiếu ${targetNames.length} tên sau:
+CHẾ ĐỘ TRUY TÌM CHÍNH XÁC TÊN CÒN THIẾU (CẤM BỊA / CẤM QUÉT LAN MAN):
+- Bạn CHỈ ĐƯỢC PHÉP TÌM ĐÚNG ${targetNames.length} TÊN SAU ĐÂY (không quét và không xuất bất kỳ người nào khác ngoài danh sách này!):
 ${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
-- HÃY ĐỌC TỪNG DÒNG TỪ TRÊN XUỐNG DƯỚI trong TẤT CẢ các khung hình này.
-- BẤT KỲ dòng nào có tên giống hoặc gần giống với danh sách trên — ĐỀU PHẢI ĐỌC ĐẦY ĐỦ 7 CỘT VÀ ĐƯA VÀO MẢNG "staff"!`
+- QUY TẮC SẮT:
+  1. Kiểm tra thanh tab góc trên phải: nếu ảnh đang mở "Tuần này" hoặc "Tháng này" -> BỎ QUA NGAY, trả "screenTab": "week", "staff": [].
+  2. Soi kỹ từng dòng trong bảng của cụm ảnh này. Nếu KHÔNG CÓ dòng nào trùng tên (hoặc gần như y hệt 95%) với ${targetNames.length} tên ở trên -> BẮT BUỘC TRẢ VỀ "staff": [] (MẢNG RỖNG)!
+  3. TUYỆT ĐỐI CẤM lấy số liệu của một người khác rồi gán tên người cần tìm vào! TUYỆT ĐỐI CẤM đoán mò hay bịa số!
+  4. CHỈ khi nhìn thấy RÕ RÀNG tên trong danh sách xuất hiện trên ảnh -> đọc đúng nguyên văn tên đó và thẳng hàng ngang đủ 7 cột rồi đưa vào "staff".`
     : hasWhitelist
     ? `
 QUY TẮC QUÉT TOÀN DIỆN (KHÔNG NHẢY CÓC — CHỐNG LỆCH DÒNG):
