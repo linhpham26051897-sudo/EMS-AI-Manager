@@ -1440,8 +1440,8 @@ export async function startGeminiVideoUploadSession({
   }
 
   const granularity = Number(res.headers.get('x-goog-upload-chunk-granularity')) || 8 * 1024 * 1024;
-  // Use 16 MiB chunks (2x 8MiB granularity) -> cuts round-trips in half while staying safely under Render's proxy limit
-  const targetChunk = 16 * 1024 * 1024;
+  // Keep server-proxied fallback chunks at 8 MiB (reliable on Render Free Tier without hitting proxy timeouts)
+  const targetChunk = 8 * 1024 * 1024;
   const chunkSize =
     granularity >= targetChunk
       ? granularity

@@ -1038,17 +1038,17 @@ export function HomePage() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
         {/* Left: AI Video & Image Uploader (7 cols) */}
         <section className="xl:col-span-7 rounded-3xl bg-white border border-[#DCE6F5] shadow-xs overflow-hidden flex flex-col">
-          <div className="px-6 py-4 border-b border-[#EAF0FA] bg-gradient-to-r from-[#F7FAFF] via-white to-[#F4F8FF] flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shadow-md shadow-blue-600/20">
+          <div className="px-5 py-4 border-b border-[#EAF0FA] bg-gradient-to-r from-[#F7FAFF] via-white to-[#F4F8FF] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#1D4ED8] text-white flex items-center justify-center shadow-md shadow-blue-600/20 shrink-0">
                 <Sparkles className="w-5 h-5" />
               </div>
-              <div>
-                <h2 className="text-base font-extrabold text-[#0F1B33]">
-                  Trạm AI Xem Video &amp; Hình Ảnh
+              <div className="min-w-0">
+                <h2 className="text-base font-extrabold text-[#0F1B33] truncate">
+                  Phân tích Video &amp; Hình ảnh
                 </h2>
-                <p className="text-xs text-[#64748B]">
-                  Tự động bỏ khung trùng lặp, chống quá tải 503 &amp; chuyển model dự phòng
+                <p className="text-xs text-[#64748B] truncate">
+                  Tải thẳng lên Google AI (tới 2GB) • Tự động lọc riêng tab Hôm nay
                 </p>
               </div>
             </div>
@@ -1168,180 +1168,171 @@ export function HomePage() {
                   </div>
 
                   {mediaType === 'video' && previewUrls[0] ? (
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
-                      <div className="md:col-span-7 space-y-2">
-                        <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-[#DCE6F5]">
-                          <video src={previewUrls[0]} controls className="w-full max-h-64 object-contain" />
-                          {/* Live Visual Crop Overlay showing exact area AI zooms into */}
-                          {videoMode === 'frames' &&
-                            (cropRect.left > 0 ||
-                              cropRect.top > 0 ||
-                              cropRect.right < 1 ||
-                              cropRect.bottom < 1) && (
-                              <div
-                                className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/10 shadow-[0_0_0_9999px_rgba(11,21,40,0.45)] transition-all"
-                                style={{
-                                  left: `${cropRect.left * 100}%`,
-                                  top: `${cropRect.top * 100}%`,
-                                  width: `${(cropRect.right - cropRect.left) * 100}%`,
-                                  height: `${(cropRect.bottom - cropRect.top) * 100}%`,
-                                }}
-                              >
-                                <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-extrabold whitespace-nowrap">
-                                  Vùng AI sẽ phóng to để đọc chữ
-                                </span>
-                              </div>
-                            )}
-                        </div>
-
-                        {/* Crop Presets & Fine-tune sliders */}
-                        {videoMode === 'frames' && (
-                          <div className="rounded-xl bg-white border border-[#DCE6F5] p-2.5 space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#334155]">
-                                <Crop className="w-3.5 h-3.5 text-emerald-600" />
-                                Khung cắt vùng bảng (càng sát số càng nét!):
+                    <div className="space-y-3">
+                      <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-[#DCE6F5] shadow-inner">
+                        <video src={previewUrls[0]} controls className="w-full max-h-72 object-contain mx-auto" />
+                        {/* Live Visual Crop Overlay showing exact area AI zooms into */}
+                        {videoMode === 'frames' &&
+                          (cropRect.left > 0 ||
+                            cropRect.top > 0 ||
+                            cropRect.right < 1 ||
+                            cropRect.bottom < 1) && (
+                            <div
+                              className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/10 shadow-[0_0_0_9999px_rgba(11,21,40,0.45)] transition-all"
+                              style={{
+                                left: `${cropRect.left * 100}%`,
+                                top: `${cropRect.top * 100}%`,
+                                width: `${(cropRect.right - cropRect.left) * 100}%`,
+                                height: `${(cropRect.bottom - cropRect.top) * 100}%`,
+                              }}
+                            >
+                              <span className="absolute -top-5 left-0 px-1.5 py-0.5 rounded bg-emerald-500 text-white text-[9px] font-extrabold whitespace-nowrap">
+                                Vùng AI sẽ phóng to để đọc chữ
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => setShowCropTune((v) => !v)}
-                                className="text-[11px] font-bold text-[#2563EB] hover:underline cursor-pointer"
-                              >
-                                {showCropTune ? 'Ẩn chỉnh tay' : 'Chỉnh 4 cạnh'}
-                              </button>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {Object.entries(CROP_PRESETS).map(([key, preset]) => {
-                                const isActive =
-                                  Math.abs(cropRect.left - preset.rect.left) < 0.01 &&
-                                  Math.abs(cropRect.top - preset.rect.top) < 0.01 &&
-                                  Math.abs(cropRect.right - preset.rect.right) < 0.01 &&
-                                  Math.abs(cropRect.bottom - preset.rect.bottom) < 0.01;
-                                return (
-                                  <button
-                                    key={key}
-                                    type="button"
-                                    onClick={() => setCropRect(preset.rect)}
-                                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                                      isActive
-                                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                                        : 'bg-[#F8FBFF] border-[#CBD8EC] text-[#334155] hover:border-emerald-500'
-                                    }`}
-                                  >
-                                    {preset.label}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            {showCropTune && (
-                              <div className="grid grid-cols-2 gap-2 pt-1 text-[10px] font-semibold text-[#475569]">
-                                <label>
-                                  Cắt trái: {Math.round(cropRect.left * 100)}%
-                                  <input
-                                    type="range"
-                                    min={0}
-                                    max={0.75}
-                                    step={0.02}
-                                    value={cropRect.left}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value);
-                                      setCropRect((r) => ({ ...r, left: Math.min(v, r.right - 0.15) }));
-                                    }}
-                                    className="w-full accent-emerald-600"
-                                  />
-                                </label>
-                                <label>
-                                  Cắt phải: {Math.round(cropRect.right * 100)}%
-                                  <input
-                                    type="range"
-                                    min={0.25}
-                                    max={1}
-                                    step={0.02}
-                                    value={cropRect.right}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value);
-                                      setCropRect((r) => ({ ...r, right: Math.max(v, r.left + 0.15) }));
-                                    }}
-                                    className="w-full accent-emerald-600"
-                                  />
-                                </label>
-                                <label>
-                                  Cắt trên: {Math.round(cropRect.top * 100)}%
-                                  <input
-                                    type="range"
-                                    min={0}
-                                    max={0.75}
-                                    step={0.02}
-                                    value={cropRect.top}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value);
-                                      setCropRect((r) => ({ ...r, top: Math.min(v, r.bottom - 0.15) }));
-                                    }}
-                                    className="w-full accent-emerald-600"
-                                  />
-                                </label>
-                                <label>
-                                  Cắt dưới: {Math.round(cropRect.bottom * 100)}%
-                                  <input
-                                    type="range"
-                                    min={0.25}
-                                    max={1}
-                                    step={0.02}
-                                    value={cropRect.bottom}
-                                    onChange={(e) => {
-                                      const v = Number(e.target.value);
-                                      setCropRect((r) => ({ ...r, bottom: Math.max(v, r.top + 0.15) }));
-                                    }}
-                                    className="w-full accent-emerald-600"
-                                  />
-                                </label>
-                              </div>
-                            )}
-                          </div>
-                        )}
+                          )}
                       </div>
-                      <div className="md:col-span-5 rounded-2xl bg-white border border-[#DCE6F5] p-3.5 space-y-2.5">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                          Tối ưu quét Video
-                        </p>
-                        <label className="flex items-start gap-2 p-2 rounded-xl border border-[#DCE6F5] cursor-pointer hover:bg-[#F7FAFF]">
-                          <input
-                            type="radio"
-                            name="videoMode"
-                            checked={videoMode === 'native'}
-                            onChange={() => setVideoMode('native')}
-                            className="mt-0.5 accent-[#2563EB]"
-                          />
-                          <div>
-                            <p className="text-xs font-bold text-[#0F1B33]">
-                              Xem nguyên file Video (Khuyên dùng • Tới 2GB)
-                            </p>
-                            <p className="text-[11px] text-[#64748B]">
-                              Tải nguyên tệp video trực tiếp lên Google Gemini AI (xem xuyên suốt cả video, không cắt khung)
-                            </p>
-                          </div>
-                        </label>
-                        <label className="flex items-start gap-2 p-2 rounded-xl border border-[#DCE6F5] cursor-pointer hover:bg-[#F7FAFF]">
-                          <input
-                            type="radio"
-                            name="videoMode"
-                            checked={videoMode === 'frames'}
-                            onChange={() => setVideoMode('frames')}
-                            className="mt-0.5 accent-[#2563EB]"
-                          />
-                          <div>
-                            <p className="text-xs font-bold text-[#0F1B33]">Quét khung HD + Zoom bảng</p>
-                            <p className="text-[11px] text-[#64748B]">
-                              Cắt sát vào bảng số liệu rồi đọc từng cụm ảnh
-                            </p>
-                          </div>
-                        </label>
 
-                        {videoMode === 'frames' && (
-                          <div className="pt-1 space-y-2">
+                      {/* Sleek 1-Line Mode Switch */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-[#DCE6F5] px-3 py-2">
+                        <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F1F5F9] border border-[#E2E8F0]">
+                          <button
+                            type="button"
+                            onClick={() => setVideoMode('native')}
+                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                              videoMode === 'native'
+                                ? 'bg-[#2563EB] text-white shadow-xs'
+                                : 'text-[#475569] hover:text-[#0F1B33]'
+                            }`}
+                          >
+                            Nguyên file Video HD (Khuyên dùng)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVideoMode('frames')}
+                            className={`px-3 py-1.5 rounded-md text-xs font-bold transition cursor-pointer ${
+                              videoMode === 'frames'
+                                ? 'bg-[#2563EB] text-white shadow-xs'
+                                : 'text-[#475569] hover:text-[#0F1B33]'
+                            }`}
+                          >
+                            Cắt khung ảnh
+                          </button>
+                        </div>
+                        <span className="text-[11px] font-medium text-[#64748B]">
+                          {videoMode === 'native'
+                            ? 'Xem xuyên suốt cả video • Tải thẳng Google AI tốc độ cao'
+                            : 'Cắt sát vùng bảng số liệu rồi đọc từng cụm ảnh'}
+                        </span>
+                      </div>
+
+                      {/* Frame-mode controls (only visible when user switches to 'Cắt khung ảnh') */}
+                      {videoMode === 'frames' && (
+                        <div className="rounded-xl bg-white border border-[#DCE6F5] p-3 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#334155]">
+                              <Crop className="w-3.5 h-3.5 text-emerald-600" />
+                              Vùng bảng cần cắt:
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowCropTune((v) => !v)}
+                              className="text-[11px] font-bold text-[#2563EB] hover:underline cursor-pointer"
+                            >
+                              {showCropTune ? 'Ẩn chỉnh 4 cạnh' : 'Chỉnh 4 cạnh'}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {Object.entries(CROP_PRESETS).map(([key, preset]) => {
+                              const isActive =
+                                Math.abs(cropRect.left - preset.rect.left) < 0.01 &&
+                                Math.abs(cropRect.top - preset.rect.top) < 0.01 &&
+                                Math.abs(cropRect.right - preset.rect.right) < 0.01 &&
+                                Math.abs(cropRect.bottom - preset.rect.bottom) < 0.01;
+                              return (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  onClick={() => setCropRect(preset.rect)}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                                    isActive
+                                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                                      : 'bg-[#F8FBFF] border-[#CBD8EC] text-[#334155] hover:border-emerald-500'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {showCropTune && (
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[10px] font-semibold text-[#475569]">
+                              <label>
+                                Trái: {Math.round(cropRect.left * 100)}%
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={0.75}
+                                  step={0.02}
+                                  value={cropRect.left}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setCropRect((r) => ({ ...r, left: Math.min(v, r.right - 0.15) }));
+                                  }}
+                                  className="w-full accent-emerald-600"
+                                />
+                              </label>
+                              <label>
+                                Phải: {Math.round(cropRect.right * 100)}%
+                                <input
+                                  type="range"
+                                  min={0.25}
+                                  max={1}
+                                  step={0.02}
+                                  value={cropRect.right}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setCropRect((r) => ({ ...r, right: Math.max(v, r.left + 0.15) }));
+                                  }}
+                                  className="w-full accent-emerald-600"
+                                />
+                              </label>
+                              <label>
+                                Trên: {Math.round(cropRect.top * 100)}%
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={0.75}
+                                  step={0.02}
+                                  value={cropRect.top}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setCropRect((r) => ({ ...r, top: Math.min(v, r.bottom - 0.15) }));
+                                  }}
+                                  className="w-full accent-emerald-600"
+                                />
+                              </label>
+                              <label>
+                                Dưới: {Math.round(cropRect.bottom * 100)}%
+                                <input
+                                  type="range"
+                                  min={0.25}
+                                  max={1}
+                                  step={0.02}
+                                  value={cropRect.bottom}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    setCropRect((r) => ({ ...r, bottom: Math.max(v, r.top + 0.15) }));
+                                  }}
+                                  className="w-full accent-emerald-600"
+                                />
+                              </label>
+                            </div>
+                          )}
+                          <div className="pt-2 border-t border-[#EDF2FA] grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-center">
                             <div>
                               <div className="flex items-center justify-between text-[11px] font-semibold text-[#334155] mb-1">
-                                <span>Nhịp cắt khung (nhỏ = soi kỹ hơn)</span>
+                                <span>Nhịp cắt khung</span>
                                 <span className="text-[#2563EB] font-bold">{frameInterval}s / ảnh</span>
                               </div>
                               <input
@@ -1354,27 +1345,29 @@ export function HomePage() {
                                 className="w-full accent-[#2563EB]"
                               />
                             </div>
-                            <label className="flex items-center gap-2 text-[11px] font-semibold text-[#334155] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={autoDeepVerify}
-                                onChange={(e) => setAutoDeepVerify(e.target.checked)}
-                                className="accent-[#2563EB] rounded"
-                              />
-                              <span>Tự động kiểm định 2 vòng nếu thiếu tên Excel</span>
-                            </label>
-                            <label className="flex items-center gap-2 text-[11px] font-semibold text-[#334155] cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={skipDuplicates}
-                                onChange={(e) => setSkipDuplicates(e.target.checked)}
-                                className="accent-emerald-600 rounded"
-                              />
-                              <span>Tự bỏ khung đứng yên trùng lặp</span>
-                            </label>
+                            <div className="space-y-1">
+                              <label className="flex items-center gap-2 text-[11px] font-semibold text-[#334155] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={autoDeepVerify}
+                                  onChange={(e) => setAutoDeepVerify(e.target.checked)}
+                                  className="accent-[#2563EB] rounded"
+                                />
+                                <span>Tự kiểm định 2 vòng nếu thiếu tên</span>
+                              </label>
+                              <label className="flex items-center gap-2 text-[11px] font-semibold text-[#334155] cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={skipDuplicates}
+                                  onChange={(e) => setSkipDuplicates(e.target.checked)}
+                                  className="accent-emerald-600 rounded"
+                                />
+                                <span>Bỏ khung đứng yên trùng lặp</span>
+                              </label>
+                            </div>
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
@@ -1427,12 +1420,12 @@ export function HomePage() {
               )}
             </div>
 
-            {/* Active Daily Date Selector Bar (Strict Daily Tracking!) */}
-            <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#EEF4FF] border border-[#C8DCFF]">
-              <div className="flex flex-wrap items-center gap-2.5">
+            {/* Clean Unified Date & Auto-save Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#F6F9FF] border border-[#DCE6F5]">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#1D4ED8]">
                   <CalendarDays className="w-4 h-4" />
-                  Ngày ghi nhận dữ liệu (chỉ tính theo ngày):
+                  Ngày dữ liệu:
                 </span>
                 <input
                   type="date"
@@ -1443,7 +1436,7 @@ export function HomePage() {
                       setDateAutoDetectedFrom(null);
                     }
                   }}
-                  className="px-3 py-1 rounded-xl bg-white border border-[#93C5FD] text-xs font-extrabold text-[#0F1B33] outline-none tabular-nums cursor-pointer"
+                  className="px-2.5 py-1 rounded-xl bg-white border border-[#BFDBFE] text-xs font-extrabold text-[#0F1B33] outline-none tabular-nums cursor-pointer"
                 />
                 {recordDate !== getTodayDateStr() && (
                   <button
@@ -1452,37 +1445,27 @@ export function HomePage() {
                       setRecordDate(getTodayDateStr());
                       setDateAutoDetectedFrom(null);
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-white border border-[#CBD8EC] text-[11px] font-bold text-[#334155] hover:border-[#2563EB] cursor-pointer"
+                    className="px-2 py-1 rounded-lg bg-white border border-[#CBD8EC] text-[11px] font-bold text-[#334155] hover:border-[#2563EB] cursor-pointer"
                   >
-                    Đặt lại Hôm nay
+                    Hôm nay
                   </button>
                 )}
+                {dateAutoDetectedFrom && (
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    {dateAutoDetectedFrom}
+                  </span>
+                )}
               </div>
-              {dateAutoDetectedFrom && (
-                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
-                  {dateAutoDetectedFrom}
-                </span>
-              )}
-              <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#1E293B] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={autoSaveAfterScan}
                   onChange={(e) => setAutoSaveAfterScan(e.target.checked)}
                   className="accent-[#2563EB] rounded"
                 />
-                <span>Tự động đổ kết quả sang Hiệu suất, Ca cứu, Băng gạc &amp; Lịch sử</span>
+                <span>Tự động lưu sang Hiệu suất &amp; Lịch sử</span>
               </label>
             </div>
-
-            {/* Active Excel Filter Notice Bar */}
-            {activeTargetNames.length > 0 && (
-              <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold">
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  Đang bật <strong>Lọc Excel ({activeTargetNames.length} tên)</strong>: AI sẽ CHỈ nhận diện và giữ lại đúng những tên trong danh sách Excel của bạn!
-                </span>
-              </div>
-            )}
 
             {/* Prompt + Analyze Button */}
             <div className="flex flex-col sm:flex-row gap-2.5 mt-auto">
@@ -1513,22 +1496,47 @@ export function HomePage() {
               </button>
             </div>
 
-            {/* Live Progress Bar */}
+            {/* 3-Stage Live Progress Card */}
             {analyzing && (
-              <div className="rounded-2xl bg-[#EEF4FF] border border-[#C8DCFF] px-4 py-3 space-y-2">
+              <div className="rounded-2xl bg-[#F4F8FF] border border-[#C8DCFF] px-4 py-3.5 space-y-2.5">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { step: 1, label: '1. Tải lên Google AI', doneAt: 45, startAt: 0 },
+                    { step: 2, label: '2. Giải mã Video', doneAt: 55, startAt: 45 },
+                    { step: 3, label: '3. Đọc tab Hôm nay', doneAt: 100, startAt: 55 },
+                  ].map((s) => {
+                    const isDone = progressPct >= s.doneAt && (s.step < 3 || progressPct >= 100);
+                    const isActive = !isDone && progressPct >= s.startAt && progressPct < s.doneAt;
+                    return (
+                      <div
+                        key={s.step}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold text-center border transition ${
+                          isDone
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                            : isActive
+                            ? 'bg-[#2563EB] border-[#2563EB] text-white shadow-xs'
+                            : 'bg-white border-[#DCE6F5] text-[#94A3B8]'
+                        }`}
+                      >
+                        {isDone ? '✓ ' : ''}
+                        {s.label}
+                      </div>
+                    );
+                  })}
+                </div>
                 <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#1D4ED8]">
-                  <span className="inline-flex items-center gap-2">
+                  <span className="inline-flex items-center gap-2 min-w-0 truncate">
                     <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                    {statusMessage || 'Đang xử lý...'}
+                    <span className="truncate">{statusMessage || 'Đang xử lý...'}</span>
                   </span>
-                  <span className="tabular-nums">
+                  <span className="tabular-nums shrink-0 px-2 py-0.5 rounded-full bg-white border border-[#C8DCFF] text-[11px]">
                     {elapsedSec.toFixed(1)}s • {progressPct}%
                   </span>
                 </div>
-                <div className="h-2.5 w-full rounded-full bg-white overflow-hidden">
+                <div className="h-2 w-full rounded-full bg-white overflow-hidden">
                   <div
-                    className="h-full bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] transition-all duration-300"
-                    style={{ width: `${Math.max(2, Math.min(100, progressPct))}%` }}
+                    className="h-full bg-gradient-to-r from-[#2563EB] via-[#0EA5E9] to-[#2563EB] transition-all duration-300"
+                    style={{ width: `${Math.max(3, Math.min(100, progressPct))}%` }}
                   />
                 </div>
               </div>
@@ -1687,7 +1695,7 @@ export function HomePage() {
                     ))}
                   </div>
                   <p className="text-[11px] text-amber-700">
-                    Mẹo: Dùng chế độ <strong>Quét khung HD thông minh</strong> (thay vì Xem nguyên file Video) hoặc bấm nút <strong>Quét sâu 0.5s</strong> ở trên để AI phóng to từng dòng chữ nhỏ và tìm đủ tên!
+                    Mẹo: Bấm trực tiếp vào từng tên ở trên để nhờ <strong>Chat AI soi kỹ 1-1</strong>, hoặc bấm nút <strong>Quét sâu</strong> để hệ thống tự rà soát lại đúng tab Hôm nay.
                   </p>
                 </div>
               )}

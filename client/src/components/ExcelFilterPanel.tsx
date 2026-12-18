@@ -262,12 +262,12 @@ export function ExcelFilterPanel() {
           <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/20 shrink-0">
             <FileSpreadsheet className="w-5 h-5" />
           </div>
-          <div>
-            <h3 className="text-sm font-extrabold text-[#0F1B33]">
-              Bảng Excel theo STT — Chỉ lấy tên cần thiết
+          <div className="min-w-0">
+            <h3 className="text-sm font-extrabold text-[#0F1B33] truncate">
+              Danh sách Excel theo STT
             </h3>
-            <p className="text-[11px] text-[#64748B]">
-              Điền tên theo đúng số thứ tự (1, 2, 3...) — AI tự đối chiếu &amp; xuất đúng dòng Excel
+            <p className="text-[11px] text-[#64748B] truncate">
+              AI tự đối chiếu &amp; xuất đúng thứ tự 1 → {draftNames.length || 'N'}
             </p>
           </div>
         </div>
