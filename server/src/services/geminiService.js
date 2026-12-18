@@ -185,6 +185,43 @@ async function discoverLiveModels(ai) {
   }
 }
 
+/**
+ * Surgically strips ONLY ONE incompatible parameter at a time on HTTP 400 INVALID_ARGUMENT
+ * so we NEVER accidentally downgrade MEDIA_RESOLUTION_HIGH to blurry low-res video
+ * just because a model rejected thinkingConfig!
+ * Order: 1) thinkingConfig -> 2) videoMetadata -> 3) mediaResolution (last resort).
+ */
+function stripOneIncompatibleParam(activeConfig, activeContents) {
+  if (activeConfig.thinkingConfig) {
+    const nextConfig = { ...activeConfig };
+    delete nextConfig.thinkingConfig;
+    return { stripped: 'thinkingConfig', nextConfig, nextContents: activeContents };
+  }
+  const hasVideoMeta =
+    Array.isArray(activeContents) &&
+    activeContents.some((c) => (c?.parts || []).some((p) => p && p.videoMetadata));
+  if (hasVideoMeta) {
+    const nextContents = activeContents.map((c) => ({
+      ...c,
+      parts: (c.parts || []).map((p) => {
+        if (p && p.videoMetadata) {
+          const copy = { ...p };
+          delete copy.videoMetadata;
+          return copy;
+        }
+        return p;
+      }),
+    }));
+    return { stripped: 'videoMetadata', nextConfig: activeConfig, nextContents };
+  }
+  if (activeConfig.mediaResolution) {
+    const nextConfig = { ...activeConfig };
+    delete nextConfig.mediaResolution;
+    return { stripped: 'mediaResolution', nextConfig, nextContents: activeContents };
+  }
+  return null;
+}
+
 async function generateContentStreamResilient(
   ai,
   requestedModel,
@@ -200,17 +237,18 @@ async function generateContentStreamResilient(
 
   const tryQueue = async (models) => {
     for (const candidate of models) {
-      const maxRetriesForModel = 2;
       let activeConfig = { ...config };
       let activeContents = contents;
+      let overloadRetries = 0;
+      let paramStripRetries = 0;
 
-      for (let attempt = 1; attempt <= maxRetriesForModel; attempt++) {
+      while (true) {
         totalAttempts++;
         try {
           onProgress?.({
             stage: 'model_start',
             model: candidate,
-            attempt,
+            attempt: overloadRetries + 1,
           });
 
           const stream = await ai.models.generateContentStream({
@@ -259,34 +297,21 @@ async function generateContentStreamResilient(
 
           if (info.isAuth) throw err;
 
-          if (
-            info.isInvalidArg &&
-            (activeConfig.mediaResolution ||
-              activeConfig.thinkingConfig ||
-              JSON.stringify(activeContents).includes('videoMetadata'))
-          ) {
-            const strippedConfig = { ...activeConfig };
-            delete strippedConfig.mediaResolution;
-            delete strippedConfig.thinkingConfig;
-            activeConfig = strippedConfig;
-            activeContents = activeContents.map((c) => ({
-              ...c,
-              parts: (c.parts || []).map((p) => {
-                if (p && p.videoMetadata) {
-                  const copy = { ...p };
-                  delete copy.videoMetadata;
-                  return copy;
-                }
-                return p;
-              }),
-            }));
-            continue;
+          if (info.isInvalidArg && paramStripRetries < 3) {
+            const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
+            if (stripped) {
+              paramStripRetries++;
+              activeConfig = stripped.nextConfig;
+              activeContents = stripped.nextContents;
+              continue;
+            }
           }
 
           if (info.isNotFound) break;
 
-          if ((info.isOverloaded || info.isRateLimit) && attempt < maxRetriesForModel) {
-            const delayMs = info.isRateLimit ? 3500 : 1200 * attempt;
+          if ((info.isOverloaded || info.isRateLimit) && overloadRetries < 1) {
+            overloadRetries++;
+            const delayMs = info.isRateLimit ? 3500 : 1400;
             onProgress?.({
               stage: 'retrying',
               model: candidate,
@@ -325,11 +350,12 @@ async function generateContentResilient(ai, requestedModel, contents, config) {
 
   const tryQueue = async (models) => {
     for (const candidate of models) {
-      const maxRetriesForModel = 2;
       let activeConfig = { ...config };
       let activeContents = contents;
+      let overloadRetries = 0;
+      let paramStripRetries = 0;
 
-      for (let attempt = 1; attempt <= maxRetriesForModel; attempt++) {
+      while (true) {
         totalAttempts++;
         try {
           const response = await ai.models.generateContent({
@@ -350,33 +376,20 @@ async function generateContentResilient(ai, requestedModel, contents, config) {
 
           if (info.isAuth) throw err;
 
-          if (
-            info.isInvalidArg &&
-            (activeConfig.mediaResolution ||
-              activeConfig.thinkingConfig ||
-              JSON.stringify(activeContents).includes('videoMetadata'))
-          ) {
-            const strippedConfig = { ...activeConfig };
-            delete strippedConfig.mediaResolution;
-            delete strippedConfig.thinkingConfig;
-            activeConfig = strippedConfig;
-            activeContents = activeContents.map((c) => ({
-              ...c,
-              parts: (c.parts || []).map((p) => {
-                if (p && p.videoMetadata) {
-                  const copy = { ...p };
-                  delete copy.videoMetadata;
-                  return copy;
-                }
-                return p;
-              }),
-            }));
-            continue;
+          if (info.isInvalidArg && paramStripRetries < 3) {
+            const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
+            if (stripped) {
+              paramStripRetries++;
+              activeConfig = stripped.nextConfig;
+              activeContents = stripped.nextContents;
+              continue;
+            }
           }
 
           if (info.isNotFound) break;
 
-          if ((info.isOverloaded || info.isRateLimit) && attempt < maxRetriesForModel) {
+          if ((info.isOverloaded || info.isRateLimit) && overloadRetries < 1) {
+            overloadRetries++;
             const baseDelay = info.isRateLimit ? 1800 : 850;
             const jitter = Math.floor(Math.random() * 350);
             await sleep(baseDelay + jitter);
@@ -419,10 +432,12 @@ export function evaluateEmsRowVerification(row) {
   const expectedFee = caCuu * 8000 + caBang * 4000;
   const expectedScore = caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong;
 
-  const feeExact = expectedFee > 0 && vienPhi === expectedFee;
+  const isZeroCaseSalaryRow =
+    caCuu === 0 && caBang === 0 && vienPhi === 0 && (gioCoLuong > 0 || cuoc911 > 0);
+  const feeExact = (expectedFee > 0 && vienPhi === expectedFee) || isZeroCaseSalaryRow;
   const scoreExact = expectedScore > 0 && diem === expectedScore;
 
-  // Higher quality score wins when merging multiple overlapping video frames
+  // Higher quality score wins when merging multiple overlapping video frames / passes
   let quality = 0;
   if (feeExact) quality += 50;
   else if (expectedFee > 0 && Math.abs(vienPhi - expectedFee) <= 12000) quality += 20;
@@ -435,6 +450,7 @@ export function evaluateEmsRowVerification(row) {
   if (caCuu > 0 || caBang > 0) quality += 5;
   if (gioCoLuong > 0) quality += 3;
 
+  const bothExact = feeExact && scoreExact;
   const verified = feeExact || scoreExact;
   let verifyNote = '';
   if (feeExact && scoreExact) {
@@ -449,6 +465,7 @@ export function evaluateEmsRowVerification(row) {
 
   return {
     verified,
+    bothExact,
     feeExact,
     scoreExact,
     quality,
@@ -471,11 +488,11 @@ ${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
 - BẤT KỲ dòng nào có tên giống hoặc gần giống với danh sách trên — ĐỀU PHẢI ĐỌC ĐẦY ĐỦ 7 CỘT VÀ ĐƯA VÀO MẢNG "staff"!`
     : hasWhitelist
     ? `
-QUY TẮC QUÉT TOÀN DIỆN (KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ DÒNG NÀO):
-- HÃY ĐỌC HẾT TẤT CẢ CÁC DÒNG NHÂN SỰ NHÌN THẤY TRONG BẢNG (từ dòng trên cùng đến dòng cuối cùng của mỗi ảnh).
-- ĐẶC BIỆT SOI KỸ những tên trong danh sách Excel ưu tiên sau (${targetNames.length} tên):
+QUY TẮC QUÉT TẬP TRUNG ĐỘ CHÍNH XÁC CAO THEO DANH SÁCH EXCEL (${targetNames.length} TÊN):
+- TẬP TRUNG 100% SỰ CHÚ Ý vào ${targetNames.length} nhân sự sau trong bảng (bao gồm cả trường hợp sai nhẹ 1-2 chữ cái trên màn hình):
 ${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
-- KHÔNG TỰ Ý BỎ QUA DÒNG NÀO: cứ ghi đúng nguyên văn tên gốc nhìn thấy trên màn hình vào "hoTen" để hệ thống đối chiếu chặt 1-1 theo đúng STT Excel.`
+- CHỈ cần xuất vào mảng "staff" những dòng khớp hoặc rất gần giống với ${targetNames.length} tên ở trên (KHÔNG cần tốn công chép 30-40 người hoàn toàn không liên quan ở ngoài danh sách, nhờ vậy đọc từng con số chính xác gấp đôi và nhanh hơn!).
+- Khi thấy một dòng thuộc danh sách trên: DỪNG LẠI SOI KỸ ĐÚNG HÀNG NGANG CỦA TÊN ĐÓ, đọc rõ từng chữ số ở đủ 7 cột rồi ghi đúng tên gốc trên màn hình vào "hoTen".`
     : `
 - ĐỌC HẾT TẤT CẢ CÁC DÒNG NHÂN SỰ từ dòng trên cùng đến dòng cuối cùng của mỗi khung hình — KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ AI!`;
 
@@ -521,20 +538,20 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
   "screenTab": "today | week | month | unknown",
   "detectedDate": "YYYY-MM-DD hoặc chuỗi rỗng",
   "overview": {
-    "caCuu": 3268,
-    "caBang": 1095,
-    "vienPhi": 30524000,
-    "gioTruc": 166
+    "caCuu": 0,
+    "caBang": 0,
+    "vienPhi": 0,
+    "gioTruc": 0
   },
   "staff": [
     {
-      "hoTen": "Tên nhìn thấy trên bảng",
-      "gioCoLuong": 6,
-      "caCuu": 492,
-      "caBang": 54,
-      "vienPhi": 4152000,
-      "cuoc911": 30,
-      "diem": 1128,
+      "hoTen": "Tên gốc chính xác trên bảng",
+      "gioCoLuong": 0,
+      "caCuu": 0,
+      "caBang": 0,
+      "vienPhi": 0,
+      "cuoc911": 0,
+      "diem": 0,
       "ghiChu": ""
     }
   ]
@@ -1488,6 +1505,7 @@ export async function analyzeUploadedVideoUri({
   const promptHeader = buildSystemPrompt(targetNames, false, recordDate);
 
   try {
+    // PASS 1: Full-video High-Resolution scan (1.5fps + MEDIA_RESOLUTION_HIGH — never accidentally downgraded!)
     const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
       resolvedModel,
@@ -1500,11 +1518,10 @@ export async function analyzeUploadedVideoUri({
                 fileUri,
                 mimeType: mimeType || 'video/mp4',
               },
-              // 1fps HD cuts video vision tokens in half (2x-3x faster!) while keeping every scrolling row razor sharp
-              videoMetadata: { fps: 1 },
+              videoMetadata: { fps: 1.5 },
             },
             {
-              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng (giữ độ chính xác tuyệt đối từng con số ở 7 cột) rồi xuất JSON ngay.${
+              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc chuẩn từng chữ số thẳng hàng ngang ở đủ 7 cột (Họ tên, Giờ có lương, Ca cứu, Ca băng, Viện phí, Cuộc 911, Điểm) — tuyệt đối không lệch dòng trên/dưới — rồi xuất JSON.${
                 customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
               }`,
             },
@@ -1513,27 +1530,153 @@ export async function analyzeUploadedVideoUri({
       ],
       {
         temperature: 0.0,
-        // Cap thinkingBudget at 512 tokens so Gemini verifies accurately without stalling 2+ minutes in silent thinking
-        thinkingConfig: { thinkingBudget: 512 },
+        // Moderate thinkingBudget (1024) for accurate row alignment without stalling 2+ minutes
+        thinkingConfig: { thinkingBudget: 1024 },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
       },
       onProgress
     );
 
-    onProgress?.({ stage: 'finalizing', model: usedModel });
+    const parsedPass1 = normalizeResult(safeParseJson(text));
+    const pass1Filtered = applyExcelNameFilter(parsedPass1.staff, targetNames);
 
-    const parsed = normalizeResult(safeParseJson(text));
+    // AUDIT PASS 1: Check every single matched row mathematically (vienPhi = caCuu*8000 + caBang*4000, diem = 2*caCuu + 2*caBang + 911 + gio)
+    const suspectRows = pass1Filtered.filteredStaff.filter((row) => {
+      const ev = evaluateEmsRowVerification(row);
+      const hasAnyValue =
+        row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0 || row.gioCoLuong > 0;
+      return hasAnyValue && !ev.bothExact;
+    });
+    const missingForPass2 =
+      Array.isArray(targetNames) && targetNames.length > 0 && pass1Filtered.missingTargetNames.length <= 12
+        ? pass1Filtered.missingTargetNames
+        : [];
+
+    let combinedRawStaff = parsedPass1.staff;
+    let pass2Applied = false;
+    let fixedCount = 0;
+
+    // AUTOMATIC SELF-VERIFICATION PASS 2 on the SAME already-uploaded video (0 re-upload!)
+    if (suspectRows.length > 0 || missingForPass2.length > 0) {
+      try {
+        onProgress?.({
+          stage: 'pass2_start',
+          model: usedModel,
+          suspectCount: suspectRows.length,
+          missingCount: missingForPass2.length,
+        });
+
+        const suspectLines = suspectRows.map((r, i) => {
+          const ev = evaluateEmsRowVerification(r);
+          const issue = !ev.feeExact && !ev.scoreExact
+            ? 'lệch cả Viện phí lẫn Điểm (có thể nhìn nhầm số hoặc lệch dòng trên/dưới)'
+            : !ev.feeExact
+              ? 'lệch cột Ca cứu / Ca băng / Viện phí'
+              : 'lệch cột Giờ có lương / Cuộc 911 / Điểm';
+          return `  ${i + 1}. "${r.hoTen}" (tên gốc: "${r.videoName || r.hoTen}") — Vòng 1 đọc [Giờ:${r.gioCoLuong}, Cứu:${r.caCuu}, Băng:${r.caBang}, Phí:${r.vienPhi}, 911:${r.cuoc911}, Điểm:${r.diem}] đang bị ${issue}.`;
+        });
+        const missingLines = missingForPass2.map(
+          (name, i) => `  ${suspectLines.length + i + 1}. "${name}" — Vòng 1 CHƯA TÌM THẤY, hãy tìm kỹ xem có xuất hiện trong video không.`
+        );
+
+        const verifyPrompt = `BẠN ĐANG Ở VÒNG 2 KIỂM CHỨNG SIÊU NÉT (2fps HD) TRÊN CHÍNH VIDEO NÀY.
+Ở vòng 1 có ${suspectRows.length} dòng bị đọc lệch chữ số/lệch dòng và ${missingForPass2.length} tên chưa thấy:
+${[...suspectLines, ...missingLines].join('\n')}
+
+NHIỆM VỤ DUY NHẤT CỦA VÒNG 2:
+- Tìm ĐÚNG khung hình sắc nét nhất (khi bảng đứng yên, không bị mờ cuộn) có từng nhân sự trong danh sách trên.
+- Soi cực kỹ thẳng hàng ngang từ trái sang phải đúng 7 cột của ĐÚNG DÒNG CHỨA TÊN ĐÓ:
+  1. hoTen (tên gốc trên ảnh)
+  2. gioCoLuong (Giờ có lương)
+  3. caCuu (Ca cứu)
+  4. caBang (Ca băng)
+  5. vienPhi (Viện phí - nguyên số USD không bỏ số 0)
+  6. cuoc911 (Cuộc 911)
+  7. diem (Điểm in đậm bên phải)
+- CHỈ đọc đúng con số thật nhìn thấy bằng mắt trên đúng dòng đó (KHÔNG bịa số). Nếu tên nào thực sự KHÔNG xuất hiện trong cả video thì bỏ qua không đưa vào mảng "staff".
+
+CHỈ TRẢ VỀ JSON HỢP LỆ:
+{
+  "staff": [
+    { "hoTen": "", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "" }
+  ]
+}`;
+
+        const pass2Res = await generateContentStreamResilient(
+          ai,
+          usedModel,
+          [
+            {
+              role: 'user',
+              parts: [
+                {
+                  fileData: {
+                    fileUri,
+                    mimeType: mimeType || 'video/mp4',
+                  },
+                  videoMetadata: { fps: 2 },
+                },
+                { text: verifyPrompt },
+              ],
+            },
+          ],
+          {
+            temperature: 0.0,
+            thinkingConfig: { thinkingBudget: 1024 },
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            responseMimeType: 'application/json',
+          },
+          (ev) => {
+            if (ev.stage === 'streaming_staff') {
+              onProgress?.({
+                stage: 'pass2_streaming',
+                model: ev.model,
+                count: ev.count,
+                latestName: ev.latestName,
+              });
+            }
+          }
+        );
+
+        const parsedPass2 = normalizeResult(safeParseJson(pass2Res.text));
+        if (parsedPass2.staff.length > 0) {
+          pass2Applied = true;
+          const prevExactCount = pass1Filtered.filteredStaff.filter(
+            (r) => evaluateEmsRowVerification(r).bothExact
+          ).length;
+          // Merge Pass 1 + Pass 2: mathematically verified (higher _quality) reading ALWAYS wins!
+          combinedRawStaff = mergeStaffLists([parsedPass1.staff, parsedPass2.staff]);
+          const afterFiltered = applyExcelNameFilter(combinedRawStaff, targetNames);
+          const nextExactCount = afterFiltered.filteredStaff.filter(
+            (r) => evaluateEmsRowVerification(r).bothExact
+          ).length;
+          fixedCount = Math.max(
+            0,
+            nextExactCount - prevExactCount + (afterFiltered.filteredStaff.length - pass1Filtered.filteredStaff.length)
+          );
+        }
+      } catch (pass2Err) {
+        console.warn('Vòng 2 kiểm chứng video gặp lỗi nhẹ, giữ nguyên kết quả vòng 1:', pass2Err?.message);
+      }
+    }
+
+    onProgress?.({ stage: 'finalizing', model: usedModel, fixedCount });
+
     const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } =
-      applyExcelNameFilter(parsed.staff, targetNames);
+      applyExcelNameFilter(combinedRawStaff, targetNames);
+
+    const modelBadge = pass2Applied
+      ? `${usedModel} (Video HD • Tự kiểm chứng 2 vòng)`
+      : fallbackUsed
+        ? `${usedModel} (Video HD • Dự phòng)`
+        : `${usedModel} (Video HD Chuẩn)`;
 
     return {
-      modelUsed: fallbackUsed
-        ? `${usedModel} (Video HD • Dự phòng)`
-        : `${usedModel} (Video HD Nhanh)`,
+      modelUsed: modelBadge,
       framesAnalyzed: null,
-      ...parsed,
-      detectedDate: parsed.detectedDate || recordDate || '',
+      ...parsedPass1,
+      detectedDate: parsedPass1.detectedDate || recordDate || '',
       staff: filteredStaff,
       excelFilterApplied: Array.isArray(targetNames) && targetNames.length > 0,
       missingTargetNames,
