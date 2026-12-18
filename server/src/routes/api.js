@@ -1066,7 +1066,10 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           sendLine({
             type: 'progress',
             pct: 56,
-            message: `AI (${ev.model}) đang xem toàn bộ nguyên file video (2fps HD chuẩn)...`,
+            message:
+              parsedTargets.length > 0
+                ? `AI (${ev.model}) đang rà video tìm đúng ${parsedTargets.length} tên Excel (tab Hôm nay)...`
+                : `AI (${ev.model}) đang xem toàn bộ nguyên file video (2fps HD chuẩn)...`,
           });
         } else if (ev.stage === 'retrying') {
           sendLine({
@@ -1076,35 +1079,41 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           });
         } else if (ev.stage === 'streaming_staff') {
           receivedFirstStaff = true;
-          const ratio = Math.min(1, ev.count / Math.max(1, expectedCount * 1.4));
-          const pct = Math.min(92, Math.round(62 + ratio * 30));
+          const denom = parsedTargets.length > 0 ? parsedTargets.length : Math.max(1, expectedCount);
+          const ratio = Math.min(1, ev.count / denom);
+          const pct = Math.min(91, Math.round(62 + ratio * 29));
           sendLine({
             type: 'progress',
             pct,
-            message: `AI đang đọc tuần tự bảng EMS: đã quét ${ev.count} dòng${
-              ev.latestName ? ` (vừa đọc: ${ev.latestName})` : ''
-            }...`,
+            message:
+              parsedTargets.length > 0
+                ? `Đã tìm thấy ${ev.count}/${parsedTargets.length} tên Excel${
+                    ev.latestName ? ` (vừa thấy: ${ev.latestName})` : ''
+                  }...`
+                : `AI đang đọc bảng EMS: đã quét ${ev.count} dòng${
+                    ev.latestName ? ` (vừa đọc: ${ev.latestName})` : ''
+                  }...`,
           });
         } else if (ev.stage === 'pass2_start') {
           receivedFirstStaff = true;
           const parts = [];
-          if (ev.suspectCount > 0) parts.push(`${ev.suspectCount} dòng lệch số`);
           if (ev.missingCount > 0) {
             parts.push(
               `${ev.missingCount} tên còn thiếu${ev.missingPreview ? ` (${ev.missingPreview})` : ''}`
             );
           }
+          if (ev.suspectCount > 0) parts.push(`${ev.suspectCount} dòng cần kiểm tra lại`);
           sendLine({
             type: 'progress',
             pct: 93,
-            message: `Vòng soi bổ sung (2fps HD) • Đang tìm kỹ ${parts.join(' & ')}...`,
+            message: `Tự truy tìm 3fps HD • Đang soi kỹ ${parts.join(' & ')}...`,
           });
         } else if (ev.stage === 'pass2_streaming') {
           receivedFirstStaff = true;
           sendLine({
             type: 'progress',
             pct: Math.min(97, 94 + Math.min(3, ev.count)),
-            message: `Đang tự sửa chuẩn: ${ev.latestName || `dòng #${ev.count}`}...`,
+            message: `Tìm bổ sung chuẩn 3fps: ${ev.latestName || `dòng #${ev.count}`}...`,
           });
         } else if (ev.stage === 'finalizing') {
           receivedFirstStaff = true;
@@ -1113,8 +1122,8 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
             pct: 99,
             message:
               ev.fixedCount > 0
-                ? `Đã tự sửa chuẩn thêm ${ev.fixedCount} dòng! Đang lọc đúng bảng STT Excel...`
-                : 'Đang lọc khớp chính xác 1-1 theo bảng STT Excel...',
+                ? `Đã tìm bổ sung & chuẩn hóa thêm ${ev.fixedCount} tên! Đang xếp đúng STT Excel...`
+                : 'Đang xếp đúng thứ tự STT Excel...',
           });
         }
       },
