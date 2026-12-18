@@ -1087,10 +1087,17 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           });
         } else if (ev.stage === 'pass2_start') {
           receivedFirstStaff = true;
+          const parts = [];
+          if (ev.suspectCount > 0) parts.push(`${ev.suspectCount} dòng lệch số`);
+          if (ev.missingCount > 0) {
+            parts.push(
+              `${ev.missingCount} tên còn thiếu${ev.missingPreview ? ` (${ev.missingPreview})` : ''}`
+            );
+          }
           sendLine({
             type: 'progress',
             pct: 93,
-            message: `Phát hiện ${ev.suspectCount} dòng lệch công thức — đang tự soi sửa nhanh...`,
+            message: `Vòng soi bổ sung (2fps HD) • Đang tìm kỹ ${parts.join(' & ')}...`,
           });
         } else if (ev.stage === 'pass2_streaming') {
           receivedFirstStaff = true;

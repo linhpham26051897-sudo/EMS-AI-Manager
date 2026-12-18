@@ -502,10 +502,11 @@ QUY TẮC SỐ 1 — BẮT BUỘC TUYỆT ĐỐI: CHỈ ĐỌC TAB "HÔM NAY", B
 - Ở góc trên bên phải bảng "Hiệu suất ngành" trong game luôn có 3 nút tab: [Hôm nay] | [Tuần này] | [Tháng này].
 - Khi quay video, màn hình thường mở sẵn ở tab **"Tuần này"** vài giây đầu rồi người quay mới bấm sang tab **"Hôm nay"** (hoặc bấm lướt qua "Tuần này" / "Tháng này" ở đầu/cuối video).
 - **LỆNH BẮT BUỘC**:
-  1. **QUAN SÁT KỸ 3 NÚT TAB Ở GÓC TRÊN PHẢI** trong từng giây/từng khung hình.
-  2. **CHỈ ĐƯỢC ĐỌC** số liệu tổng quan ("overview") và danh sách nhân sự ("staff") ở những giây/khung hình mà nút **"Hôm nay"** đang được chọn (nền xanh dương / sáng nổi bật)!
-  3. **BỎ QUA HOÀN TOÀN 100%** mọi giây/khung hình đang mở tab **"Tuần này"** hoặc **"Tháng này"** — TUYỆT ĐỐI KHÔNG đọc, KHÔNG lấy tên, KHÔNG lấy số, KHÔNG cộng dồn hay trộn bất kỳ số nào từ tab "Tuần này"/"Tháng này" vào kết quả 1 ngày! (Số liệu của "Tuần này" thường rất lớn như hàng chục giờ trực hoặc hàng nghìn ca/người — tuyệt đối không được lấy!)
-  4. **Xác định "screenTab"**:
+  1. **QUAN SÁT KỸ 3 NÚT TAB Ở GÓC TRÊN PHẢI**: nút đang được chọn sẽ có **khung nền TRẮNG nổi bật và chữ MÀU XANH DƯƠNG**, còn 2 nút không chọn là chữ màu xám không có khung trắng.
+  2. **CHỈ ĐƯỢC ĐỌC** số liệu tổng quan ("overview") và danh sách nhân sự ("staff") ở những giây/khung hình mà nút **"Hôm nay"** đang có **khung trắng chữ xanh dương**!
+  3. **BỎ QUA HOÀN TOÀN 100%** mọi giây/khung hình mà nút **"Tuần này"** hoặc **"Tháng này"** đang có khung trắng chữ xanh — TUYỆT ĐỐI KHÔNG đọc, KHÔNG lấy tên, KHÔNG lấy số, KHÔNG cộng dồn hay trộn bất kỳ số nào từ tab "Tuần này"/"Tháng này" vào kết quả 1 ngày!
+  4. **LƯU Ý CUỘN BẢNG 4 DÒNG**: Khung bảng trên máy tính bảng chỉ hiện khoảng 4–5 dòng cùng lúc khi cuộn từ trên xuống dưới — hãy theo dõi đều từ đầu đến cuối đoạn "Hôm nay" (cả đoạn giữa như giây 15–30 và đoạn cuối) để KHÔNG BỎ SÓT nhân sự nào!
+  5. **Xác định "screenTab"**:
      + Nếu trong video/ảnh CÓ đoạn/khung đang bật tab **"Hôm nay"** -> chỉ đọc đúng đoạn "Hôm nay" đó và trả "screenTab": "today" (kể cả đầu/cuối video có lướt qua "Tuần này").
      + CHỈ trả "screenTab": "week" (và để "staff": []) nếu TOÀN BỘ video/ảnh từ đầu đến cuối CHỈ mở "Tuần này" mà KHÔNG HỀ chuyển sang "Hôm nay" giây nào!
      + CHỈ trả "screenTab": "month" (và để "staff": []) nếu TOÀN BỘ video/ảnh chỉ mở "Tháng này".
@@ -1562,26 +1563,39 @@ export async function analyzeUploadedVideoUri({
     const parsedPass1 = normalizeResult(safeParseJson(text));
     const pass1Filtered = applyExcelNameFilter(parsedPass1.staff, targetNames);
 
-    // AUDIT PASS 1: Check matched rows mathematically.
-    // ONLY trigger targeted Pass 2 if there are ACTUAL math-mismatch rows (1..6 rows) — NEVER for off-duty missing names!
+    // AUDIT PASS 1:
+    // Trigger fast targeted Pass 2 (same uploaded fileUri, NO re-upload, NO thinkingConfig slowdown!) ONLY when:
+    //  a) 1..6 rows failed exact EMS math verification, OR
+    //  b) 1..5 Excel target names were missed during fast scrolling (e.g. visible briefly around 0:20 in 4-row viewport).
     const suspectRows = pass1Filtered.filteredStaff.filter((row) => {
       const ev = evaluateEmsRowVerification(row);
       const hasAnyValue =
         row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0 || row.gioCoLuong > 0;
       return hasAnyValue && !ev.bothExact;
     });
+    const missingForPass2 =
+      Array.isArray(targetNames) &&
+      targetNames.length > 0 &&
+      pass1Filtered.missingTargetNames.length > 0 &&
+      pass1Filtered.missingTargetNames.length <= 5
+        ? pass1Filtered.missingTargetNames
+        : [];
 
     let combinedRawStaff = parsedPass1.staff;
     let pass2Applied = false;
     let fixedCount = 0;
 
-    if (suspectRows.length > 0 && suspectRows.length <= 6) {
+    if (
+      (suspectRows.length > 0 && suspectRows.length <= 6) ||
+      missingForPass2.length > 0
+    ) {
       try {
         onProgress?.({
           stage: 'pass2_start',
           model: usedModel,
           suspectCount: suspectRows.length,
-          missingCount: 0,
+          missingCount: missingForPass2.length,
+          missingPreview: missingForPass2.slice(0, 3).join(', '),
         });
 
         const suspectLines = suspectRows.map((r, i) => {
@@ -1593,18 +1607,24 @@ export async function analyzeUploadedVideoUri({
               : 'lệch cột Giờ có lương / Cuộc 911 / Điểm';
           return `  ${i + 1}. "${r.hoTen}" (tên gốc: "${r.videoName || r.hoTen}") — Vòng 1 đọc [Giờ:${r.gioCoLuong}, Cứu:${r.caCuu}, Băng:${r.caBang}, Phí:${r.vienPhi}, 911:${r.cuoc911}, Điểm:${r.diem}] đang bị ${issue}.`;
         });
+        const missingLines = missingForPass2.map(
+          (name, i) =>
+            `  ${suspectLines.length + i + 1}. "${name}" — Vòng 1 bị lướt qua chưa thấy; hãy rà chậm toàn bộ video (cả đầu, giữa, cuối) xem dòng "${name}" có xuất hiện khi cuộn bảng hay không!`
+        );
 
-        const verifyPrompt = `KIỂM CHỨNG NHANH ${suspectRows.length} DÒNG BỊ LỆCH SỐ TRONG CHÍNH VIDEO NÀY:
-${suspectLines.join('\n')}
+        const verifyPrompt = `SOI BỔ SUNG NHANH ${suspectLines.length + missingLines.length} NHÂN SỰ CẦN KIỂM TRA TRONG CHÍNH VIDEO NÀY:
+${[...suspectLines, ...missingLines].join('\n')}
 
-NHIỆM VỤ (BẮT BUỘC CHỈ XEM ĐOẠN ĐANG BẬT TAB "Hôm nay"):
-- TUYỆT ĐỐI BỎ QUA mọi giây đang mở tab "Tuần này" hoặc "Tháng này"!
-- CHỈ tìm khung hình đứng yên rõ nét nhất TRONG ĐOẠN ĐANG BẬT TAB "Hôm nay" có từng tên ở trên, soi thẳng hàng ngang 7 cột (hoTen, gioCoLuong, caCuu, caBang, vienPhi, cuoc911, diem) và đọc lại chuẩn từng chữ số thật trên màn hình.
+QUY TẮC BẮT BUỘC:
+1. CHỈ XEM ĐOẠN VIDEO ĐANG BẬT TAB "Hôm nay" (nút "Hôm nay" khung trắng chữ xanh dương) — TUYỆT ĐỐI BỎ QUA đoạn đang mở "Tuần này" / "Tháng này"!
+2. Bảng trên máy tính bảng chỉ hiện 4–5 dòng mỗi lúc nên hãy rà kỹ TỪNG GIÂY cuộn trong đoạn "Hôm nay" để tìm đúng khung hình hiện rõ từng tên trên.
+3. Khi thấy tên nào xuất hiện rõ trên màn hình: đọc thẳng hàng ngang đủ 7 cột (hoTen, gioCoLuong, caCuu, caBang, vienPhi, cuoc911, diem) và ghi mốc giây thấy vào "ghiChu" (VD: "Thấy ở 0:20").
+4. CẤM BỊA SỐ: Nếu tên nào THỰC SỰ KHÔNG XUẤT HIỆN trong toàn bộ đoạn "Hôm nay" của video thì KHÔNG đưa vào mảng "staff"!
 
 CHỈ TRẢ VỀ JSON HỢP LỆ:
 {
   "staff": [
-    { "hoTen": "", "sourceTab": "today", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "" }
+    { "hoTen": "", "sourceTab": "today", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "Thấy ở mm:ss" }
   ]
 }`;
 
@@ -1649,15 +1669,18 @@ CHỈ TRẢ VỀ JSON HỢP LỆ:
           const prevExactCount = pass1Filtered.filteredStaff.filter(
             (r) => evaluateEmsRowVerification(r).bothExact
           ).length;
+          const prevMatchedCount = pass1Filtered.filteredStaff.length;
           combinedRawStaff = mergeStaffLists([parsedPass1.staff, parsedPass2.staff]);
           const afterFiltered = applyExcelNameFilter(combinedRawStaff, targetNames);
           const nextExactCount = afterFiltered.filteredStaff.filter(
             (r) => evaluateEmsRowVerification(r).bothExact
           ).length;
-          fixedCount = Math.max(0, nextExactCount - prevExactCount);
+          const addedCount = Math.max(0, afterFiltered.filteredStaff.length - prevMatchedCount);
+          const repairedCount = Math.max(0, nextExactCount - prevExactCount);
+          fixedCount = Math.max(addedCount, repairedCount);
         }
       } catch (pass2Err) {
-        console.warn('Vòng kiểm chứng dòng lệch bỏ qua, giữ nguyên vòng 1:', pass2Err?.message);
+        console.warn('Vòng soi bổ sung bỏ qua, giữ nguyên vòng 1:', pass2Err?.message);
       }
     }
 
