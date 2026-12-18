@@ -1066,7 +1066,7 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           sendLine({
             type: 'progress',
             pct: 56,
-            message: `AI (${ev.model}) đang xem toàn bộ nguyên file video (1.5fps Siêu Nét HD)...`,
+            message: `AI (${ev.model}) đang xem toàn bộ nguyên file video (2fps HD chuẩn)...`,
           });
         } else if (ev.stage === 'retrying') {
           sendLine({
@@ -1076,42 +1076,38 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           });
         } else if (ev.stage === 'streaming_staff') {
           receivedFirstStaff = true;
-          const ratio = Math.min(1, ev.count / Math.max(1, expectedCount));
-          const pct = Math.min(86, Math.round(64 + ratio * 22));
-          const totalHint = parsedTargets.length > 0 ? `/${parsedTargets.length}` : '';
+          const ratio = Math.min(1, ev.count / Math.max(1, expectedCount * 1.4));
+          const pct = Math.min(92, Math.round(62 + ratio * 30));
           sendLine({
             type: 'progress',
             pct,
-            message: `Vòng 1 • AI đã đọc ${ev.count}${totalHint} nhân sự${
+            message: `AI đang đọc tuần tự bảng EMS: đã quét ${ev.count} dòng${
               ev.latestName ? ` (vừa đọc: ${ev.latestName})` : ''
             }...`,
           });
         } else if (ev.stage === 'pass2_start') {
           receivedFirstStaff = true;
-          const parts = [];
-          if (ev.suspectCount > 0) parts.push(`${ev.suspectCount} dòng lệch số`);
-          if (ev.missingCount > 0) parts.push(`${ev.missingCount} tên còn thiếu`);
           sendLine({
             type: 'progress',
-            pct: 89,
-            message: `Vòng 2 Tự Kiểm Chứng (2fps HD) • Đang soi kỹ lại ${parts.join(' & ')}...`,
+            pct: 93,
+            message: `Phát hiện ${ev.suspectCount} dòng lệch công thức — đang tự soi sửa nhanh...`,
           });
         } else if (ev.stage === 'pass2_streaming') {
           receivedFirstStaff = true;
           sendLine({
             type: 'progress',
-            pct: Math.min(96, 90 + Math.min(6, ev.count)),
-            message: `Vòng 2 • Đang sửa chuẩn xác: ${ev.latestName || `dòng #${ev.count}`}...`,
+            pct: Math.min(97, 94 + Math.min(3, ev.count)),
+            message: `Đang tự sửa chuẩn: ${ev.latestName || `dòng #${ev.count}`}...`,
           });
         } else if (ev.stage === 'finalizing') {
           receivedFirstStaff = true;
           sendLine({
             type: 'progress',
-            pct: 98,
+            pct: 99,
             message:
               ev.fixedCount > 0
-                ? `Đã tự động sửa chuẩn thêm ${ev.fixedCount} dòng! Đang hoàn tất bảng STT Excel...`
-                : 'Đang đối chiếu chính xác với bảng STT Excel & kiểm chứng 7 cột số liệu...',
+                ? `Đã tự sửa chuẩn thêm ${ev.fixedCount} dòng! Đang lọc đúng bảng STT Excel...`
+                : 'Đang lọc khớp chính xác 1-1 theo bảng STT Excel...',
           });
         }
       },
