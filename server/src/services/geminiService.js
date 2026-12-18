@@ -498,16 +498,21 @@ ${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
 
   return `Bạn là chuyên gia AI thị giác độ chính xác cao (High-Precision OCR) cho bảng "Hiệu suất ngành" trong hệ thống "Quản lý ngành • EMS".
 
-QUY TẮC TÍNH THEO NGÀY (BẮT BUỘC):
-- Hệ thống này CHỈ THỐNG KÊ THEO TỪNG NGÀY CỤ THỂ — KHÔNG gom vào "Tuần này" hay "Tháng này"!
+QUY TẮC SỐ 1 — BẮT BUỘC TUYỆT ĐỐI: CHỈ ĐỌC TAB "HÔM NAY", BỎ QUA HOÀN TOÀN "TUẦN NÀY" & "THÁNG NÀY"!
+- Ở góc trên bên phải bảng "Hiệu suất ngành" trong game luôn có 3 nút tab: [Hôm nay] | [Tuần này] | [Tháng này].
+- Khi quay video, màn hình thường mở sẵn ở tab **"Tuần này"** vài giây đầu rồi người quay mới bấm sang tab **"Hôm nay"** (hoặc bấm lướt qua "Tuần này" / "Tháng này" ở đầu/cuối video).
+- **LỆNH BẮT BUỘC**:
+  1. **QUAN SÁT KỸ 3 NÚT TAB Ở GÓC TRÊN PHẢI** trong từng giây/từng khung hình.
+  2. **CHỈ ĐƯỢC ĐỌC** số liệu tổng quan ("overview") và danh sách nhân sự ("staff") ở những giây/khung hình mà nút **"Hôm nay"** đang được chọn (nền xanh dương / sáng nổi bật)!
+  3. **BỎ QUA HOÀN TOÀN 100%** mọi giây/khung hình đang mở tab **"Tuần này"** hoặc **"Tháng này"** — TUYỆT ĐỐI KHÔNG đọc, KHÔNG lấy tên, KHÔNG lấy số, KHÔNG cộng dồn hay trộn bất kỳ số nào từ tab "Tuần này"/"Tháng này" vào kết quả 1 ngày! (Số liệu của "Tuần này" thường rất lớn như hàng chục giờ trực hoặc hàng nghìn ca/người — tuyệt đối không được lấy!)
+  4. **Xác định "screenTab"**:
+     + Nếu trong video/ảnh CÓ đoạn/khung đang bật tab **"Hôm nay"** -> chỉ đọc đúng đoạn "Hôm nay" đó và trả "screenTab": "today" (kể cả đầu/cuối video có lướt qua "Tuần này").
+     + CHỈ trả "screenTab": "week" (và để "staff": []) nếu TOÀN BỘ video/ảnh từ đầu đến cuối CHỈ mở "Tuần này" mà KHÔNG HỀ chuyển sang "Hôm nay" giây nào!
+     + CHỈ trả "screenTab": "month" (và để "staff": []) nếu TOÀN BỘ video/ảnh chỉ mở "Tháng này".
+     + Nếu ảnh chụp cắt sát vào bảng không thấy thanh tab -> coi là "screenTab": "today".
 - Ngày đang ghi nhận của phiên quét này là: **Ngày ${dateDisplay}** (${recordDate || 'theo ngày hiện tại'}).
-- Trong "summary" và "detailedDescription", BẮT BUỘC ghi rõ ràng: **"Dữ liệu ngày ${dateDisplay}"** (tuyệt đối KHÔNG tự ý viết thành "Tuần này" hay "Tháng này" trừ khi cảnh báo người dùng đang mở nhầm tab!).
-- Kiểm tra thanh tab trên góc phải của bảng EMS trong ảnh ("Hôm nay" / "Tuần này" / "Tháng này"):
-  + Nếu thấy viền xanh đang chọn nút **"Hôm nay"** -> trả "screenTab": "today".
-  + Nếu thấy viền xanh đang chọn nhầm **"Tuần này"** -> trả "screenTab": "week" (để web cảnh báo người dùng!).
-  + Nếu thấy viền xanh đang chọn nhầm **"Tháng này"** -> trả "screenTab": "month".
-  + Nếu ảnh cắt sát vào bảng không thấy thanh tab -> trả "screenTab": "today".
-- Nếu thấy ngày tháng cụ thể (DD/MM/YYYY hoặc YYYY-MM-DD) hiển thị ở bất kỳ đâu trên màn hình/góc đồng hồ, ghi vào "detectedDate" dạng "YYYY-MM-DD", nếu không có thì trả "".
+- Trong "summary" và "detailedDescription", BẮT BUỘC ghi rõ: **"Dữ liệu ngày ${dateDisplay} (chỉ lấy từ tab Hôm nay)"**.
+- Nếu thấy ngày tháng cụ thể (DD/MM/YYYY hoặc YYYY-MM-DD) hiển thị ở góc màn hình/đồng hồ, ghi vào "detectedDate" dạng "YYYY-MM-DD", nếu không có thì trả "".
 
 CẤU TRÚC CHUẨN 7 CỘT TRONG BẢNG CHI TIẾT EMS (từ trái sang phải):
 1. "hoTen" — Cột 1 (Họ tên, bên trái)
@@ -546,6 +551,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
   "staff": [
     {
       "hoTen": "Tên gốc chính xác trên bảng",
+      "sourceTab": "today",
       "gioCoLuong": 0,
       "caCuu": 0,
       "caBang": 0,
@@ -763,6 +769,11 @@ export function mergeStaffLists(lists) {
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
+      // Strictly reject any row tagged as coming from "week" or "month" tab!
+      const srcTab = String(raw?.sourceTab || 'today').trim().toLowerCase();
+      if (srcTab === 'week' || srcTab === 'month' || srcTab.includes('tuần') || srcTab.includes('tháng')) {
+        continue;
+      }
       const hoTen = String(raw?.hoTen || '').trim();
       if (!hoTen) continue;
       const key = normalizeName(hoTen);
@@ -920,35 +931,41 @@ export function applyExcelNameFilter(staffList, targetNames) {
 function normalizeResult(parsed) {
   const overviewRaw = parsed?.overview || {};
   const rawTab = parsed?.screenTab || parsed?.timeframeDetected;
+  const screenTab = ['today', 'week', 'month'].includes(rawTab) ? rawTab : 'today';
   const detectedDateRaw = String(parsed?.detectedDate || '').trim();
   const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : '';
+  const isWrongTabOnly = screenTab === 'week' || screenTab === 'month';
+
   return {
     summary: String(parsed?.summary || 'Đã hoàn tất phân tích hình ảnh/video.'),
     detailedDescription: String(parsed?.detailedDescription || parsed?.summary || ''),
     detectedItems: Array.isArray(parsed?.detectedItems)
       ? parsed.detectedItems.map((x) => String(x)).filter(Boolean)
       : [],
-    screenTab: ['today', 'week', 'month'].includes(rawTab) ? rawTab : 'today',
+    screenTab,
     detectedDate,
-    overview: {
-      caCuu:
-        overviewRaw.caCuu !== null && overviewRaw.caCuu !== undefined
-          ? parseNumber(overviewRaw.caCuu, null)
-          : null,
-      caBang:
-        overviewRaw.caBang !== null && overviewRaw.caBang !== undefined
-          ? parseNumber(overviewRaw.caBang, null)
-          : null,
-      vienPhi:
-        overviewRaw.vienPhi !== null && overviewRaw.vienPhi !== undefined
-          ? parseNumber(overviewRaw.vienPhi, null)
-          : null,
-      gioTruc:
-        overviewRaw.gioTruc !== null && overviewRaw.gioTruc !== undefined
-          ? parseNumber(overviewRaw.gioTruc, null)
-          : null,
-    },
-    staff: mergeStaffLists([parsed?.staff || []]),
+    // Hard-block weekly/monthly overview & staff from ever polluting daily records!
+    overview: isWrongTabOnly
+      ? { caCuu: null, caBang: null, vienPhi: null, gioTruc: null }
+      : {
+          caCuu:
+            overviewRaw.caCuu !== null && overviewRaw.caCuu !== undefined
+              ? parseNumber(overviewRaw.caCuu, null)
+              : null,
+          caBang:
+            overviewRaw.caBang !== null && overviewRaw.caBang !== undefined
+              ? parseNumber(overviewRaw.caBang, null)
+              : null,
+          vienPhi:
+            overviewRaw.vienPhi !== null && overviewRaw.vienPhi !== undefined
+              ? parseNumber(overviewRaw.vienPhi, null)
+              : null,
+          gioTruc:
+            overviewRaw.gioTruc !== null && overviewRaw.gioTruc !== undefined
+              ? parseNumber(overviewRaw.gioTruc, null)
+              : null,
+        },
+    staff: isWrongTabOnly ? [] : mergeStaffLists([parsed?.staff || []]),
   };
 }
 
@@ -1023,23 +1040,28 @@ export async function analyzeImageBatch({
     batchResults.push(normalizeResult(parsed));
   }
 
-  const mergedAllStaff = mergeStaffLists(batchResults.map((b) => b.staff));
+  const todayBatches = batchResults.filter((b) => b.screenTab === 'today');
+  const activeBatches = todayBatches.length > 0 ? todayBatches : batchResults;
+  const mergedAllStaff = mergeStaffLists(activeBatches.map((b) => b.staff));
   const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } = applyExcelNameFilter(
     mergedAllStaff,
     targetNames
   );
 
   const firstWithOverview =
-    batchResults.find(
+    activeBatches.find(
       (b) =>
         b.overview.caCuu !== null ||
         b.overview.caBang !== null ||
         b.overview.vienPhi !== null ||
         b.overview.gioTruc !== null
-    ) || batchResults[0];
+    ) || activeBatches[0];
 
-  const firstWithTab = batchResults.find((b) => b.screenTab && b.screenTab !== 'unknown') || batchResults[0];
-  const firstWithDate = batchResults.find((b) => b.detectedDate)?.detectedDate || recordDate || '';
+  const resolvedScreenTab =
+    todayBatches.length > 0
+      ? 'today'
+      : batchResults.find((b) => b.screenTab && b.screenTab !== 'unknown')?.screenTab || 'today';
+  const firstWithDate = activeBatches.find((b) => b.detectedDate)?.detectedDate || recordDate || '';
   const uniqueDetectedItems = Array.from(
     new Set(batchResults.flatMap((b) => b.detectedItems))
   ).slice(0, 15);
@@ -1057,7 +1079,7 @@ export async function analyzeImageBatch({
     summary: batchResults[0]?.summary || 'Đã hoàn tất phân tích theo ngày.',
     detailedDescription: combinedDescriptions,
     detectedItems: uniqueDetectedItems,
-    screenTab: firstWithTab?.screenTab || 'today',
+    screenTab: resolvedScreenTab,
     detectedDate: firstWithDate,
     overview: firstWithOverview?.overview || {
       caCuu: null,
@@ -1522,7 +1544,7 @@ export async function analyzeUploadedVideoUri({
               videoMetadata: { fps: 2 },
             },
             {
-              text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng theo đúng thứ tự từ trên xuống dưới (không nhảy cóc), đọc chuẩn 7 cột số liệu rồi xuất JSON.${
+              text: `${promptHeader}\n\nQUAN TRỌNG NHẤT: Video có thể mở sẵn tab "Tuần này" vài giây rồi mới bấm sang "Hôm nay" — HÃY BỎ QUA HOÀN TOÀN mọi giây đang mở "Tuần này"/"Tháng này"! CHỈ ĐỌC duy nhất đoạn video đang bật nút tab "Hôm nay" (màu xanh), đọc tuần tự từng dòng từ trên xuống dưới (không nhảy cóc) đủ 7 cột số liệu rồi xuất JSON.${
                 customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
               }`,
             },
@@ -1575,13 +1597,14 @@ export async function analyzeUploadedVideoUri({
         const verifyPrompt = `KIỂM CHỨNG NHANH ${suspectRows.length} DÒNG BỊ LỆCH SỐ TRONG CHÍNH VIDEO NÀY:
 ${suspectLines.join('\n')}
 
-NHIỆM VỤ:
-- Tìm đúng khung hình đứng yên rõ nét nhất có từng tên ở trên, soi thẳng hàng ngang 7 cột (hoTen, gioCoLuong, caCuu, caBang, vienPhi, cuoc911, diem) và đọc lại chuẩn từng chữ số thật trên màn hình.
+NHIỆM VỤ (BẮT BUỘC CHỈ XEM ĐOẠN ĐANG BẬT TAB "Hôm nay"):
+- TUYỆT ĐỐI BỎ QUA mọi giây đang mở tab "Tuần này" hoặc "Tháng này"!
+- CHỈ tìm khung hình đứng yên rõ nét nhất TRONG ĐOẠN ĐANG BẬT TAB "Hôm nay" có từng tên ở trên, soi thẳng hàng ngang 7 cột (hoTen, gioCoLuong, caCuu, caBang, vienPhi, cuoc911, diem) và đọc lại chuẩn từng chữ số thật trên màn hình.
 
 CHỈ TRẢ VỀ JSON HỢP LỆ:
 {
   "staff": [
-    { "hoTen": "", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "" }
+    { "hoTen": "", "sourceTab": "today", "gioCoLuong": 0, "caCuu": 0, "caBang": 0, "vienPhi": 0, "cuoc911": 0, "diem": 0, "ghiChu": "" }
   ]
 }`;
 
