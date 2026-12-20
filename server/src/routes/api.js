@@ -2105,6 +2105,11 @@ router.delete('/scans/:id', requireUserOrAdmin, async (req, res) => {
 });
 
 router.post('/reset-sample', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền xóa trắng dữ liệu.',
+    });
+  }
   const rolesStore = await getRolesStore();
   const requestedRole = String(req.headers['x-active-role-id'] || req.body?.roleId || '').trim();
   const roleId = requestedRole ? normalizeWorkspaceRoleId(requestedRole, rolesStore) : DEFAULT_ROLE_ID;

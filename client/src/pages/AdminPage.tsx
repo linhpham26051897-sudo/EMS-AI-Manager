@@ -1219,18 +1219,20 @@ export function AdminPage() {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('security')}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
-              activeTab === 'security'
-                ? 'bg-[#0B1528] text-white shadow-sm'
-                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
-            }`}
-          >
-            <Lock className="w-4 h-4" />
-            Bảo mật &amp; Dữ liệu
-          </button>
+          {authType === 'master' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('security')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'security'
+                  ? 'bg-[#0B1528] text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <Lock className="w-4 h-4" />
+              Bảo mật &amp; Dữ liệu
+            </button>
+          )}
         </nav>
 
         {/* ==================== TAB 0: QUẢN LÝ ROLE (NHÓM DỮ LIỆU RIÊNG BIỆT) ==================== */}
@@ -3347,12 +3349,11 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* ==================== TAB 4: BẢO MẬT & DỮ LIỆU ==================== */}
-        {activeTab === 'security' && (
+        {/* ==================== TAB 4: BẢO MẬT & DỮ LIỆU (CHỈ DÀNH CHO ADMIN GỐC /admin) ==================== */}
+        {authType === 'master' && activeTab === 'security' && (
           <div className="space-y-6">
             {/* Change Admin Password Card (Only Master Admin) */}
-            {authType === 'master' ? (
-              <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
               <div className="flex items-center gap-3 pb-3 border-b border-[#EAF0FA]">
                 <div className="w-10 h-10 rounded-2xl bg-[#0B1528] text-amber-400 flex items-center justify-center">
                   <KeyRound className="w-5 h-5" />
@@ -3435,26 +3436,15 @@ export function AdminPage() {
                 </button>
               </form>
             </section>
-            ) : (
-              <section className="rounded-3xl bg-violet-50/70 border border-violet-200 p-5 flex items-start gap-3">
-                <Shield className="w-5 h-5 text-violet-600 shrink-0 mt-0.5" />
-                <div>
-                  <h3 className="text-sm font-extrabold text-violet-900">
-                    Đang quản trị bằng Key Admin ({adminKeyLabel})
-                  </h3>
-                  <p className="text-xs text-violet-700 mt-0.5">
-                    Chỉ tài khoản Admin gốc (đăng nhập bằng mật khẩu chính) mới có thể đổi mật khẩu quản trị gốc.
-                  </p>
-                </div>
-              </section>
-            )}
 
-            {/* Danger Zone — Reset all days/history */}
+            {/* Danger Zone — Reset all days/history (Only Master Admin) */}
             <section className="rounded-3xl bg-white border border-rose-200 p-6 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <h3 className="text-sm font-extrabold text-rose-700">Vùng nguy hiểm (Chỉ dành cho Admin)</h3>
+                <h3 className="text-sm font-extrabold text-rose-700">
+                  Vùng nguy hiểm (Chỉ dành cho Admin gốc /admin)
+                </h3>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Xóa trắng toàn bộ dữ liệu hiệu suất các ngày và lịch sử AI (giữ nguyên danh sách tên Excel).
+                  Xóa trắng toàn bộ dữ liệu hiệu suất các ngày và lịch sử AI của Role đang chọn (giữ nguyên danh sách tên Excel).
                 </p>
               </div>
               <button
