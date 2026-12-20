@@ -1332,25 +1332,27 @@ export function AdminPage() {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('cloud')}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
-              activeTab === 'cloud'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
-            }`}
-          >
-            <Cloud className="w-4 h-4" />
-            Đám mây Supabase
-            {isConnected && (
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  activeTab === 'cloud' ? 'bg-emerald-200' : 'bg-emerald-500'
-                }`}
-              />
-            )}
-          </button>
+          {authType === 'master' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('cloud')}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'cloud'
+                  ? 'bg-emerald-600 text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <Cloud className="w-4 h-4" />
+              Đám mây Supabase
+              {isConnected && (
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    activeTab === 'cloud' ? 'bg-emerald-200' : 'bg-emerald-500'
+                  }`}
+                />
+              )}
+            </button>
+          )}
 
           {authType === 'master' && (
             <button
@@ -1703,8 +1705,8 @@ export function AdminPage() {
         {/* ==================== TAB: KHO LƯU TRỮ VIDEO THEO ROLE ==================== */}
         {activeTab === 'videos' && (
           <div className="space-y-6">
-            {/* Cloud Storage Status / 1-Click SQL Unlock Card */}
-            {videoBucketStatus && !videoBucketStatus.ready && videoBucketStatus.configured && (
+            {/* Cloud Storage Status / 1-Click SQL Unlock Card (Master /admin only) */}
+            {authType === 'master' && videoBucketStatus && !videoBucketStatus.ready && videoBucketStatus.configured && (
               <section className="rounded-3xl bg-amber-50/90 border border-amber-200 p-5 space-y-3 shadow-xs">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex items-start gap-3 max-w-3xl">
@@ -3562,8 +3564,8 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* ==================== TAB 4: ĐÁM MÂY SUPABASE ==================== */}
-        {activeTab === 'cloud' && (
+        {/* ==================== TAB 4: ĐÁM MÂY SUPABASE (CHỈ DÀNH CHO ADMIN GỐC /admin) ==================== */}
+        {authType === 'master' && activeTab === 'cloud' && (
           <div className="space-y-6">
             {/* Stats Summary */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

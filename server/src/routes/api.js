@@ -281,8 +281,9 @@ router.get('/admin/session', async (req, res) => {
       authenticated: true,
       authType: 'key',
       keyInfo: adminKey.keyInfo,
-      cloud: getCloudStatus(),
-      schemaSql: getSchemaSql(),
+      // Do NOT expose Supabase URL, config source, or SQL schema to non-master Key Admins
+      cloud: { connected: getCloudStatus().connected },
+      schemaSql: '',
     });
   }
   return res.json({ ok: true, authenticated: false });
@@ -1564,7 +1565,19 @@ router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) 
   });
 });
 
-router.get('/cloud/status', requireAdmin, (_req, res) => {
+router.get('/cloud/status', requireAdmin, (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin xem cấu hình Đám mây Supabase',
+      details: 'Key Admin đã cố gọi API xem cấu hình Đám mây Supabase (đã bị chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền xem cấu hình Đám mây Supabase.',
+    });
+  }
   res.json({
     ok: true,
     cloud: getCloudStatus(),
@@ -1573,6 +1586,18 @@ router.get('/cloud/status', requireAdmin, (_req, res) => {
 });
 
 router.post('/cloud/connect', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố kết nối/đổi Đám mây Supabase',
+      details: 'Key Admin đã cố gửi yêu cầu thay đổi kết nối Supabase (đã bị chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền cấu hình Đám mây Supabase.',
+    });
+  }
   try {
     const { url, key, pushLocal = true } = req.body || {};
     const saveRes = await saveCloudCredentials({ url, key });
@@ -1591,6 +1616,13 @@ router.post('/cloud/connect', requireAdmin, async (req, res) => {
     }
 
     const db = await readDbAsync();
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'warning',
+      action: 'Cập nhật kết nối Đám mây Supabase',
+      details: `Đã kết nối thành công tới ${getCloudStatus().url}.`,
+    });
     res.json({
       ok: true,
       cloud: getCloudStatus(),
@@ -1605,11 +1637,30 @@ router.post('/cloud/connect', requireAdmin, async (req, res) => {
   }
 });
 
-router.post('/cloud/sync-push', requireAdmin, async (_req, res) => {
+router.post('/cloud/sync-push', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố đẩy đồng bộ Đám mây Supabase',
+      details: 'Key Admin đã cố gọi API đồng bộ Supabase (đã bị chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền đồng bộ Đám mây Supabase.',
+    });
+  }
   try {
     const localDb = readDb();
     const pushed = await pushFullLocalDbToSupabase(localDb);
     const db = await readDbAsync();
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'info',
+      action: 'Đẩy đồng bộ dữ liệu lên Đám mây Supabase',
+      details: `Đã đẩy ${pushed.pushedDays} ngày và ${pushed.pushedScans} bản lịch sử lên Cloud.`,
+    });
     res.json({
       ok: true,
       pushed,
@@ -1624,8 +1675,27 @@ router.post('/cloud/sync-push', requireAdmin, async (_req, res) => {
   }
 });
 
-router.post('/cloud/disconnect', requireAdmin, (_req, res) => {
+router.post('/cloud/disconnect', requireAdmin, (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố ngắt kết nối Đám mây Supabase',
+      details: 'Key Admin đã cố ngắt kết nối Supabase Cloud (đã bị chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền ngắt kết nối Đám mây Supabase.',
+    });
+  }
   disconnectCloudCredentials();
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: 'Ngắt kết nối Đám mây Supabase',
+    details: 'Admin gốc đã ngắt kết nối Supabase Cloud.',
+  });
   res.json({ ok: true, cloud: getCloudStatus() });
 });
 
