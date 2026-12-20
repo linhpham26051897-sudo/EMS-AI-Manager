@@ -2,7 +2,9 @@ import type {
   AccessKeyItem,
   AccessKeyStats,
   AdminNotificationItem,
+  AdminVideosResponse,
   AIAnalysisResult,
+  ArchivedVideoItem,
   AvailableModelInfo,
   CloudStatus,
   DayDutySchedule,
@@ -187,6 +189,151 @@ export async function adminDeleteRoleApi(
     credentials: 'same-origin',
   });
   return handleResponse(res);
+}
+
+// ================= VIDEO ARCHIVE BY ROLE APIs =================
+export async function archiveVideoApi(params: {
+  file: File;
+  recordDate: string;
+  scanSummary?: string;
+  staffCount?: number;
+  roleId?: string;
+  onProgress?: (pct: number) => void;
+}): Promise<ArchivedVideoItem> {
+  const startRes = await fetch(`${API_BASE}/videos/archive/start`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      fileName: params.file.name || 'ems-video.mp4',
+      mimeType: params.file.type || 'video/mp4',
+      fileSize: params.file.size,
+      recordDate: params.recordDate,
+      scanSummary: params.scanSummary || '',
+      staffCount: params.staffCount || 0,
+      roleId: params.roleId || '',
+    }),
+  });
+  const startData = await handleResponse<{
+    ok: boolean;
+    videoId: string;
+    chunkSize: number;
+    storageType: 'supabase' | 'local';
+  }>(startRes);
+
+  const videoId = startData.videoId;
+  const chunkSize = Math.max(1024 * 1024, Number(startData.chunkSize) || 8 * 1024 * 1024);
+  const totalBytes = params.file.size;
+  let offset = 0;
+  let partIndex = 0;
+
+  while (offset < totalBytes) {
+    const end = Math.min(offset + chunkSize, totalBytes);
+    const blob = params.file.slice(offset, end);
+
+    let uploaded = false;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `${API_BASE}/videos/archive/chunk`, true);
+          xhr.withCredentials = true;
+          xhr.timeout = 120000;
+          const roleHeaders = withRoleHeaders({
+            'Content-Type': 'application/octet-stream',
+            'x-archive-video-id': videoId,
+            'x-archive-part-index': String(partIndex),
+          });
+          for (const [k, v] of Object.entries(roleHeaders)) {
+            xhr.setRequestHeader(k, v);
+          }
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable && totalBytes > 0) {
+              const doneBytes = Math.min(totalBytes, offset + ev.loaded);
+              params.onProgress?.(Math.min(98, Math.round((doneBytes / totalBytes) * 98)));
+            }
+          };
+          xhr.onerror = () => reject(new Error('Mất kết nối khi lưu gói video.'));
+          xhr.ontimeout = () => reject(new Error('Quá thời gian lưu gói video.'));
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              resolve();
+            } else {
+              try {
+                const body = JSON.parse(xhr.responseText || '{}');
+                reject(new Error(body.error || `Lỗi lưu gói video (${xhr.status})`));
+              } catch {
+                reject(new Error(`Lỗi lưu gói video (${xhr.status})`));
+              }
+            }
+          };
+          xhr.send(blob);
+        });
+        uploaded = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
+        }
+      }
+    }
+
+    if (!uploaded) {
+      throw lastErr instanceof Error ? lastErr : new Error('Không thể lưu gói video vào kho.');
+    }
+
+    offset = end;
+    partIndex++;
+  }
+
+  const finishRes = await fetch(`${API_BASE}/videos/archive/finish`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      videoId,
+      recordDate: params.recordDate,
+      scanSummary: params.scanSummary || '',
+      staffCount: params.staffCount || 0,
+    }),
+  });
+  const finishData = await handleResponse<{ ok: boolean; video: ArchivedVideoItem }>(finishRes);
+  params.onProgress?.(100);
+  return finishData.video;
+}
+
+export async function adminFetchVideosApi(refresh = false): Promise<AdminVideosResponse> {
+  const res = await fetch(`${API_BASE}/admin/videos${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminMoveVideoRoleApi(
+  id: string,
+  roleId: string
+): Promise<{ ok: boolean; video: ArchivedVideoItem }> {
+  const res = await fetch(`${API_BASE}/admin/videos/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roleId }),
+  });
+  return handleResponse(res);
+}
+
+export async function adminDeleteVideoApi(id: string): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/admin/videos/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export function getAdminVideoStreamUrl(id: string, download = false): string {
+  return `${API_BASE}/admin/videos/${encodeURIComponent(id)}/stream${download ? '?download=1' : ''}`;
 }
 
 // ================= ADMIN KEY MANAGEMENT & TRACKING APIs =================

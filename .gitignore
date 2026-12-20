@@ -20,6 +20,8 @@ server/src/data/notifications.json
 server/src/data/duty-schedules.json
 server/src/data/roles.json
 server/src/data/role-data/
+server/src/data/video-archives.json
+server/src/data/video-files/
 server/src/data/db.json
 
 # OS & Logs

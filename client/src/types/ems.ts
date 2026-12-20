@@ -257,3 +257,43 @@ export interface DutySchedulesResponse {
   barHistory?: Record<string, DayDutySchedule>;
   updatedAt?: string;
 }
+
+export interface ArchivedVideoItem {
+  id: string;
+  roleId: string;
+  roleName: string;
+  roleColor: WorkspaceRoleColor;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  recordDate: string;
+  uploadedBy: string;
+  uploadedByKeyId?: string | null;
+  uploadedAt: string;
+  scanSummary?: string;
+  staffCount?: number;
+  storageType: 'supabase' | 'local';
+  partsCount?: number;
+}
+
+export interface VideoBucketStatus {
+  configured: boolean;
+  ready: boolean;
+  needsBucketSql: boolean;
+  error: string | null;
+  bucketSql: string;
+}
+
+export interface AdminVideosResponse {
+  ok: boolean;
+  videos: ArchivedVideoItem[];
+  roles: WorkspaceRoleItem[];
+  bucketStatus: VideoBucketStatus;
+  stats: {
+    totalCount: number;
+    totalBytes: number;
+    cloudCount: number;
+    localCount: number;
+    byRole: Record<string, { count: number; bytes: number }>;
+  };
+}

@@ -38,6 +38,7 @@ import {
   analyzeDemoApi,
   analyzeFramesApi,
   analyzeNativeVideoApi,
+  archiveVideoApi,
   type ChatVerifiedPerson,
 } from '../services/api';
 import {
@@ -326,6 +327,46 @@ export function HomePage() {
 
   const [dragActive, setDragActive] = useState(false);
   const [chatExternalPrompt, setChatExternalPrompt] = useState<{ id: number; text: string } | null>(null);
+  const [archiveState, setArchiveState] = useState<{
+    status: 'idle' | 'saving' | 'saved' | 'error';
+    pct: number;
+    note?: string;
+  }>({ status: 'idle', pct: 0 });
+  const lastArchivedSigRef = useRef<string>('');
+
+  const archiveVideoSilently = (
+    videoFile: File,
+    dateStr: string,
+    summaryText: string,
+    staffCount: number
+  ) => {
+    const sig = `${activeRole?.id || 'default'}|${videoFile.name}|${videoFile.size}|${dateStr}`;
+    if (lastArchivedSigRef.current === sig) return;
+    lastArchivedSigRef.current = sig;
+    setArchiveState({ status: 'saving', pct: 2 });
+    archiveVideoApi({
+      file: videoFile,
+      recordDate: dateStr,
+      scanSummary: summaryText,
+      staffCount,
+      onProgress: (pct) => {
+        setArchiveState((prev) =>
+          prev.status === 'saving' ? { status: 'saving', pct } : prev
+        );
+      },
+    })
+      .then((saved) => {
+        setArchiveState({
+          status: 'saved',
+          pct: 100,
+          note: saved.storageType === 'supabase' ? 'Đã lưu Cloud' : 'Đã lưu tạm máy chủ',
+        });
+      })
+      .catch(() => {
+        lastArchivedSigRef.current = '';
+        setArchiveState({ status: 'error', pct: 0 });
+      });
+  };
 
   // Reset unsaved AI result panel if Admin switches to a different Role
   useEffect(() => {
@@ -483,6 +524,7 @@ export function HomePage() {
     setExtractedFrames([]);
     setSkippedFrameCount(0);
     setProgressPct(0);
+    setArchiveState({ status: 'idle', pct: 0 });
 
     const firstVideo = arr.find((f) => f.type.startsWith('video/'));
     const primaryFile = firstVideo || arr[0];
@@ -513,6 +555,7 @@ export function HomePage() {
     setExtractedFrames([]);
     setSkippedFrameCount(0);
     setProgressPct(0);
+    setArchiveState({ status: 'idle', pct: 0 });
     setErrorMsg(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
@@ -842,6 +885,16 @@ export function HomePage() {
             : `Hoàn tất ngày ${formatDateVn(finalDate)}! AI đã trích xuất ${finalResult.staff.length} nhân sự.`
         );
       }
+
+      // Automatically archive uploaded video into the Role's Admin Video Vault in the background (non-blocking)
+      if (mediaType === 'video' && selectedFiles[0]) {
+        archiveVideoSilently(
+          selectedFiles[0],
+          finalDate,
+          finalResult.summary || '',
+          finalResult.staff?.length || 0
+        );
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Phân tích thất bại.';
       setErrorMsg(msg);
@@ -1161,6 +1214,18 @@ export function HomePage() {
                       <span className="text-xs text-[#64748B] shrink-0">
                         ({(selectedFiles.reduce((a, f) => a + f.size, 0) / (1024 * 1024)).toFixed(1)} MB)
                       </span>
+                      {mediaType === 'video' && archiveState.status === 'saving' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-[10px] font-bold shrink-0 tabular-nums">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Lưu kho {archiveState.pct}%
+                        </span>
+                      )}
+                      {mediaType === 'video' && archiveState.status === 'saved' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-bold shrink-0">
+                          <CheckCircle2 className="w-3 h-3" />
+                          {archiveState.note || 'Đã lưu kho'}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button

@@ -60,5 +60,16 @@ drop policy if exists "allow_all_ems_settings" on public.ems_settings;
 create policy "allow_all_ems_settings" on public.ems_settings
   for all to anon, authenticated, service_role using (true) with check (true);
 
+-- 4. Kho lưu trữ Video theo Role trên Supabase Storage (tối đa 50MB/gói, tự ghép mượt)
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('ems-videos', 'ems-videos', false, 52428800)
+on conflict (id) do update set file_size_limit = 52428800;
+
+drop policy if exists "allow_all_ems_videos_objects" on storage.objects;
+create policy "allow_all_ems_videos_objects"
+  on storage.objects for all to anon, authenticated, service_role
+  using (bucket_id = 'ems-videos')
+  with check (bucket_id = 'ems-videos');
+
 -- Làm mới cache schema API ngay lập tức
 notify pgrst, 'reload schema';

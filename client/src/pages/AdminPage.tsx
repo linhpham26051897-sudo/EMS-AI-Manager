@@ -47,14 +47,21 @@ import {
   X,
   CalendarDays,
   History,
+  Film,
+  Play,
+  Download,
+  UploadCloud,
+  HardDrive,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type {
   AccessKeyItem,
   AccessKeyStats,
   AdminNotificationItem,
+  ArchivedVideoItem,
   CloudStatus,
   NotificationPriority,
+  VideoBucketStatus,
   WorkspaceRoleColor,
   WorkspaceRoleItem,
 } from '../types/ems';
@@ -66,24 +73,36 @@ import {
   adminDeleteKeyApi,
   adminDeleteNotificationApi,
   adminDeleteRoleApi,
+  adminDeleteVideoApi,
   adminFetchKeysApi,
   adminFetchNotificationsApi,
   adminFetchRolesApi,
+  adminFetchVideosApi,
   adminLoginApi,
   adminLogoutApi,
+  adminMoveVideoRoleApi,
   adminSendNotificationApi,
   adminSessionApi,
   adminUpdateKeyApi,
   adminUpdateKeySettingsApi,
   adminUpdateRoleApi,
+  archiveVideoApi,
   connectCloudApi,
   disconnectCloudApi,
+  getAdminVideoStreamUrl,
   pushLocalToCloudApi,
   resetSampleApi,
 } from '../services/api';
 import { getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
 
-type AdminTab = 'roles' | 'create-keys' | 'track-keys' | 'notifications' | 'cloud' | 'security';
+type AdminTab =
+  | 'roles'
+  | 'videos'
+  | 'create-keys'
+  | 'track-keys'
+  | 'notifications'
+  | 'cloud'
+  | 'security';
 type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
 
 const PATH_LABELS: Record<string, string> = {
@@ -234,6 +253,27 @@ export function AdminPage() {
   const [editRoleColor, setEditRoleColor] = useState<WorkspaceRoleColor>('blue');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
+  // Admin Video Vault states (organized by Role)
+  const [videosList, setVideosList] = useState<ArchivedVideoItem[]>([]);
+  const [videoBucketStatus, setVideoBucketStatus] = useState<VideoBucketStatus | null>(null);
+  const [videoStats, setVideoStats] = useState<{
+    totalCount: number;
+    totalBytes: number;
+    cloudCount: number;
+    localCount: number;
+    byRole: Record<string, { count: number; bytes: number }>;
+  }>({ totalCount: 0, totalBytes: 0, cloudCount: 0, localCount: 0, byRole: {} });
+  const [loadingVideos, setLoadingVideos] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoRoleFilter, setVideoRoleFilter] = useState<string>('all');
+  const [videoSearch, setVideoSearch] = useState('');
+  const [playingVideo, setPlayingVideo] = useState<ArchivedVideoItem | null>(null);
+  const [busyVideoId, setBusyVideoId] = useState<string | null>(null);
+  const [showBucketSql, setShowBucketSql] = useState(false);
+  const [manualUploadRoleId, setManualUploadRoleId] = useState<string>('default');
+  const [manualUploadingPct, setManualUploadingPct] = useState<number | null>(null);
+  const manualVideoInputRef = React.useRef<HTMLInputElement | null>(null);
+
   // Key tracking filter states
   const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
   const [trackRoleFilter, setTrackRoleFilter] = useState<string>('all');
@@ -282,6 +322,32 @@ export function AdminPage() {
       setRoleError(err instanceof Error ? err.message : 'Không thể tải danh sách Role.');
     } finally {
       setLoadingRoles(false);
+    }
+  }, []);
+
+  const loadVideos = useCallback(async (forceRefresh = false) => {
+    setLoadingVideos(true);
+    setVideoError(null);
+    try {
+      const res = await adminFetchVideosApi(forceRefresh);
+      setVideosList(res.videos || []);
+      setVideoBucketStatus(res.bucketStatus || null);
+      setVideoStats(
+        res.stats || {
+          totalCount: 0,
+          totalBytes: 0,
+          cloudCount: 0,
+          localCount: 0,
+          byRole: {},
+        }
+      );
+      if (Array.isArray(res.roles) && res.roles.length > 0) {
+        setRolesList((prev) => (prev.length > 0 ? prev : res.roles));
+      }
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể tải kho lưu trữ video.');
+    } finally {
+      setLoadingVideos(false);
     }
   }, []);
 
@@ -337,6 +403,7 @@ export function AdminPage() {
           setSchemaSql(res.schemaSql || '');
           if (res.cloud?.url) setUrl(res.cloud.url);
           loadRoles(false);
+          loadVideos(false);
           loadKeys(false);
           loadNotifications(false);
           refresh();
@@ -344,7 +411,7 @@ export function AdminPage() {
       })
       .catch(() => {})
       .finally(() => setCheckingSession(false));
-  }, [loadRoles, loadKeys, loadNotifications, refresh]);
+  }, [loadRoles, loadVideos, loadKeys, loadNotifications, refresh]);
 
   // Auto-refresh tracking tab every 15 seconds while viewing it
   useEffect(() => {
@@ -369,7 +436,13 @@ export function AdminPage() {
       setAdminKeyId(null);
       setAuthenticated(true);
       setPasswordInput('');
-      await Promise.all([loadRoles(true), loadKeys(true), loadNotifications(true), refresh()]);
+      await Promise.all([
+        loadRoles(true),
+        loadVideos(true),
+        loadKeys(true),
+        loadNotifications(true),
+        refresh(),
+      ]);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Mật khẩu không đúng.');
     } finally {
@@ -390,9 +463,79 @@ export function AdminPage() {
     setKey('');
     setKeysList([]);
     setRolesList([]);
+    setVideosList([]);
+    setPlayingVideo(null);
     setNotificationsList([]);
     setJustCreatedKey(null);
   };
+
+  // ==================== ADMIN VIDEO VAULT HANDLERS ====================
+  const handleManualVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setVideoError(null);
+    setManualUploadingPct(2);
+    try {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      await archiveVideoApi({
+        file,
+        recordDate: todayStr,
+        roleId: manualUploadRoleId || 'default',
+        scanSummary: 'Tải lên trực tiếp bởi Admin',
+        staffCount: 0,
+        onProgress: (pct) => setManualUploadingPct(pct),
+      });
+      showToast(`Đã lưu video "${file.name}" vào kho lưu trữ!`);
+      await loadVideos(true);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể tải video lên kho.');
+    } finally {
+      setManualUploadingPct(null);
+      if (manualVideoInputRef.current) manualVideoInputRef.current.value = '';
+    }
+  };
+
+  const handleMoveVideoRole = async (video: ArchivedVideoItem, nextRoleId: string) => {
+    setBusyVideoId(video.id);
+    setVideoError(null);
+    try {
+      await adminMoveVideoRoleApi(video.id, nextRoleId);
+      showToast(`Đã chuyển video "${video.fileName}" sang Role mới!`);
+      await loadVideos(false);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể chuyển Role cho video.');
+    } finally {
+      setBusyVideoId(null);
+    }
+  };
+
+  const handleDeleteVideo = async (video: ArchivedVideoItem) => {
+    if (!window.confirm(`Xóa vĩnh viễn video "${video.fileName}" khỏi kho lưu trữ?`)) return;
+    setBusyVideoId(video.id);
+    setVideoError(null);
+    try {
+      await adminDeleteVideoApi(video.id);
+      if (playingVideo?.id === video.id) setPlayingVideo(null);
+      showToast(`Đã xóa video "${video.fileName}" khỏi kho.`);
+      await loadVideos(false);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể xóa video.');
+    } finally {
+      setBusyVideoId(null);
+    }
+  };
+
+  const filteredVideos = useMemo(() => {
+    const q = videoSearch.trim().toLowerCase();
+    return videosList.filter((v) => {
+      if (videoRoleFilter !== 'all' && v.roleId !== videoRoleFilter) return false;
+      if (q) {
+        const hay = `${v.fileName} ${v.uploadedBy} ${v.recordDate} ${v.roleName} ${v.scanSummary || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [videosList, videoRoleFilter, videoSearch]);
 
   // ==================== WORKSPACE ROLE HANDLERS ====================
   const handleCreateRole = async (e: React.FormEvent) => {
@@ -968,6 +1111,29 @@ export function AdminPage() {
 
           <button
             type="button"
+            onClick={() => {
+              setActiveTab('videos');
+              loadVideos(true);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'videos'
+                ? 'bg-gradient-to-r from-[#0EA5E9] to-[#2563EB] text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Film className="w-4 h-4" />
+            Kho Video
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                activeTab === 'videos' ? 'bg-white/20 text-white' : 'bg-sky-50 text-sky-700'
+              }`}
+            >
+              {videoStats.totalCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('create-keys')}
             className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
               activeTab === 'create-keys'
@@ -1396,6 +1562,425 @@ export function AdminPage() {
                 </div>
               </section>
             </div>
+          </div>
+        )}
+
+        {/* ==================== TAB: KHO LƯU TRỮ VIDEO THEO ROLE ==================== */}
+        {activeTab === 'videos' && (
+          <div className="space-y-6">
+            {/* Cloud Storage Status / 1-Click SQL Unlock Card */}
+            {videoBucketStatus && !videoBucketStatus.ready && videoBucketStatus.configured && (
+              <section className="rounded-3xl bg-amber-50/90 border border-amber-200 p-5 space-y-3 shadow-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 max-w-3xl">
+                    <div className="w-10 h-10 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                      <HardDrive className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-extrabold text-amber-950">
+                        Kích hoạt lưu Video vĩnh viễn trên Đám mây Supabase (1 lần duy nhất)
+                      </h3>
+                      <p className="text-xs text-amber-900/85 mt-1 leading-relaxed">
+                        {videoBucketStatus.error ||
+                          'Hiện video đang lưu tạm trên máy chủ. Chạy 1 lần đoạn SQL bên dưới trong Supabase → SQL Editor để mọi video của từng Role được lưu vĩnh viễn trên Supabase Storage!'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(videoBucketStatus.bucketSql);
+                        showToast('Đã sao chép SQL mở Kho Video! Dán vào Supabase → SQL Editor → Run nhé.');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Sao chép SQL mở Kho Video
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBucketSql((v) => !v)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-amber-300 text-amber-900 text-xs font-bold hover:bg-amber-100 cursor-pointer"
+                    >
+                      {showBucketSql ? 'Ẩn SQL' : 'Xem SQL'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loadingVideos}
+                      onClick={() => loadVideos(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0B1528] hover:bg-[#162747] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingVideos ? 'animate-spin' : ''}`} />
+                      Kiểm tra lại
+                    </button>
+                  </div>
+                </div>
+                {showBucketSql && (
+                  <pre className="rounded-2xl bg-[#0B1528] text-sky-200 p-4 text-[11px] font-mono overflow-x-auto leading-relaxed">
+                    {videoBucketStatus.bucketSql}
+                  </pre>
+                )}
+              </section>
+            )}
+
+            {/* Header Stats + Manual Role Upload */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] p-5 shadow-xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#0EA5E9] to-[#2563EB] text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Film className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-extrabold text-[#0F1B33]">
+                        Kho lưu trữ Video theo Role
+                      </h3>
+                      {videoBucketStatus?.ready ? (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                          <Cloud className="w-3 h-3" /> Cloud Supabase
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-600 text-[11px] font-bold">
+                          <HardDrive className="w-3 h-3" /> Lưu tạm máy chủ
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      Mọi video người dùng tải lên quét AI sẽ tự động lưu lại theo đúng Role của họ để Admin xem lại hoặc tải về bất cứ lúc nào.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Manual Upload into chosen Role */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={manualUploadRoleId}
+                    onChange={(e) => setManualUploadRoleId(e.target.value)}
+                    className="px-3 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] text-xs font-bold text-[#1E293B] outline-none cursor-pointer"
+                    title="Chọn Role để lưu video tải lên"
+                  >
+                    {(rolesList.length > 0
+                      ? rolesList
+                      : [{ id: 'default', name: 'Mặc định (Chính)' }]
+                    ).map((r) => (
+                      <option key={r.id} value={r.id}>
+                        Lưu vào: {r.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    ref={manualVideoInputRef}
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    onChange={handleManualVideoUpload}
+                  />
+                  <button
+                    type="button"
+                    disabled={manualUploadingPct !== null}
+                    onClick={() => manualVideoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-bold shadow-xs cursor-pointer"
+                  >
+                    {manualUploadingPct !== null ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Đang lưu {manualUploadingPct}%
+                      </>
+                    ) : (
+                      <>
+                        <UploadCloud className="w-3.5 h-3.5" /> Tải video lên kho
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingVideos}
+                    onClick={() => loadVideos(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F1F5FD] hover:bg-[#E2EBFA] text-[#1D4ED8] text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingVideos ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact Summary Metrics */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#F1F5F9]">
+                <div className="rounded-2xl bg-[#F8FBFF] border border-[#EAF0FA] px-3.5 py-2.5">
+                  <p className="text-[11px] font-bold text-[#64748B]">Tổng video đã lưu</p>
+                  <p className="text-lg font-black text-[#0F1B33] tabular-nums mt-0.5">
+                    {videoStats.totalCount}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#F8FBFF] border border-[#EAF0FA] px-3.5 py-2.5">
+                  <p className="text-[11px] font-bold text-[#64748B]">Tổng dung lượng</p>
+                  <p className="text-lg font-black text-[#1D4ED8] tabular-nums mt-0.5">
+                    {(videoStats.totalBytes / (1024 * 1024)).toFixed(1)} MB
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200/80 px-3.5 py-2.5">
+                  <p className="text-[11px] font-bold text-emerald-700">Trên Cloud Supabase</p>
+                  <p className="text-lg font-black text-emerald-800 tabular-nums mt-0.5">
+                    {videoStats.cloudCount}
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-[#F8FBFF] border border-[#EAF0FA] px-3.5 py-2.5">
+                  <p className="text-[11px] font-bold text-[#64748B]">Số Role có video</p>
+                  <p className="text-lg font-black text-[#0F1B33] tabular-nums mt-0.5">
+                    {Object.values(videoStats.byRole || {}).filter((x) => x.count > 0).length} /{' '}
+                    {Math.max(1, rolesList.length)}
+                  </p>
+                </div>
+              </div>
+
+              {/* Role Filter Pills + Search */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setVideoRoleFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      videoRoleFilter === 'all'
+                        ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                        : 'bg-[#F1F5FD] text-[#475569] border-transparent hover:bg-[#E2EBFA]'
+                    }`}
+                  >
+                    Tất cả Role ({videoStats.totalCount})
+                  </button>
+                  {rolesList.map((r) => {
+                    const theme = getRoleTheme(r.color);
+                    const count = videoStats.byRole?.[r.id]?.count ?? 0;
+                    const active = videoRoleFilter === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => setVideoRoleFilter(r.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                          active
+                            ? `${theme.badge} ring-2 ring-[#2563EB]/30`
+                            : 'bg-white border-[#DCE6F5] text-[#475569] hover:bg-[#F8FBFF]'
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${theme.dot}`} />
+                        {r.name}
+                        <span className="opacity-75 tabular-nums">({count})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={videoSearch}
+                    onChange={(e) => setVideoSearch(e.target.value)}
+                    placeholder="Tìm tên video, người tải, ngày..."
+                    className="pl-8 pr-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-xs w-56"
+                  />
+                </div>
+              </div>
+
+              {videoError && (
+                <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{videoError}</span>
+                </div>
+              )}
+
+              {/* Inline Video Player Modal / Card when Admin clicks "Xem trực tiếp" */}
+              {playingVideo && (
+                <div className="rounded-2xl bg-[#0B1528] text-white p-4 space-y-3 border border-slate-700 shadow-lg">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <Film className="w-4 h-4 text-sky-400 shrink-0" />
+                      <span className="text-sm font-extrabold truncate">{playingVideo.fileName}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                          getRoleTheme(playingVideo.roleColor).darkBadge
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            getRoleTheme(playingVideo.roleColor).dot
+                          }`}
+                        />
+                        {playingVideo.roleName}
+                      </span>
+                      <span className="text-xs text-slate-400">
+                        • {(playingVideo.fileSize / (1024 * 1024)).toFixed(1)} MB • Người tải:{' '}
+                        {playingVideo.uploadedBy}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={getAdminVideoStreamUrl(playingVideo.id, true)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200 text-xs font-bold transition"
+                      >
+                        <Download className="w-3.5 h-3.5" /> Tải về máy
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setPlayingVideo(null)}
+                        className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                        title="Đóng trình phát"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="rounded-xl overflow-hidden bg-black">
+                    <video
+                      key={playingVideo.id}
+                      src={getAdminVideoStreamUrl(playingVideo.id, false)}
+                      controls
+                      autoPlay
+                      className="w-full max-h-[460px] mx-auto"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Video List */}
+              {filteredVideos.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-10 text-center">
+                  <Film className="w-9 h-9 text-[#94A3B8] mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#334155]">
+                    {videosList.length === 0
+                      ? 'Chưa có video nào được lưu trong kho'
+                      : 'Không có video nào khớp bộ lọc Role / từ khóa'}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Khi người dùng hoặc Admin quét video ở trang chính, video sẽ tự động được lưu gọn theo đúng Role vào đây.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredVideos.map((v) => {
+                    const theme = getRoleTheme(v.roleColor);
+                    const busy = busyVideoId === v.id;
+                    const isPlaying = playingVideo?.id === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        className={`rounded-2xl border p-4 flex flex-col justify-between gap-3 transition ${
+                          isPlaying
+                            ? 'bg-sky-50/60 border-[#2563EB] ring-2 ring-[#2563EB]/15'
+                            : 'bg-[#F8FBFF]/70 border-[#DCE6F5] hover:bg-white'
+                        }`}
+                      >
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-extrabold ${theme.badge}`}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full ${theme.dot}`} />
+                                {v.roleName}
+                              </span>
+                              {v.recordDate && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#DCE6F5] text-[11px] font-bold text-[#334155] tabular-nums">
+                                  <CalendarDays className="w-3 h-3 text-[#2563EB]" />
+                                  {formatExpiryDate(v.recordDate)}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                v.storageType === 'supabase'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
+                              }`}
+                            >
+                              {v.storageType === 'supabase' ? (
+                                <>
+                                  <Cloud className="w-3 h-3" /> Cloud
+                                </>
+                              ) : (
+                                <>
+                                  <HardDrive className="w-3 h-3" /> Tạm
+                                </>
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0">
+                            <p
+                              className="text-sm font-extrabold text-[#0F1B33] truncate"
+                              title={v.fileName}
+                            >
+                              {v.fileName}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#64748B] mt-1">
+                              <span className="font-bold text-[#1D4ED8] tabular-nums">
+                                {(v.fileSize / (1024 * 1024)).toFixed(1)} MB
+                              </span>
+                              <span>Người tải: <strong>{v.uploadedBy}</strong></span>
+                              <span>{formatDateTimeVn(v.uploadedAt)}</span>
+                              {Number(v.staffCount) > 0 && (
+                                <span className="text-emerald-700 font-bold">
+                                  {v.staffCount} nhân sự
+                                </span>
+                              )}
+                            </div>
+                            {v.scanSummary && (
+                              <p className="text-[11px] text-[#475569] mt-1.5 line-clamp-2">
+                                {v.scanSummary}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-[#EAF0FA]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPlayingVideo(v)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer shadow-xs"
+                            >
+                              <Play className="w-3.5 h-3.5" /> Xem trực tiếp
+                            </button>
+                            <a
+                              href={getAdminVideoStreamUrl(v.id, true)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD8EC] hover:bg-[#EEF4FF] text-[#1E293B] text-xs font-bold transition"
+                            >
+                              <Download className="w-3.5 h-3.5 text-emerald-600" /> Tải về
+                            </a>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {rolesList.length > 1 && (
+                              <select
+                                disabled={busy}
+                                value={v.roleId}
+                                onChange={(e) => handleMoveVideoRole(v, e.target.value)}
+                                title="Chuyển video sang Role khác"
+                                className="px-2 py-1.5 rounded-xl bg-white border border-[#CBD8EC] text-[11px] font-bold text-[#334155] outline-none cursor-pointer disabled:opacity-50"
+                              >
+                                {rolesList.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleDeleteVideo(v)}
+                              title="Xóa video khỏi kho"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
         )}
 

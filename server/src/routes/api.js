@@ -80,6 +80,17 @@ import {
   saveDutySchedulesStore,
 } from '../data/dutySchedules.js';
 import {
+  appendVideoArchiveChunk,
+  checkVideoBucketStatus,
+  deleteVideoArchiveById,
+  finalizeVideoArchiveSession,
+  getVideoArchiveStore,
+  readVideoPartBuffer,
+  reassignDeletedRoleVideosToDefault,
+  saveVideoArchiveStore,
+  startVideoArchiveSession,
+} from '../data/videoArchive.js';
+import {
   analyzeImageBatch,
   analyzeNativeVideo,
   analyzeUploadedVideoUri,
@@ -528,9 +539,269 @@ router.delete('/admin/roles/:id', requireAdmin, async (req, res) => {
     saveRolesStore(rolesStore),
     deleteRoleDbAsync(id),
     deleteRoleDutyAsync(id),
+    reassignDeletedRoleVideosToDefault(id),
   ]);
 
   res.json({ ok: true, movedKeys });
+});
+
+// ================= VIDEO ARCHIVE BY ROLE (UPLOAD + ADMIN VAULT) =================
+router.post('/videos/archive/start', requireUserOrAdmin, async (req, res) => {
+  try {
+    const {
+      fileName = 'ems-video.mp4',
+      mimeType = 'video/mp4',
+      fileSize = 0,
+      recordDate = '',
+      scanSummary = '',
+      staffCount = 0,
+      roleId = '',
+    } = req.body || {};
+
+    // Regular users are strictly locked to req.effectiveRole; Admin may pick target roleId explicitly
+    const targetRole =
+      req.isAdminActor && roleId
+        ? findRoleById(roleId, req.rolesStore)
+        : req.effectiveRole;
+
+    const actorLabel = req.accessKeyInfo?.label
+      ? req.accessKeyInfo.label
+      : verifyAdminSessionFromReq(req)
+        ? 'Admin'
+        : 'Người dùng';
+
+    const videoId = makeId('vidarc');
+    const session = await startVideoArchiveSession({
+      videoId,
+      roleId: targetRole.id,
+      roleName: targetRole.name,
+      roleColor: targetRole.color,
+      fileName,
+      mimeType,
+      fileSize,
+      recordDate: normalizeDateStr(recordDate),
+      uploadedBy: actorLabel,
+      uploadedByKeyId: req.accessKeyInfo?.id || null,
+      scanSummary,
+      staffCount,
+    });
+
+    res.json({ ok: true, ...session });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Không thể khởi tạo phiên lưu video.',
+    });
+  }
+});
+
+router.post(
+  '/videos/archive/chunk',
+  requireUserOrAdmin,
+  express.raw({ type: '*/*', limit: '20mb' }),
+  async (req, res) => {
+    try {
+      const videoId = String(req.headers['x-archive-video-id'] || '').trim();
+      const partIndex = Number(req.headers['x-archive-part-index'] || 0);
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.from(req.body || '');
+      if (!videoId || !buffer.length) {
+        return res.status(400).json({ error: 'Thiếu dữ liệu gói video.' });
+      }
+      const out = await appendVideoArchiveChunk({ videoId, partIndex, buffer });
+      res.json(out);
+    } catch (err) {
+      res.status(err.status || 500).json({
+        error: err instanceof Error ? err.message : 'Không thể lưu gói video.',
+      });
+    }
+  }
+);
+
+router.post('/videos/archive/finish', requireUserOrAdmin, async (req, res) => {
+  try {
+    const { videoId = '', scanSummary = '', staffCount = 0, recordDate = '' } = req.body || {};
+    if (!videoId) {
+      return res.status(400).json({ error: 'Thiếu mã phiên video.' });
+    }
+    const record = await finalizeVideoArchiveSession({
+      videoId,
+      scanSummary,
+      staffCount,
+      recordDate: recordDate ? normalizeDateStr(recordDate) : '',
+    });
+    res.json({ ok: true, video: record });
+  } catch (err) {
+    res.status(err.status || 500).json({
+      error: err instanceof Error ? err.message : 'Không thể hoàn tất lưu video.',
+    });
+  }
+});
+
+router.get('/admin/videos', requireAdmin, async (req, res) => {
+  const forceRefresh = req.query.refresh === '1';
+  const [store, rolesStore, bucketStatus] = await Promise.all([
+    getVideoArchiveStore(forceRefresh),
+    getRolesStore(forceRefresh),
+    checkVideoBucketStatus(forceRefresh),
+  ]);
+
+  const videos = (store.items || []).map((item) => {
+    const liveRole = findRoleById(item.roleId || DEFAULT_ROLE_ID, rolesStore);
+    return {
+      ...item,
+      roleId: liveRole.id,
+      roleName: liveRole.name,
+      roleColor: liveRole.color,
+      partsCount: Array.isArray(item.parts) ? item.parts.length : 0,
+    };
+  });
+
+  const byRole = {};
+  for (const r of rolesStore.roles) {
+    byRole[r.id] = { count: 0, bytes: 0 };
+  }
+  let totalBytes = 0;
+  let cloudCount = 0;
+  let localCount = 0;
+  for (const v of videos) {
+    const sz = Number(v.fileSize) || 0;
+    totalBytes += sz;
+    if (v.storageType === 'supabase') cloudCount++;
+    else localCount++;
+    if (!byRole[v.roleId]) byRole[v.roleId] = { count: 0, bytes: 0 };
+    byRole[v.roleId].count++;
+    byRole[v.roleId].bytes += sz;
+  }
+
+  res.json({
+    ok: true,
+    videos,
+    roles: rolesStore.roles,
+    bucketStatus,
+    stats: {
+      totalCount: videos.length,
+      totalBytes,
+      cloudCount,
+      localCount,
+      byRole,
+    },
+  });
+});
+
+router.get('/admin/videos/:id/stream', requireAdmin, async (req, res) => {
+  try {
+    const store = await getVideoArchiveStore();
+    const video = (store.items || []).find((v) => v.id === req.params.id);
+    if (!video || !Array.isArray(video.parts) || video.parts.length === 0) {
+      return res.status(404).json({ error: 'Không tìm thấy video này trong kho lưu trữ.' });
+    }
+
+    const parts = video.parts;
+    const totalSize = parts.reduce((sum, p) => sum + (Number(p.size) || 0), 0);
+    const mimeType = video.mimeType || 'video/mp4';
+    const isDownload = req.query.download === '1';
+    const safeFileName = encodeURIComponent(video.fileName || `${video.id}.mp4`);
+
+    if (isDownload) {
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Content-Length', String(totalSize));
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="ems-video.mp4"; filename*=UTF-8''${safeFileName}`
+      );
+      for (const part of parts) {
+        const buf = await readVideoPartBuffer(video, part);
+        if (!res.writableEnded) {
+          res.write(buf);
+        }
+      }
+      return res.end();
+    }
+
+    const rangeHeader = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+
+    if (rangeHeader && /^bytes=\d*-\d*$/.test(rangeHeader)) {
+      const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/, '').split('-');
+      let start = rawStart ? Number(rawStart) : 0;
+      let end = rawEnd ? Number(rawEnd) : Math.min(start + 8 * 1024 * 1024 - 1, totalSize - 1);
+      if (Number.isNaN(start) || start < 0) start = 0;
+      if (Number.isNaN(end) || end >= totalSize) end = totalSize - 1;
+      if (start > end || start >= totalSize) {
+        res.setHeader('Content-Range', `bytes */${totalSize}`);
+        return res.status(416).end();
+      }
+      // Keep each HTTP 206 window <= 8 MiB so seeking in <video> is instant & low-RAM
+      end = Math.min(end, start + 8 * 1024 * 1024 - 1, totalSize - 1);
+
+      const sliceBuffers = [];
+      let cursor = 0;
+      for (const part of parts) {
+        const pSize = Number(part.size) || 0;
+        const pStart = cursor;
+        const pEnd = cursor + pSize - 1;
+        cursor += pSize;
+        if (pEnd < start || pStart > end) continue;
+        const buf = await readVideoPartBuffer(video, part);
+        const relStart = Math.max(0, start - pStart);
+        const relEnd = Math.min(pSize - 1, end - pStart);
+        sliceBuffers.push(buf.subarray(relStart, relEnd + 1));
+      }
+
+      const payload = Buffer.concat(sliceBuffers);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(payload.length));
+      res.setHeader('Content-Type', mimeType);
+      return res.end(payload);
+    }
+
+    // No Range header: stream full file sequentially
+    res.status(200);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Length', String(totalSize));
+    for (const part of parts) {
+      const buf = await readVideoPartBuffer(video, part);
+      if (!res.writableEnded) {
+        res.write(buf);
+      }
+    }
+    return res.end();
+  } catch (err) {
+    console.error('Lỗi phát/tải video kho lưu trữ:', err);
+    if (!res.headersSent) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Không thể phát video này.',
+      });
+    } else {
+      res.end();
+    }
+  }
+});
+
+router.put('/admin/videos/:id', requireAdmin, async (req, res) => {
+  const { roleId } = req.body || {};
+  const [store, rolesStore] = await Promise.all([getVideoArchiveStore(), getRolesStore()]);
+  const target = (store.items || []).find((v) => v.id === req.params.id);
+  if (!target) {
+    return res.status(404).json({ error: 'Không tìm thấy video.' });
+  }
+  if (roleId) {
+    const nextRole = findRoleById(roleId, rolesStore);
+    target.roleId = nextRole.id;
+    target.roleName = nextRole.name;
+    target.roleColor = nextRole.color;
+  }
+  await saveVideoArchiveStore(store);
+  res.json({ ok: true, video: target });
+});
+
+router.delete('/admin/videos/:id', requireAdmin, async (req, res) => {
+  const ok = await deleteVideoArchiveById(req.params.id);
+  if (!ok) {
+    return res.status(404).json({ error: 'Không tìm thấy video cần xóa.' });
+  }
+  res.json({ ok: true });
 });
 
 // ================= ADMIN KEY MANAGEMENT & TRACKING =================
