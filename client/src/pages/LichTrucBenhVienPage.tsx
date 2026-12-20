@@ -19,6 +19,7 @@ import {
   Loader2,
   Eye,
   ClipboardList,
+  StickyNote,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
@@ -41,6 +42,7 @@ export function LichTrucBenhVienPage() {
   const [activeDate, setActiveDate] = useState<string>(initialDate);
   const [hospitalMap, setHospitalMap] = useState<Record<string, DayDutySchedule>>({});
   const [slots, setSlots] = useState<Record<string, string[]>>({});
+  const [slotNotes, setSlotNotes] = useState<Record<string, string>>({});
   const [slotInputs, setSlotInputs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -73,10 +75,11 @@ export function LichTrucBenhVienPage() {
     }
   }, [searchParams, activeDate]);
 
-  // Sync activeDate -> current slots
+  // Sync activeDate -> current slots & private per-shift notes
   useEffect(() => {
     const day = hospitalMap[activeDate];
     setSlots(day?.slots ? { ...day.slots } : {});
+    setSlotNotes(day?.slotNotes ? { ...day.slotNotes } : {});
     setLastSavedAt(day?.updatedAt || null);
   }, [activeDate, hospitalMap]);
 
@@ -110,11 +113,17 @@ export function LichTrucBenhVienPage() {
     return merged;
   };
 
-  const persistSlots = async (nextSlots: Record<string, string[]>, silentToast?: string) => {
+  const persistSlots = async (
+    nextSlots: Record<string, string[]>,
+    silentToast?: string,
+    overrideNotes?: Record<string, string>
+  ) => {
+    const notesToSave = overrideNotes !== undefined ? overrideNotes : slotNotes;
     setSlots(nextSlots);
+    if (overrideNotes !== undefined) setSlotNotes(overrideNotes);
     setSaving(true);
     try {
-      const res = await saveHospitalDutyApi(activeDate, nextSlots);
+      const res = await saveHospitalDutyApi(activeDate, nextSlots, '', notesToSave);
       setHospitalMap(res.hospital || {});
       setLastSavedAt(res.hospital?.[activeDate]?.updatedAt || new Date().toISOString());
       if (silentToast) showToast(silentToast);
@@ -123,6 +132,20 @@ export function LichTrucBenhVienPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveShiftNote = async (shiftId: string, rawVal?: string) => {
+    const nextVal = String(rawVal !== undefined ? rawVal : slotNotes[shiftId] || '').trim();
+    const savedVal = String(hospitalMap[activeDate]?.slotNotes?.[shiftId] || '').trim();
+    if (nextVal === savedVal) return;
+    const nextNotes = { ...slotNotes };
+    if (nextVal) nextNotes[shiftId] = nextVal;
+    else delete nextNotes[shiftId];
+    await persistSlots(
+      slots,
+      nextVal ? `Đã lưu note cho ${DUTY_SHIFTS.find((s) => s.id === shiftId)?.label}` : 'Đã xóa note ca trực.',
+      nextNotes
+    );
   };
 
   const handleSaveFullDay = async () => {
@@ -175,7 +198,7 @@ export function LichTrucBenhVienPage() {
     ) {
       return;
     }
-    await persistSlots({}, `Đã xóa lịch trực ngày ${formatDateVn(activeDate)}.`);
+    await persistSlots({}, `Đã xóa lịch trực ngày ${formatDateVn(activeDate)}.`, {});
   };
 
   const handleCopyDiscord = () => {
@@ -519,6 +542,51 @@ export function LichTrucBenhVienPage() {
                       Đăng ký
                     </button>
                   </form>
+                </div>
+
+                {/* Private Per-Shift Note (UI-only, NEVER included in Discord copy form) */}
+                <div className="md:w-64 lg:w-72 shrink-0">
+                  <div
+                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition ${
+                      slotNotes[shift.id]?.trim()
+                        ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                        : 'bg-white border-[#E2EAF5] text-[#475569] focus-within:border-amber-400 focus-within:bg-amber-50/40'
+                    }`}
+                    title="Ghi chú riêng cho ca này (chỉ hiển thị trên web, không đưa vào form chữ Discord)"
+                  >
+                    <StickyNote
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        slotNotes[shift.id]?.trim() ? 'text-amber-600' : 'text-[#94A3B8]'
+                      }`}
+                    />
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={slotNotes[shift.id] || ''}
+                      onChange={(e) =>
+                        setSlotNotes((prev) => ({ ...prev, [shift.id]: e.target.value }))
+                      }
+                      onBlur={() => handleSaveShiftNote(shift.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          (e.currentTarget as HTMLInputElement).blur();
+                        }
+                      }}
+                      placeholder="Note ca này (chỉ hiện trên web)..."
+                      className="flex-1 min-w-0 bg-transparent outline-none text-xs font-medium placeholder:text-[#94A3B8]"
+                    />
+                    {slotNotes[shift.id]?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleSaveShiftNote(shift.id, '')}
+                        className="text-amber-600/70 hover:text-rose-600 transition cursor-pointer shrink-0"
+                        title="Xóa note ca này"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             );

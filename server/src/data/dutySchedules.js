@@ -183,3 +183,18 @@ export function sanitizeShiftSlotsMap(rawSlots) {
   }
   return clean;
 }
+
+export function sanitizeSlotNotesMap(rawNotes) {
+  const clean = {};
+  const validIds = new Set(DUTY_SHIFT_SLOTS.map((s) => s.id));
+  if (!rawNotes || typeof rawNotes !== 'object') return clean;
+
+  for (const [slotId, text] of Object.entries(rawNotes)) {
+    if (!validIds.has(slotId)) continue;
+    const val = String(text || '').trim().slice(0, 200);
+    if (val) {
+      clean[slotId] = val;
+    }
+  }
+  return clean;
+}

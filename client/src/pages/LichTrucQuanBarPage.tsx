@@ -19,6 +19,7 @@ import {
   ArrowLeft,
   ClipboardList,
   Save,
+  StickyNote,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
@@ -41,6 +42,7 @@ export function LichTrucQuanBarPage() {
   const [activeDate, setActiveDate] = useState<string>(initialDate);
   const [hospitalMap, setHospitalMap] = useState<Record<string, DayDutySchedule>>({});
   const [barOverrides, setBarOverrides] = useState<Record<string, DayDutySchedule>>({});
+  const [slotNotes, setSlotNotes] = useState<Record<string, string>>({});
   const [slotInputs, setSlotInputs] = useState<Record<string, string>>({});
   const [onlyFilled, setOnlyFilled] = useState<boolean>(false);
   const [showDiscordPreview, setShowDiscordPreview] = useState<boolean>(false);
@@ -134,10 +136,21 @@ export function LichTrucQuanBarPage() {
       .sort((a, b) => b.barDate.localeCompare(a.barDate));
   }, [hospitalMap, barOverrides]);
 
-  const persistBarSlots = async (nextSlots: Record<string, string[]>, toastText?: string) => {
+  useEffect(() => {
+    const overrideNotes = barOverrides[activeDate]?.slotNotes;
+    setSlotNotes(overrideNotes ? { ...overrideNotes } : {});
+  }, [activeDate, barOverrides]);
+
+  const persistBarSlots = async (
+    nextSlots: Record<string, string[]>,
+    toastText?: string,
+    overrideNotes?: Record<string, string>
+  ) => {
+    const notesToSave = overrideNotes !== undefined ? overrideNotes : slotNotes;
+    if (overrideNotes !== undefined) setSlotNotes(overrideNotes);
     setSaving(true);
     try {
-      const res = await saveBarDutyApi(activeDate, { slots: nextSlots });
+      const res = await saveBarDutyApi(activeDate, { slots: nextSlots, slotNotes: notesToSave });
       setHospitalMap(res.hospital || {});
       setBarOverrides(res.barOverrides || {});
       if (toastText) showToast(toastText);
@@ -146,6 +159,20 @@ export function LichTrucQuanBarPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveBarShiftNote = async (shiftId: string, rawVal?: string) => {
+    const nextVal = String(rawVal !== undefined ? rawVal : slotNotes[shiftId] || '').trim();
+    const savedVal = String(barOverrides[activeDate]?.slotNotes?.[shiftId] || '').trim();
+    if (nextVal === savedVal) return;
+    const nextNotes = { ...slotNotes };
+    if (nextVal) nextNotes[shiftId] = nextVal;
+    else delete nextNotes[shiftId];
+    await persistBarSlots(
+      effectiveSlots,
+      nextVal ? `Đã lưu note cho ${DUTY_SHIFTS.find((s) => s.id === shiftId)?.label}` : 'Đã xóa note ca trực.',
+      nextNotes
+    );
   };
 
   const handleAddPerson = async (shiftId: string, rawName?: string) => {
@@ -664,6 +691,51 @@ export function LichTrucQuanBarPage() {
                         Thêm
                       </button>
                     </form>
+                  </div>
+
+                  {/* Private Per-Shift Note (UI-only, NEVER included in Discord copy form) */}
+                  <div className="md:w-64 lg:w-72 shrink-0">
+                    <div
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border transition ${
+                        slotNotes[shift.id]?.trim()
+                          ? 'bg-amber-50/90 border-amber-300 text-amber-950'
+                          : 'bg-white border-[#E2EAF5] text-[#475569] focus-within:border-amber-400 focus-within:bg-amber-50/40'
+                      }`}
+                      title="Ghi chú riêng cho ca này (chỉ hiển thị trên web, không đưa vào form chữ Discord)"
+                    >
+                      <StickyNote
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          slotNotes[shift.id]?.trim() ? 'text-amber-600' : 'text-[#94A3B8]'
+                        }`}
+                      />
+                      <input
+                        type="text"
+                        maxLength={200}
+                        value={slotNotes[shift.id] || ''}
+                        onChange={(e) =>
+                          setSlotNotes((prev) => ({ ...prev, [shift.id]: e.target.value }))
+                        }
+                        onBlur={() => handleSaveBarShiftNote(shift.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            (e.currentTarget as HTMLInputElement).blur();
+                          }
+                        }}
+                        placeholder="Note ca này (chỉ hiện trên web)..."
+                        className="flex-1 min-w-0 bg-transparent outline-none text-xs font-medium placeholder:text-[#94A3B8]"
+                      />
+                      {slotNotes[shift.id]?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveBarShiftNote(shift.id, '')}
+                          className="text-amber-600/70 hover:text-rose-600 transition cursor-pointer shrink-0"
+                          title="Xóa note ca này"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               );

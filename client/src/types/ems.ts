@@ -244,6 +244,7 @@ export interface AdminNotificationItem {
 export interface DayDutySchedule {
   date: string; // YYYY-MM-DD
   slots: Record<string, string[]>; // 'ca-1' .. 'ca-16' -> array of staff names
+  slotNotes?: Record<string, string>; // 'ca-1' .. 'ca-16' -> private UI-only shift note (not in Discord text)
   note?: string;
   updatedBy?: string;
   updatedAt?: string;

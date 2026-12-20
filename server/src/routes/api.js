@@ -77,6 +77,7 @@ import {
   deleteRoleDutyAsync,
   getDutySchedulesStore,
   sanitizeShiftSlotsMap,
+  sanitizeSlotNotesMap,
   saveDutySchedulesStore,
 } from '../data/dutySchedules.js';
 import {
@@ -1191,7 +1192,7 @@ router.get('/duty/schedules', requireUserOrAdmin, async (req, res) => {
 
 router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
-  const { slots = {}, note = '' } = req.body || {};
+  const { slots = {}, slotNotes, note = '' } = req.body || {};
   const cleanSlots = sanitizeShiftSlotsMap(slots);
   const cleanNote = String(note || '').trim();
 
@@ -1203,14 +1204,22 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
 
   const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.hospitalHistory) store.hospitalHistory = {};
+  const prevSlotNotes = store.hospital[dateKey]?.slotNotes || {};
+  const cleanSlotNotes =
+    slotNotes !== undefined ? sanitizeSlotNotesMap(slotNotes) : sanitizeSlotNotesMap(prevSlotNotes);
   const now = new Date().toISOString();
 
-  if (Object.keys(cleanSlots).length === 0 && !cleanNote) {
+  if (
+    Object.keys(cleanSlots).length === 0 &&
+    Object.keys(cleanSlotNotes).length === 0 &&
+    !cleanNote
+  ) {
     delete store.hospital[dateKey];
   } else {
     const entry = {
       date: dateKey,
       slots: cleanSlots,
+      slotNotes: cleanSlotNotes,
       note: cleanNote,
       updatedBy: actorLabel,
       updatedAt: now,
@@ -1237,7 +1246,7 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
 
 router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
-  const { slots = {}, note = '', resetOverride = false } = req.body || {};
+  const { slots = {}, slotNotes, note = '', resetOverride = false } = req.body || {};
   const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.barHistory) store.barHistory = {};
 
@@ -1252,10 +1261,14 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
     delete store.barOverrides[dateKey];
   } else {
     const cleanSlots = sanitizeShiftSlotsMap(slots);
+    const prevSlotNotes = store.barOverrides[dateKey]?.slotNotes || {};
+    const cleanSlotNotes =
+      slotNotes !== undefined ? sanitizeSlotNotesMap(slotNotes) : sanitizeSlotNotesMap(prevSlotNotes);
     const cleanNote = String(note || '').trim();
     const entry = {
       date: dateKey,
       slots: cleanSlots,
+      slotNotes: cleanSlotNotes,
       note: cleanNote,
       updatedBy: actorLabel,
       updatedAt: now,

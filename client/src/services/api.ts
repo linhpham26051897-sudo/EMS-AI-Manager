@@ -487,20 +487,26 @@ export async function fetchDutySchedulesApi(refresh = false): Promise<DutySchedu
 export async function saveHospitalDutyApi(
   date: string,
   slots: Record<string, string[]>,
-  note = ''
+  note = '',
+  slotNotes?: Record<string, string>
 ): Promise<DutySchedulesResponse> {
   const res = await fetch(`${API_BASE}/duty/hospital/${encodeURIComponent(date)}`, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ slots, note }),
+    body: JSON.stringify({ slots, note, ...(slotNotes !== undefined ? { slotNotes } : {}) }),
   });
   return handleResponse(res);
 }
 
 export async function saveBarDutyApi(
   date: string,
-  params: { slots?: Record<string, string[]>; note?: string; resetOverride?: boolean }
+  params: {
+    slots?: Record<string, string[]>;
+    slotNotes?: Record<string, string>;
+    note?: string;
+    resetOverride?: boolean;
+  }
 ): Promise<DutySchedulesResponse> {
   const res = await fetch(`${API_BASE}/duty/bar/${encodeURIComponent(date)}`, {
     method: 'PUT',
