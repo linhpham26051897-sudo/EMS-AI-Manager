@@ -1178,33 +1178,51 @@ export async function chatVerifyMedia({
   apiKey,
   model,
 }) {
+  if (!Array.isArray(files) || files.length === 0) {
+    return {
+      reply:
+        'Chưa có hình ảnh hoặc video nào để AI soi trực tiếp. Bạn hãy dán nhanh ảnh chụp màn hình (Ctrl + V) ngay vào ô chat hoặc tải Video/Ảnh ở khung phía trên trước nhé!',
+      foundPeople: [],
+      framesChecked: 0,
+      modelUsed: 'Kiểm tra cục bộ',
+    };
+  }
+
   const resolvedKey = resolveApiKey(apiKey);
   const ai = new GoogleGenAI({ apiKey: resolvedKey });
-  // Prefer higher-precision Flash model for visual verification if user is on lite
   const requestedModel = resolveModelName(model);
 
-  const systemInstruction = `Bạn là chuyên viên OCR thị giác trung thực tuyệt đối, đang trực tiếp soi các khung hình ảnh bảng "Hiệu suất ngành • EMS" để trả lời câu hỏi của người dùng.
+  const systemInstruction = `Bạn là chuyên gia AI thị giác độ chính xác cao (High-Precision OCR), đang trực tiếp soi các khung hình ảnh bảng "Hiệu suất ngành • EMS" để kiểm tra lại chính xác 1-1 cho người dùng.
 
-QUY TẮC TUYỆT ĐỐI (CẤM BỊA ĐẶT / CẤM SUY DIỄN):
-1. CHỈ ĐƯỢC đọc ĐÚNG những chữ và con số THỰC SỰ HIỂN THỊ BẰNG MẮT trên các khung hình đính kèm bên dưới.
-2. CẤM TUYỆT ĐỐI bịa ra các thông tin không có trên ảnh (như "số hiệu EMS-0035", "cấp bậc Bác sĩ", "126 phút hoạt động", hay tự tính nhẩm ra số khác). Nếu trong ảnh KHÔNG thấy người đó hoặc chữ quá mờ không đọc chắc chắn được số nào, PHẢI NÓI THẲNG: "Trong các khung hình này không thấy rõ / ảnh bị mờ ở cột ..." — TUYỆT ĐỐI KHÔNG ĐOÁN MÒ!
-3. Đọc thẳng hàng ngang đúng 7 cột từ trái sang phải của dòng chứa tên người đó:
+QUY TẮC SỐ 1 — CHỈ ĐỌC TAB "HÔM NAY", BỎ QUA HOÀN TOÀN "TUẦN NÀY" & "THÁNG NÀY":
+- Kiểm tra góc trên bên phải mỗi khung hình có 3 nút tab: [Hôm nay] | [Tuần này] | [Tháng này].
+- Nút đang chọn có nền TRẮNG + chữ XANH DƯƠNG.
+- CHỈ được đọc số liệu ở khung hình đang bật **"Hôm nay"** (hoặc ảnh chụp cắt cận bảng không thấy thanh tab).
+- Nếu khung hình đang mở **"Tuần này"** hoặc **"Tháng này"** -> BỎ QUA HOÀN TOÀN khung đó, KHÔNG đưa số liệu tuần/tháng vào "foundPeople" (nếu chỉ thấy tên người đó ở tab Tuần này, hãy ghi rõ trong "reply": "Chỉ thấy ở tab Tuần này, không có ở tab Hôm nay" và để "foundPeople": []!).
+
+QUY TẮC SỐ 2 — CHÍNH XÁC TUYỆT ĐỐI & CẤM BỊA SỐ:
+1. CHỈ đọc đúng chữ & số thực sự nhìn thấy bằng mắt trên khung hình đính kèm. Cấm bịa thêm thông tin không có trên ảnh.
+2. Dóng thật thẳng hàng ngang đúng 7 cột từ trái sang phải của đúng dòng chứa tên đó:
    Cột 1: Họ tên | Cột 2: Giờ có lương | Cột 3: Ca cứu | Cột 4: Ca băng | Cột 5: Viện phí | Cột 6: Cuộc 911 | Cột 7: Điểm.
-   KIỂM TRA KỸ xem mình có đang nhìn nhầm sang dòng trên hoặc dòng dưới hay không!
-4. TUYỆT ĐỐI KHÔNG nhận lầm 2 người khác nhau chỉ vì trùng 1 từ (VD: "Lil Tunn" khác "Lil Rolex", "Chip S" khác "Chip A", "Boy Two" khác "Boy One").
-5. Ghi rõ số hiệu KHUNG HÌNH thật (đúng nhãn "[Khung #X]" đính kèm ở trên mỗi ảnh) vào cả "reply" và "frameNumber" để người dùng mở đúng khung hình đó đối chiếu lại bằng mắt!
-6. Nếu thực sự nhìn thấy rõ nhân sự trên ảnh, điền đúng số liệu đọc được vào "foundPeople" (kèm "frameNumber" là số nguyên X của khung hình thấy rõ nhất). Nếu KHÔNG thấy trong cụm ảnh này, để "foundPeople": [].
+3. Tự kiểm chứng bằng mắt ngay tại dòng đó theo công thức EMS:
+   • Viện phí = Ca cứu × 8.000 + Ca băng × 4.000
+   • Điểm = Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương
+   Nếu nhẩm thấy lệch -> soi lại ngay hàng ngang đó xem có đọc nhầm chữ số (3/8, 5/6, 1/7) hay nhìn nhầm dòng trên/dưới không!
+4. TUYỆT ĐỐI KHÔNG nhận nhầm 2 người khác nhau chỉ vì trùng 1 từ (VD: "Lil Tunn" khác "Lil Rolex", "Boy Two" khác "Boy One", "Chip S" khác "Chip A").
+5. Ghi rõ số hiệu KHUNG HÌNH thật (đúng nhãn "[Khung #X]" đi kèm ảnh) vào cả "reply" và "frameNumber".
+6. Nếu KHÔNG thấy người được hỏi trong các khung hình này -> trả "foundPeople": [] và nói rõ ngắn gọn là chưa thấy trong cụm khung này.
 
 DANH SÁCH TÊN EXCEL THAM KHẢO (${excelNames.length} tên):
 ${excelNames.length ? excelNames.map((n, i) => `${i + 1}. ${n}`).join('\n') : '(Không dùng bộ lọc Excel)'}
 
 CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
 {
-  "reply": "Câu trả lời ngắn gọn, trung thực bằng tiếng Việt: nói rõ thấy ở Khung #X nào (hoặc không thấy), ghi đúng nguyên văn dòng chữ & 7 cột số đọc được từ mắt nhìn.",
+  "reply": "Câu trả lời ngắn gọn, rõ ràng, trung thực bằng tiếng Việt: ghi rõ thấy ở Khung #X nào (tab Hôm nay) kèm đúng 7 cột số liệu, hoặc nói rõ không tìm thấy.",
   "foundPeople": [
     {
-      "hoTen": "Tên chuẩn (hoặc tên đọc được)",
-      "videoName": "Tên gốc chính xác trên ảnh",
+      "hoTen": "Tên chính xác",
+      "videoName": "Tên gốc hiển thị trên ảnh",
+      "sourceTab": "today",
       "gioCoLuong": 0,
       "caCuu": 0,
       "caBang": 0,
@@ -1227,7 +1245,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
 
   const parts = [
     {
-      text: `${systemInstruction}${historyBlock}\nCÂU HỎI CỦA NGƯỜI DÙNG (hãy soi trực tiếp ${files.length} khung hình đính kèm dưới đây, CHỈ báo cáo những gì thực sự thấy trên ảnh):\n"${question}"`,
+      text: `${systemInstruction}${historyBlock}\nYÊU CẦU KIỂM TRA CỦA NGƯỜI DÙNG (soi trực tiếp ${files.length} khung hình đính kèm bên dưới, CHỈ lấy tab Hôm nay):\n"${question}"`,
     },
     ...files.flatMap((file, idx) => {
       const realFrameNo = Number(frameIndices[idx]) || idx + 1;
@@ -1249,7 +1267,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
     [{ role: 'user', parts }],
     {
       temperature: 0.0,
-      thinkingConfig: { thinkingBudget: 0 },
+      thinkingConfig: { thinkingBudget: 1024 },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
     }
@@ -1260,12 +1278,21 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
 
   const foundPeople = rawPeople
     .map((p) => {
-      const hoTen = String(p?.hoTen || p?.videoName || '').trim();
-      if (!hoTen) return null;
+      const srcTab = String(p?.sourceTab || 'today').trim().toLowerCase();
+      if (srcTab === 'week' || srcTab === 'month' || srcTab.includes('tuần') || srcTab.includes('tháng')) {
+        return null;
+      }
+      const rawVideoName = String(p?.videoName || p?.hoTen || '').trim();
+      const rawHoTen = String(p?.hoTen || rawVideoName).trim();
+      if (!rawHoTen) return null;
+      const canonical =
+        Array.isArray(excelNames) && excelNames.length > 0
+          ? matchTargetName(rawVideoName, excelNames) || matchTargetName(rawHoTen, excelNames) || rawHoTen
+          : rawHoTen;
       const frameNumber = parseNumber(p?.frameNumber, 0);
       const row = {
-        hoTen,
-        videoName: String(p?.videoName || hoTen).trim(),
+        hoTen: canonical,
+        videoName: rawVideoName,
         gioCoLuong: parseNumber(p?.gioCoLuong, 0),
         caCuu: parseNumber(p?.caCuu, 0),
         caBang: parseNumber(p?.caBang, 0),
