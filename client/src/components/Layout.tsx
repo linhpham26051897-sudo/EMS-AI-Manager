@@ -23,8 +23,10 @@ import {
   Building2,
   Wine,
   ClipboardList,
+  Layers,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
+import { getRoleTheme } from '../utils/roleColors';
 import type { UserNotificationItem } from '../types/ems';
 import {
   accessKeyLogoutApi,
@@ -117,6 +119,10 @@ export function Layout({ children }: { children: React.ReactNode }) {
     apiKey,
     model,
     health,
+    activeRole,
+    availableRoles,
+    isAdmin,
+    switchActiveRole,
     setSettingsOpen,
     toast,
     showToast,
@@ -198,6 +204,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const handleLogoutUserKey = async () => {
     if (!window.confirm('Đăng xuất Key truy cập trên máy này?')) return;
     await accessKeyLogoutApi().catch(() => {});
+    try {
+      localStorage.removeItem('ems_admin_active_role_id');
+    } catch {
+      // ignore
+    }
     window.location.reload();
   };
 
@@ -358,6 +369,23 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Bottom Status & Actions */}
       <div className="mt-6 space-y-2.5 pt-4 border-t border-white/10">
         <div className="rounded-2xl bg-white/[0.05] border border-white/10 p-3.5 space-y-2">
+          {activeRole && (
+            <div className="flex items-center justify-between gap-2 text-xs pb-1.5 border-b border-white/10">
+              <span className="inline-flex items-center gap-1.5 text-slate-400 shrink-0">
+                <Layers className="w-3.5 h-3.5 text-sky-400" />
+                Role
+              </span>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-bold truncate max-w-[140px] ${
+                  getRoleTheme(activeRole.color).darkBadge
+                }`}
+                title={activeRole.name}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRoleTheme(activeRole.color).dot}`} />
+                <span className="truncate">{activeRole.name}</span>
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-1.5 text-slate-400">
               <CalendarDays className="w-3.5 h-3.5 text-amber-400" />
@@ -482,6 +510,48 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
+            {/* Workspace Role Indicator (Admin Switcher vs Regular User Read-Only Badge) */}
+            {activeRole &&
+              (isAdmin && availableRoles.length > 1 ? (
+                <div
+                  className={`inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 rounded-xl border text-xs font-bold transition ${
+                    getRoleTheme(activeRole.color).badge
+                  }`}
+                  title="Admin: Chuyển xem dữ liệu & lịch sử của từng Role"
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      getRoleTheme(activeRole.color).dot
+                    }`}
+                  />
+                  <select
+                    value={activeRole.id}
+                    onChange={(e) => switchActiveRole(e.target.value)}
+                    className="bg-transparent outline-none text-xs font-extrabold cursor-pointer max-w-[140px] sm:max-w-[180px]"
+                  >
+                    {availableRoles.map((r) => (
+                      <option key={r.id} value={r.id} className="bg-white text-[#0F1B33]">
+                        Role: {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <span
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${
+                    getRoleTheme(activeRole.color).badge
+                  }`}
+                  title={`Bạn đang dùng chung dữ liệu của Role: ${activeRole.name}`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      getRoleTheme(activeRole.color).dot
+                    }`}
+                  />
+                  <span className="max-w-[140px] truncate">{activeRole.name}</span>
+                </span>
+              ))}
+
             {/* Excel Filter Quick Badge */}
             {excelActiveCount > 0 && (
               <button

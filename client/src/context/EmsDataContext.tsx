@@ -8,6 +8,7 @@ import type {
   HealthStatus,
   OverviewMetrics,
   StaffRecord,
+  WorkspaceRoleItem,
 } from '../types/ems';
 import {
   addStaffApi,
@@ -17,6 +18,7 @@ import {
   deleteStaffApi,
   fetchDatabase,
   fetchHealth,
+  setStoredAdminRoleId,
   updateExcelFilterApi,
   updateOverviewApi,
   updateStaffApi,
@@ -39,6 +41,10 @@ interface EmsContextValue {
   isSettingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
   cloudStatus: CloudStatus | null;
+  activeRole: WorkspaceRoleItem | null;
+  availableRoles: WorkspaceRoleItem[];
+  isAdmin: boolean;
+  switchActiveRole: (roleId: string) => Promise<void>;
   setDbDirect: (db: EmsDatabase) => void;
   refresh: () => Promise<void>;
   applyAnalysis: (params: {
@@ -259,6 +265,31 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const switchActiveRole = useCallback(
+    async (roleId: string) => {
+      setStoredAdminRoleId(roleId);
+      setLoading(true);
+      try {
+        const data = await fetchDatabase();
+        setDb(data);
+        const keys = Object.keys(data.days || {}).sort().reverse();
+        if (keys.length > 0 && !data.days[getTodayDateStr()]) {
+          setSelectedDate(keys[0]);
+        } else {
+          setSelectedDate(getTodayDateStr());
+        }
+        if (data.activeRole?.name) {
+          showToast(`Đã chuyển sang Role: ${data.activeRole.name}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Không thể chuyển Role.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [showToast]
+  );
+
   return (
     <EmsDataContext.Provider
       value={{
@@ -277,6 +308,10 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
         isSettingsOpen,
         setSettingsOpen,
         cloudStatus: db?.cloud || health?.cloud || null,
+        activeRole: db?.activeRole || null,
+        availableRoles: db?.availableRoles || (db?.activeRole ? [db.activeRole] : []),
+        isAdmin: Boolean(db?.isAdmin),
+        switchActiveRole,
         setDbDirect: setDb,
         refresh,
         applyAnalysis,

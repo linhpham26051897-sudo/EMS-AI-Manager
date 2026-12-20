@@ -2,11 +2,17 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { loadDbFromSupabase } from './supabaseStorage.js';
+import {
+  getSupabaseClient,
+  loadDbFromSupabase,
+  syncSettingToSupabase,
+} from './supabaseStorage.js';
+import { DEFAULT_ROLE_ID, sanitizeRoleId } from './roles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DB_PATH = path.join(__dirname, 'db.json');
+const ROLE_DATA_DIR = path.join(__dirname, 'role-data');
 
 export function getTodayDateStr() {
   const now = new Date();
@@ -150,6 +156,117 @@ export async function readDbAsync() {
     return cloudDb;
   }
   return readDb();
+}
+
+function getRoleDbPath(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  return path.join(ROLE_DATA_DIR, `db-${safeId}.json`);
+}
+
+function normalizeDbShape(parsed) {
+  const seed = createSeedData();
+  return {
+    organization: parsed?.organization || seed.organization,
+    excelFilter: parsed?.excelFilter || seed.excelFilter,
+    days: parsed?.days && typeof parsed.days === 'object' ? parsed.days : {},
+    scanHistory: Array.isArray(parsed?.scanHistory) ? parsed.scanHistory : [],
+  };
+}
+
+export function readRoleDbLocal(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) return readDb();
+  const filePath = getRoleDbPath(safeId);
+  try {
+    if (!fs.existsSync(filePath)) {
+      const seed = createSeedData();
+      writeRoleDbLocal(safeId, seed);
+      return seed;
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    return normalizeDbShape(parsed);
+  } catch {
+    const seed = createSeedData();
+    writeRoleDbLocal(safeId, seed);
+    return seed;
+  }
+}
+
+export function writeRoleDbLocal(roleId, data) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) {
+    writeDb(data);
+    return;
+  }
+  if (!fs.existsSync(ROLE_DATA_DIR)) {
+    fs.mkdirSync(ROLE_DATA_DIR, { recursive: true });
+  }
+  fs.writeFileSync(getRoleDbPath(safeId), JSON.stringify(data, null, 2), 'utf-8');
+}
+
+export async function readDbForRoleAsync(roleId = DEFAULT_ROLE_ID) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) {
+    return readDbAsync();
+  }
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data, error } = await client
+        .from('ems_settings')
+        .select('value')
+        .eq('key', `role_db_${safeId}`)
+        .maybeSingle();
+      if (!error && data?.value && typeof data.value === 'object') {
+        const normalized = normalizeDbShape(data.value);
+        writeRoleDbLocal(safeId, normalized);
+        return normalized;
+      }
+    } catch {
+      // Fall back to local cache
+    }
+  }
+  return readRoleDbLocal(safeId);
+}
+
+export async function saveRoleDbToCloudAsync(roleId, db) {
+  const safeId = sanitizeRoleId(roleId);
+  writeRoleDbLocal(safeId, db);
+  if (safeId !== DEFAULT_ROLE_ID) {
+    await syncSettingToSupabase(`role_db_${safeId}`, db);
+  }
+}
+
+export async function deleteRoleDbAsync(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) return;
+  const filePath = getRoleDbPath(safeId);
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore
+  }
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      await client.from('ems_settings').delete().eq('key', `role_db_${safeId}`);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function getRoleDbSummaryAsync(roleId = DEFAULT_ROLE_ID) {
+  try {
+    const db = await readDbForRoleAsync(roleId);
+    const daysCount = Object.values(db.days || {}).filter(
+      (d) => Array.isArray(d?.staff) && d.staff.length > 0
+    ).length;
+    const scansCount = Array.isArray(db.scanHistory) ? db.scanHistory.length : 0;
+    return { daysCount, scansCount };
+  } catch {
+    return { daysCount: 0, scansCount: 0 };
+  }
 }
 
 export function makeId(prefix = 'id') {

@@ -58,6 +58,31 @@ export interface CloudStatus {
   lastError: string | null;
 }
 
+export type WorkspaceRoleColor = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'cyan';
+
+export interface WorkspaceRoleMember {
+  id: string;
+  label: string;
+  code: string;
+  role: 'user' | 'admin';
+  effectiveStatus: 'active' | 'revoked' | 'expired';
+  isOnline: boolean;
+}
+
+export interface WorkspaceRoleItem {
+  id: string;
+  name: string;
+  description: string;
+  color: WorkspaceRoleColor;
+  isDefault: boolean;
+  createdAt: string;
+  keyCount?: number;
+  onlineCount?: number;
+  members?: WorkspaceRoleMember[];
+  daysCount?: number;
+  scansCount?: number;
+}
+
 export interface EmsDatabase {
   organization: {
     agency: string;
@@ -67,6 +92,9 @@ export interface EmsDatabase {
   excelFilter: ExcelFilterConfig;
   days: Record<string, DayData>;
   scanHistory: ScanHistoryItem[];
+  activeRole?: WorkspaceRoleItem;
+  availableRoles?: WorkspaceRoleItem[];
+  isAdmin?: boolean;
   cloud?: CloudStatus;
 }
 
@@ -131,6 +159,8 @@ export interface AccessKeyItem {
   code: string;
   label: string;
   role: 'user' | 'admin';
+  workspaceRoleId?: string;
+  workspaceRole?: { id: string; name: string; color: WorkspaceRoleColor };
   status: 'active' | 'revoked';
   effectiveStatus: 'active' | 'revoked' | 'expired';
   isOnline: boolean;
@@ -167,8 +197,12 @@ export interface UserAccessStatus {
     code: string;
     label: string;
     role?: 'user' | 'admin';
+    workspaceRoleId?: string;
+    workspaceRole?: WorkspaceRoleItem;
     expiresAt: string | null;
   } | null;
+  workspaceRole?: WorkspaceRoleItem;
+  availableRoles?: WorkspaceRoleItem[];
   reason?: string;
   error?: string;
 }

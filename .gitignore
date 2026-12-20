@@ -18,6 +18,8 @@ server/src/data/admin-config.json
 server/src/data/access-keys.json
 server/src/data/notifications.json
 server/src/data/duty-schedules.json
+server/src/data/roles.json
+server/src/data/role-data/
 server/src/data/db.json
 
 # OS & Logs

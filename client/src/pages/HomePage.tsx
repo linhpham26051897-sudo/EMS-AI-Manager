@@ -268,6 +268,7 @@ export function HomePage() {
     apiKey,
     model,
     health,
+    activeRole,
     setSettingsOpen,
     applyAnalysis,
     deleteScan,
@@ -276,6 +277,7 @@ export function HomePage() {
   const navigate = useNavigate();
 
   const initialSaved = useRef<SavedHomeWorkspace | null>(loadSavedWorkspace()).current;
+  const prevRoleIdRef = useRef<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
@@ -324,6 +326,23 @@ export function HomePage() {
 
   const [dragActive, setDragActive] = useState(false);
   const [chatExternalPrompt, setChatExternalPrompt] = useState<{ id: number; text: string } | null>(null);
+
+  // Reset unsaved AI result panel if Admin switches to a different Role
+  useEffect(() => {
+    const nextRoleId = activeRole?.id || null;
+    if (!nextRoleId) return;
+    if (prevRoleIdRef.current && prevRoleIdRef.current !== nextRoleId) {
+      setAnalysisResult(null);
+      setEditableStaff([]);
+      setLastSavedScanId(null);
+      try {
+        sessionStorage.removeItem(HOME_WORKSPACE_SS_KEY);
+      } catch {
+        // ignore
+      }
+    }
+    prevRoleIdRef.current = nextRoleId;
+  }, [activeRole?.id]);
 
   const askAiChatToVerifyName = (name: string) => {
     const clean = name.trim();

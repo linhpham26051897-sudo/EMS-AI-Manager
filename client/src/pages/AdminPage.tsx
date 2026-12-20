@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldAlert,
   Lock,
@@ -41,6 +41,12 @@ import {
   Users,
   Eye,
   Megaphone,
+  Layers,
+  Pencil,
+  Check,
+  X,
+  CalendarDays,
+  History,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type {
@@ -49,28 +55,35 @@ import type {
   AdminNotificationItem,
   CloudStatus,
   NotificationPriority,
+  WorkspaceRoleColor,
+  WorkspaceRoleItem,
 } from '../types/ems';
 import {
   accessKeyLogoutApi,
   adminChangePasswordApi,
   adminCreateKeyApi,
+  adminCreateRoleApi,
   adminDeleteKeyApi,
   adminDeleteNotificationApi,
+  adminDeleteRoleApi,
   adminFetchKeysApi,
   adminFetchNotificationsApi,
+  adminFetchRolesApi,
   adminLoginApi,
   adminLogoutApi,
   adminSendNotificationApi,
   adminSessionApi,
   adminUpdateKeyApi,
   adminUpdateKeySettingsApi,
+  adminUpdateRoleApi,
   connectCloudApi,
   disconnectCloudApi,
   pushLocalToCloudApi,
   resetSampleApi,
 } from '../services/api';
+import { getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
 
-type AdminTab = 'create-keys' | 'track-keys' | 'notifications' | 'cloud' | 'security';
+type AdminTab = 'roles' | 'create-keys' | 'track-keys' | 'notifications' | 'cloud' | 'security';
 type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
 
 const PATH_LABELS: Record<string, string> = {
@@ -165,9 +178,11 @@ function addDaysToToday(days: number): string {
 }
 
 export function AdminPage() {
-  const { db, availableDates, setDbDirect, refresh, showToast } = useEmsData();
+  const { db, availableDates, activeRole, switchActiveRole, setDbDirect, refresh, showToast } =
+    useEmsData();
+  const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('create-keys');
+  const [activeTab, setActiveTab] = useState<AdminTab>('roles');
 
   // Auth states
   const [passwordInput, setPasswordInput] = useState('');
@@ -198,14 +213,30 @@ export function AdminPage() {
   // Create key form states
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyRole, setNewKeyRole] = useState<'user' | 'admin'>('user');
+  const [newKeyWorkspaceRoleId, setNewKeyWorkspaceRoleId] = useState<string>('default');
   const [newKeyCustomCode, setNewKeyCustomCode] = useState('');
   const [newKeyExpiresDate, setNewKeyExpiresDate] = useState(''); // YYYY-MM-DD or '' for forever
   const [newKeyMaxDevices, setNewKeyMaxDevices] = useState<number>(1);
   const [creatingKey, setCreatingKey] = useState(false);
   const [justCreatedKey, setJustCreatedKey] = useState<AccessKeyItem | null>(null);
 
+  // Workspace Roles states
+  const [rolesList, setRolesList] = useState<WorkspaceRoleItem[]>([]);
+  const [loadingRoles, setLoadingRoles] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [newRoleName, setNewRoleName] = useState('');
+  const [newRoleDesc, setNewRoleDesc] = useState('');
+  const [newRoleColor, setNewRoleColor] = useState<WorkspaceRoleColor>('emerald');
+  const [creatingRole, setCreatingRole] = useState(false);
+  const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
+  const [editRoleName, setEditRoleName] = useState('');
+  const [editRoleDesc, setEditRoleDesc] = useState('');
+  const [editRoleColor, setEditRoleColor] = useState<WorkspaceRoleColor>('blue');
+  const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
+
   // Key tracking filter states
   const [trackFilter, setTrackFilter] = useState<TrackFilter>('all');
+  const [trackRoleFilter, setTrackRoleFilter] = useState<string>('all');
   const [trackSearch, setTrackSearch] = useState('');
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null);
@@ -241,6 +272,19 @@ export function AdminPage() {
   const [changingPass, setChangingPass] = useState(false);
   const [passMsg, setPassMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const loadRoles = useCallback(async (forceRefresh = false) => {
+    setLoadingRoles(true);
+    setRoleError(null);
+    try {
+      const res = await adminFetchRolesApi(forceRefresh);
+      setRolesList(res.roles || []);
+    } catch (err) {
+      setRoleError(err instanceof Error ? err.message : 'Không thể tải danh sách Role.');
+    } finally {
+      setLoadingRoles(false);
+    }
+  }, []);
+
   const loadKeys = useCallback(async (forceRefresh = false) => {
     setLoadingKeys(true);
     setKeyError(null);
@@ -248,6 +292,9 @@ export function AdminPage() {
       const res = await adminFetchKeysApi(forceRefresh);
       setRequireKeyForUsers(res.requireKeyForUsers);
       setKeysList(res.keys || []);
+      if (Array.isArray(res.roles) && res.roles.length > 0) {
+        setRolesList((prev) => (prev.length > 0 ? prev : res.roles || []));
+      }
       setKeyStats(
         res.stats || {
           total: 0,
@@ -289,6 +336,7 @@ export function AdminPage() {
           setAdminCloud(res.cloud || null);
           setSchemaSql(res.schemaSql || '');
           if (res.cloud?.url) setUrl(res.cloud.url);
+          loadRoles(false);
           loadKeys(false);
           loadNotifications(false);
           refresh();
@@ -296,7 +344,7 @@ export function AdminPage() {
       })
       .catch(() => {})
       .finally(() => setCheckingSession(false));
-  }, [loadKeys, loadNotifications, refresh]);
+  }, [loadRoles, loadKeys, loadNotifications, refresh]);
 
   // Auto-refresh tracking tab every 15 seconds while viewing it
   useEffect(() => {
@@ -321,7 +369,7 @@ export function AdminPage() {
       setAdminKeyId(null);
       setAuthenticated(true);
       setPasswordInput('');
-      await Promise.all([loadKeys(true), loadNotifications(true), refresh()]);
+      await Promise.all([loadRoles(true), loadKeys(true), loadNotifications(true), refresh()]);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Mật khẩu không đúng.');
     } finally {
@@ -341,8 +389,111 @@ export function AdminPage() {
     setAdminCloud(null);
     setKey('');
     setKeysList([]);
+    setRolesList([]);
     setNotificationsList([]);
     setJustCreatedKey(null);
+  };
+
+  // ==================== WORKSPACE ROLE HANDLERS ====================
+  const handleCreateRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRoleError(null);
+    setCreatingRole(true);
+    try {
+      const res = await adminCreateRoleApi({
+        name: newRoleName.trim(),
+        description: newRoleDesc.trim(),
+        color: newRoleColor,
+      });
+      setNewRoleName('');
+      setNewRoleDesc('');
+      showToast(`Đã tạo Role "${res.role.name}" thành công!`);
+      await Promise.all([loadRoles(false), refresh()]);
+    } catch (err) {
+      setRoleError(err instanceof Error ? err.message : 'Không thể tạo Role mới.');
+    } finally {
+      setCreatingRole(false);
+    }
+  };
+
+  const handleStartEditRole = (role: WorkspaceRoleItem) => {
+    setEditingRoleId(role.id);
+    setEditRoleName(role.name);
+    setEditRoleDesc(role.description || '');
+    setEditRoleColor(role.color || 'blue');
+    setRoleError(null);
+  };
+
+  const handleSaveEditRole = async (roleId: string) => {
+    setBusyRoleId(roleId);
+    setRoleError(null);
+    try {
+      await adminUpdateRoleApi(roleId, {
+        name: editRoleName.trim(),
+        description: editRoleDesc.trim(),
+        color: editRoleColor,
+      });
+      setEditingRoleId(null);
+      showToast('Đã cập nhật thông tin Role!');
+      await Promise.all([loadRoles(false), loadKeys(false), refresh()]);
+    } catch (err) {
+      setRoleError(err instanceof Error ? err.message : 'Không thể cập nhật Role.');
+    } finally {
+      setBusyRoleId(null);
+    }
+  };
+
+  const handleDeleteRole = async (role: WorkspaceRoleItem) => {
+    if (role.isDefault) return;
+    const memberNotice =
+      (role.keyCount || 0) > 0
+        ? ` Hiện có ${role.keyCount} Key thuộc Role này sẽ tự động chuyển về Role "Mặc định".`
+        : '';
+    if (
+      !window.confirm(
+        `Xóa vĩnh viễn Role "${role.name}" cùng toàn bộ dữ liệu hiệu suất/lịch sử riêng của Role này?${memberNotice}`
+      )
+    ) {
+      return;
+    }
+    setBusyRoleId(role.id);
+    setRoleError(null);
+    try {
+      await adminDeleteRoleApi(role.id);
+      if (newKeyWorkspaceRoleId === role.id) {
+        setNewKeyWorkspaceRoleId('default');
+      }
+      if (activeRole?.id === role.id) {
+        await switchActiveRole('default');
+      }
+      showToast(`Đã xóa Role "${role.name}".`);
+      await Promise.all([loadRoles(false), loadKeys(false), refresh()]);
+    } catch (err) {
+      setRoleError(err instanceof Error ? err.message : 'Không thể xóa Role.');
+    } finally {
+      setBusyRoleId(null);
+    }
+  };
+
+  const handleInspectRoleData = async (role: WorkspaceRoleItem) => {
+    await switchActiveRole(role.id);
+    navigate('/');
+  };
+
+  const handleChangeKeyWorkspaceRole = async (item: AccessKeyItem, nextRoleId: string) => {
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      const res = await adminUpdateKeyApi(item.id, { workspaceRoleId: nextRoleId });
+      showToast(
+        `Đã chuyển "${item.label}" sang Role: ${res.key.workspaceRole?.name || nextRoleId}!`
+      );
+      await Promise.all([loadKeys(false), loadRoles(false)]);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể đổi Role cho Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
   };
 
   // ==================== NOTIFICATION HANDLERS ====================
@@ -423,6 +574,7 @@ export function AdminPage() {
       const res = await adminCreateKeyApi({
         label: newKeyLabel.trim(),
         role: newKeyRole,
+        workspaceRoleId: newKeyWorkspaceRoleId || 'default',
         customCode: newKeyCustomCode.trim() || undefined,
         expiresAt: newKeyExpiresDate.trim() || undefined,
         maxDevices: newKeyMaxDevices,
@@ -432,7 +584,7 @@ export function AdminPage() {
       setNewKeyRole('user');
       setNewKeyCustomCode('');
       showToast(`Đã tạo Key "${res.key.code}" cho ${res.key.label}!`);
-      await loadKeys(false);
+      await Promise.all([loadKeys(false), loadRoles(false)]);
     } catch (err) {
       setKeyError(err instanceof Error ? err.message : 'Không thể tạo Key mới.');
     } finally {
@@ -545,13 +697,16 @@ export function AdminPage() {
       if (trackFilter === 'online' && !k.isOnline) return false;
       if (trackFilter === 'active' && k.effectiveStatus !== 'active') return false;
       if (trackFilter === 'blocked' && k.effectiveStatus === 'active') return false;
+      if (trackRoleFilter !== 'all' && (k.workspaceRoleId || 'default') !== trackRoleFilter) {
+        return false;
+      }
       if (q) {
-        const hay = `${k.label} ${k.code} ${k.lastIp} ${k.lastActivePath}`.toLowerCase();
+        const hay = `${k.label} ${k.code} ${k.lastIp} ${k.lastActivePath} ${k.workspaceRole?.name || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [keysList, trackFilter, trackSearch]);
+  }, [keysList, trackFilter, trackRoleFilter, trackSearch]);
 
   // ==================== CLOUD & SECURITY HANDLERS ====================
   const handleCopySql = () => {
@@ -790,6 +945,29 @@ export function AdminPage() {
         <nav className="flex flex-wrap items-center gap-2 bg-white border border-[#DCE6F5] rounded-2xl p-2 shadow-xs">
           <button
             type="button"
+            onClick={() => {
+              setActiveTab('roles');
+              loadRoles(false);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              activeTab === 'roles'
+                ? 'bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] text-white shadow-sm'
+                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+            }`}
+          >
+            <Layers className="w-4 h-4" />
+            Quản lý Role
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                activeTab === 'roles' ? 'bg-white/20 text-white' : 'bg-[#E8F0FD] text-[#1D4ED8]'
+              }`}
+            >
+              {rolesList.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('create-keys')}
             className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
               activeTab === 'create-keys'
@@ -889,6 +1067,338 @@ export function AdminPage() {
           </button>
         </nav>
 
+        {/* ==================== TAB 0: QUẢN LÝ ROLE (NHÓM DỮ LIỆU RIÊNG BIỆT) ==================== */}
+        {activeTab === 'roles' && (
+          <div className="space-y-6">
+            {/* Clean Info Banner */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs">
+              <div className="flex items-start gap-3.5 max-w-3xl">
+                <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#0EA5E9] text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <Layers className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#0F1B33]">
+                    Phân tách không gian dữ liệu theo Role (Nhóm dùng chung)
+                  </h3>
+                  <p className="text-xs text-[#475569] mt-1 leading-relaxed">
+                    Những người giữ <strong>cùng 1 Role</strong> sẽ thấy và dùng chung toàn bộ <strong>Hiệu suất, Ca cứu, Băng gạc, Lịch sử ngày, Danh sách Excel &amp; Lịch trực</strong> của Role đó. Người giữ <strong>Role khác</strong> sẽ hoàn toàn không thấy dữ liệu của Role này.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={loadingRoles}
+                onClick={() => loadRoles(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F1F5FD] hover:bg-[#E2EBFA] text-xs font-bold text-[#1D4ED8] cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingRoles ? 'animate-spin' : ''}`} />
+                Làm mới
+              </button>
+            </section>
+
+            {/* 2-Column Clean Layout: Create Role Form + Role Cards */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left: Create Role Form (4 cols) */}
+              <section className="lg:col-span-4 rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-5">
+                <div className="flex items-center gap-3 pb-3.5 border-b border-[#EAF0FA]">
+                  <div className="w-9 h-9 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0">
+                    <PlusCircle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#0F1B33]">Tạo Role riêng mới</h3>
+                    <p className="text-[11px] text-[#64748B]">Tạo nhóm độc lập rồi gắn Key vào dùng chung</p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleCreateRole} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Tên Role (Nhóm) *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={60}
+                      value={newRoleName}
+                      onChange={(e) => setNewRoleName(e.target.value)}
+                      placeholder="VD: Đội 1, Ca Tối, Bệnh viện A..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mô tả ngắn (tùy chọn)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={newRoleDesc}
+                      onChange={(e) => setNewRoleDesc(e.target.value)}
+                      placeholder="VD: Dùng chung lịch sử ca trực cho tổ 1..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-2">
+                      Màu nhận diện Role
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {ROLE_COLOR_LIST.map((c) => {
+                        const selected = newRoleColor === c.id;
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => setNewRoleColor(c.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                              selected
+                                ? `${c.badge} ring-2 ring-offset-1 ring-[#2563EB]`
+                                : 'bg-white border-[#DCE6F5] text-[#475569] hover:bg-[#F8FBFF]'
+                            }`}
+                          >
+                            <span className={`w-2.5 h-2.5 rounded-full ${c.swatch}`} />
+                            {c.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {roleError && (
+                    <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2.5 text-xs font-bold text-rose-700">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{roleError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={creatingRole}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-sm font-bold shadow-sm transition cursor-pointer"
+                  >
+                    {creatingRole ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Đang tạo Role...
+                      </>
+                    ) : (
+                      <>
+                        <Layers className="w-4 h-4" /> Tạo Role mới
+                      </>
+                    )}
+                  </button>
+                </form>
+              </section>
+
+              {/* Right: Role Cards Grid (8 cols) */}
+              <section className="lg:col-span-8 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-extrabold text-[#0F1B33]">
+                    Danh sách Role đang hoạt động ({rolesList.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('create-keys')}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-[#2563EB] hover:underline cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" /> Gắn Role cho Key người dùng →
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {rolesList.map((role) => {
+                    const theme = getRoleTheme(role.color);
+                    const isEditing = editingRoleId === role.id;
+                    const busy = busyRoleId === role.id;
+                    const isViewing = activeRole?.id === role.id;
+
+                    return (
+                      <div
+                        key={role.id}
+                        className={`rounded-3xl bg-white border p-5 shadow-xs flex flex-col justify-between gap-4 transition ${
+                          isViewing ? 'border-[#2563EB] ring-2 ring-[#2563EB]/15' : 'border-[#DCE6F5]'
+                        }`}
+                      >
+                        {isEditing ? (
+                          <div className="space-y-3">
+                            <input
+                              type="text"
+                              value={editRoleName}
+                              onChange={(e) => setEditRoleName(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-sm font-bold text-[#0F1B33] outline-none focus:border-[#2563EB]"
+                              placeholder="Tên Role..."
+                            />
+                            <input
+                              type="text"
+                              value={editRoleDesc}
+                              onChange={(e) => setEditRoleDesc(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs text-[#475569] outline-none focus:border-[#2563EB]"
+                              placeholder="Mô tả ngắn..."
+                            />
+                            <div className="flex flex-wrap gap-1.5">
+                              {ROLE_COLOR_LIST.map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => setEditRoleColor(c.id)}
+                                  className={`w-6 h-6 rounded-full ${c.swatch} flex items-center justify-center cursor-pointer transition ${
+                                    editRoleColor === c.id ? 'ring-2 ring-offset-2 ring-[#0F1B33]' : 'opacity-70 hover:opacity-100'
+                                  }`}
+                                  title={c.label}
+                                >
+                                  {editRoleColor === c.id && <Check className="w-3.5 h-3.5 text-white" />}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => handleSaveEditRole(role.id)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                <Check className="w-3.5 h-3.5" /> Lưu
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingRoleId(null)}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" /> Hủy
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="space-y-3">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-extrabold border ${theme.badge}`}
+                                    >
+                                      <span className={`w-2 h-2 rounded-full ${theme.dot}`} />
+                                      {role.name}
+                                    </span>
+                                    {role.isDefault && (
+                                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                        Gốc
+                                      </span>
+                                    )}
+                                    {isViewing && (
+                                      <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
+                                        Đang xem
+                                      </span>
+                                    )}
+                                  </div>
+                                  {role.description && (
+                                    <p className="text-xs text-[#64748B] mt-1.5">{role.description}</p>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Clean Role Metrics */}
+                              <div className="grid grid-cols-3 gap-2">
+                                <div className="rounded-xl bg-[#F8FBFF] border border-[#EAF0FA] px-2.5 py-2 text-center">
+                                  <p className="text-[10px] font-bold text-[#64748B] flex items-center justify-center gap-1">
+                                    <Users className="w-3 h-3 text-[#2563EB]" /> Key chung
+                                  </p>
+                                  <p className="text-sm font-black text-[#0F1B33] tabular-nums mt-0.5">
+                                    {role.keyCount ?? 0}
+                                  </p>
+                                </div>
+                                <div className="rounded-xl bg-[#F8FBFF] border border-[#EAF0FA] px-2.5 py-2 text-center">
+                                  <p className="text-[10px] font-bold text-[#64748B] flex items-center justify-center gap-1">
+                                    <CalendarDays className="w-3 h-3 text-emerald-600" /> Ngày lưu
+                                  </p>
+                                  <p className="text-sm font-black text-[#0F1B33] tabular-nums mt-0.5">
+                                    {role.daysCount ?? 0}
+                                  </p>
+                                </div>
+                                <div className="rounded-xl bg-[#F8FBFF] border border-[#EAF0FA] px-2.5 py-2 text-center">
+                                  <p className="text-[10px] font-bold text-[#64748B] flex items-center justify-center gap-1">
+                                    <History className="w-3 h-3 text-violet-600" /> Lịch sử
+                                  </p>
+                                  <p className="text-sm font-black text-[#0F1B33] tabular-nums mt-0.5">
+                                    {role.scansCount ?? 0}
+                                  </p>
+                                </div>
+                              </div>
+
+                              {/* Members sharing this Role */}
+                              <div className="space-y-1.5">
+                                <p className="text-[11px] font-bold text-[#64748B]">
+                                  Thành viên dùng chung Role này:
+                                </p>
+                                {role.members && role.members.length > 0 ? (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {role.members.slice(0, 6).map((m) => (
+                                      <span
+                                        key={m.id}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F1F5FD] border border-[#DCE6F5] text-[11px] font-semibold text-[#1E293B]"
+                                      >
+                                        {m.isOnline && (
+                                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                        )}
+                                        {m.label}
+                                      </span>
+                                    ))}
+                                    {role.members.length > 6 && (
+                                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 text-[11px] font-bold text-slate-600">
+                                        +{role.members.length - 6} khác
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <p className="text-[11px] italic text-[#94A3B8]">
+                                    Chưa gắn Key nào (vào tab &quot;Tạo &amp; Cấp Key&quot; để gắn Key vào Role này)
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Actions */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#F1F5F9]">
+                              <button
+                                type="button"
+                                onClick={() => handleInspectRoleData(role)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF4FF] hover:bg-[#DCE9FF] text-[#1D4ED8] text-xs font-bold transition cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" /> Xem dữ liệu Role này
+                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => handleStartEditRole(role)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD8EC] hover:bg-[#F8FBFF] text-[#334155] text-xs font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Pencil className="w-3 h-3" /> Sửa
+                                </button>
+                                {!role.isDefault && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => handleDeleteRole(role)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Trash2 className="w-3 h-3" /> Xóa
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
+
         {/* ==================== TAB 1: TẠO & CẤP KEY ==================== */}
         {activeTab === 'create-keys' && (
           <div className="space-y-6">
@@ -962,7 +1472,7 @@ export function AdminPage() {
               </div>
 
               <form onSubmit={handleCreateKey} className="space-y-4">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
                       Tên người được cấp / Ghi chú *
@@ -972,27 +1482,48 @@ export function AdminPage() {
                       required
                       value={newKeyLabel}
                       onChange={(e) => setNewKeyLabel(e.target.value)}
-                      placeholder="VD: Ponie, Nguyễn Văn A - Ca tối..."
+                      placeholder="VD: Ponie, Nguyễn Văn A..."
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                      Mã Key tùy chỉnh (để trống = tự tạo)
+                      Role (Nhóm dữ liệu chung) *
+                    </label>
+                    <select
+                      value={newKeyWorkspaceRoleId}
+                      onChange={(e) => setNewKeyWorkspaceRoleId(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm font-semibold text-[#0F1B33] cursor-pointer"
+                    >
+                      {rolesList.length > 0 ? (
+                        rolesList.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))
+                      ) : (
+                        <option value="default">Mặc định (Chính)</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Mã Key tùy chỉnh (trống = tự tạo)
                     </label>
                     <input
                       type="text"
                       value={newKeyCustomCode}
                       onChange={(e) => setNewKeyCustomCode(e.target.value.toUpperCase())}
-                      placeholder="Tự sinh mã EMS-XXXX-XXXX"
+                      placeholder="Tự sinh EMS-XXXX-XXXX"
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-sm font-mono uppercase"
                     />
                   </div>
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                      Vai trò ban đầu
+                      Quyền hệ thống
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -1004,7 +1535,7 @@ export function AdminPage() {
                             : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
                         }`}
                       >
-                        <User className="w-3.5 h-3.5" /> Người dùng
+                        <User className="w-3.5 h-3.5" /> User
                       </button>
                       <button
                         type="button"
@@ -1189,7 +1720,8 @@ export function AdminPage() {
                       <tr className="border-b border-[#EAF0FA] text-[11px] font-extrabold uppercase tracking-wider text-[#64748B]">
                         <th className="py-3 pr-3">Người dùng / Ghi chú</th>
                         <th className="py-3 px-3">Mã Key</th>
-                        <th className="py-3 px-3">Vai trò</th>
+                        <th className="py-3 px-3">Role (Nhóm)</th>
+                        <th className="py-3 px-3">Quyền</th>
                         <th className="py-3 px-3">Trạng thái</th>
                         <th className="py-3 px-3">Hạn dùng</th>
                         <th className="py-3 px-3">Thiết bị</th>
@@ -1200,6 +1732,7 @@ export function AdminPage() {
                       {keysList.map((item) => {
                         const busy = busyKeyId === item.id;
                         const isAdminRole = item.role === 'admin';
+                        const wsTheme = getRoleTheme(item.workspaceRole?.color);
                         return (
                           <tr key={item.id} className="hover:bg-[#F8FBFF]/80">
                             <td className="py-3.5 pr-3">
@@ -1230,6 +1763,24 @@ export function AdminPage() {
                                   <Copy className="w-3.5 h-3.5" />
                                 </button>
                               </div>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              <select
+                                disabled={busy}
+                                value={item.workspaceRoleId || 'default'}
+                                onChange={(e) => handleChangeKeyWorkspaceRole(item, e.target.value)}
+                                title="Đổi Role (nhóm dữ liệu chung) cho Key này"
+                                className={`px-2.5 py-1 rounded-xl border text-[11px] font-extrabold outline-none cursor-pointer disabled:opacity-50 ${wsTheme.badge}`}
+                              >
+                                {(rolesList.length > 0
+                                  ? rolesList
+                                  : [{ id: 'default', name: 'Mặc định (Chính)' }]
+                                ).map((r) => (
+                                  <option key={r.id} value={r.id} className="bg-white text-[#0F1B33]">
+                                    {r.name}
+                                  </option>
+                                ))}
+                              </select>
                             </td>
                             <td className="py-3.5 px-3">
                               {isAdminRole ? (
@@ -1428,13 +1979,27 @@ export function AdminPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {rolesList.length > 1 && (
+                    <select
+                      value={trackRoleFilter}
+                      onChange={(e) => setTrackRoleFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-xs font-bold text-[#1E293B] cursor-pointer"
+                    >
+                      <option value="all">Tất cả Role</option>
+                      {rolesList.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          Role: {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={trackSearch}
                       onChange={(e) => setTrackSearch(e.target.value)}
-                      placeholder="Tìm tên, mã Key, IP..."
+                      placeholder="Tìm tên, mã Key, Role, IP..."
                       className="pl-8 pr-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-xs w-52"
                     />
                   </div>
@@ -1499,6 +2064,20 @@ export function AdminPage() {
                                 {item.code}
                                 <Copy className="w-3 h-3" />
                               </button>
+                              {item.workspaceRole && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                                    getRoleTheme(item.workspaceRole.color).badge
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      getRoleTheme(item.workspaceRole.color).dot
+                                    }`}
+                                  />
+                                  {item.workspaceRole.name}
+                                </span>
+                              )}
                               {item.role === 'admin' ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 border border-violet-200 text-violet-700 text-[11px] font-extrabold">
                                   <Shield className="w-3 h-3" /> Admin
@@ -1548,6 +2127,20 @@ export function AdminPage() {
                                   : 'bg-violet-50 border-violet-200 text-violet-700 hover:bg-violet-100'
                               }`}
                             >
+                              {item.workspaceRole && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-bold ${
+                                    getRoleTheme(item.workspaceRole.color).badge
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      getRoleTheme(item.workspaceRole.color).dot
+                                    }`}
+                                  />
+                                  {item.workspaceRole.name}
+                                </span>
+                              )}
                               {item.role === 'admin' ? (
                                 <>
                                   <ArrowDownCircle className="w-3.5 h-3.5" /> Hạ xuống User

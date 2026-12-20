@@ -33,7 +33,7 @@ import {
 import { formatDateVn, getTodayDateStr } from '../utils/format';
 
 export function LichTrucBenhVienPage() {
-  const { db, showToast } = useEmsData();
+  const { db, activeRole, showToast } = useEmsData();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -63,7 +63,7 @@ export function LichTrucBenhVienPage() {
 
   useEffect(() => {
     loadSchedules(true);
-  }, [loadSchedules]);
+  }, [loadSchedules, activeRole?.id]);
 
   // Sync URL query param -> activeDate
   useEffect(() => {

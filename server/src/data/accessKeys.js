@@ -243,6 +243,7 @@ export async function validateAndUseKey({ code, deviceId, req, action = 'Truy cá
       code: keyObj.code,
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
+      workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
   };
@@ -323,6 +324,7 @@ export async function verifyUserAccessFromReq(req) {
       code: keyObj.code,
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
+      workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
   };
@@ -345,6 +347,7 @@ export async function verifyAdminKeyFromReq(req) {
       code: keyObj.code,
       label: keyObj.label,
       role: 'admin',
+      workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
   };

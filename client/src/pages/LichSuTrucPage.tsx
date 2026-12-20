@@ -60,7 +60,7 @@ function formatDateTimeVn(iso?: string): string {
 }
 
 export function LichSuTrucPage() {
-  const { showToast } = useEmsData();
+  const { activeRole, showToast } = useEmsData();
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<DutyHistoryTab>('hospital');
@@ -92,7 +92,7 @@ export function LichSuTrucPage() {
 
   useEffect(() => {
     loadSchedules(true);
-  }, [loadSchedules]);
+  }, [loadSchedules, activeRole?.id]);
 
   // Build Hospital history list (merged from saved hospitalHistory + active hospital schedules, newest first)
   const hospitalEntries = useMemo<DutyHistoryEntry[]>(() => {

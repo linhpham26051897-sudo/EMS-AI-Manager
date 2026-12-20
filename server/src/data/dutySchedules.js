@@ -2,10 +2,12 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getSupabaseClient, syncSettingToSupabase } from './supabaseStorage.js';
+import { DEFAULT_ROLE_ID, sanitizeRoleId } from './roles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DUTY_PATH = path.join(__dirname, 'duty-schedules.json');
+const ROLE_DATA_DIR = path.join(__dirname, 'role-data');
 
 export const DUTY_SHIFT_SLOTS = Array.from({ length: 16 }, (_, idx) => {
   const num = idx + 1;
@@ -19,8 +21,8 @@ export const DUTY_SHIFT_SLOTS = Array.from({ length: 16 }, (_, idx) => {
   };
 });
 
-let memoryStore = null;
-let loadedFromCloud = false;
+const memoryStores = new Map(); // roleId -> store
+const loadedFromCloudByRole = new Set();
 
 function defaultStore() {
   return {
@@ -32,99 +34,126 @@ function defaultStore() {
   };
 }
 
-function readLocalStore() {
+function getDutyPathForRole(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) return DUTY_PATH;
+  return path.join(ROLE_DATA_DIR, `duty-${safeId}.json`);
+}
+
+function getCloudKeyForRole(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  return safeId === DEFAULT_ROLE_ID ? 'duty_schedules' : `role_duty_${safeId}`;
+}
+
+function normalizeDutyStore(parsed) {
+  return {
+    hospital: parsed?.hospital && typeof parsed.hospital === 'object' ? parsed.hospital : {},
+    barOverrides:
+      parsed?.barOverrides && typeof parsed.barOverrides === 'object' ? parsed.barOverrides : {},
+    hospitalHistory:
+      parsed?.hospitalHistory && typeof parsed.hospitalHistory === 'object'
+        ? parsed.hospitalHistory
+        : {},
+    barHistory:
+      parsed?.barHistory && typeof parsed.barHistory === 'object' ? parsed.barHistory : {},
+    updatedAt: parsed?.updatedAt || new Date().toISOString(),
+  };
+}
+
+function readLocalStore(roleId = DEFAULT_ROLE_ID) {
+  const filePath = getDutyPathForRole(roleId);
   try {
-    if (!fs.existsSync(DUTY_PATH)) {
+    if (!fs.existsSync(filePath)) {
       const init = defaultStore();
-      writeLocalStore(init);
+      writeLocalStore(init, roleId);
       return init;
     }
-    const parsed = JSON.parse(fs.readFileSync(DUTY_PATH, 'utf-8'));
-    return {
-      hospital: parsed?.hospital && typeof parsed.hospital === 'object' ? parsed.hospital : {},
-      barOverrides:
-        parsed?.barOverrides && typeof parsed.barOverrides === 'object' ? parsed.barOverrides : {},
-      hospitalHistory:
-        parsed?.hospitalHistory && typeof parsed.hospitalHistory === 'object'
-          ? parsed.hospitalHistory
-          : {},
-      barHistory:
-        parsed?.barHistory && typeof parsed.barHistory === 'object' ? parsed.barHistory : {},
-      updatedAt: parsed?.updatedAt || new Date().toISOString(),
-    };
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    return normalizeDutyStore(parsed);
   } catch {
     return defaultStore();
   }
 }
 
-function writeLocalStore(data) {
-  const dir = path.dirname(DUTY_PATH);
+function writeLocalStore(data, roleId = DEFAULT_ROLE_ID) {
+  const filePath = getDutyPathForRole(roleId);
+  const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(DUTY_PATH, JSON.stringify(data, null, 2), 'utf-8');
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
 }
 
-export async function getDutySchedulesStore(forceCloud = false) {
-  if (!memoryStore) {
-    memoryStore = readLocalStore();
+export async function getDutySchedulesStore(forceCloud = false, roleId = DEFAULT_ROLE_ID) {
+  const safeId = sanitizeRoleId(roleId);
+  let store = memoryStores.get(safeId);
+  if (!store) {
+    store = readLocalStore(safeId);
+    memoryStores.set(safeId, store);
   }
 
   const client = getSupabaseClient();
-  if (client && (!loadedFromCloud || forceCloud)) {
+  if (client && (!loadedFromCloudByRole.has(safeId) || forceCloud)) {
     try {
       const { data, error } = await client
         .from('ems_settings')
         .select('value')
-        .eq('key', 'duty_schedules')
+        .eq('key', getCloudKeyForRole(safeId))
         .maybeSingle();
       if (!error && data?.value && typeof data.value === 'object') {
         const cloudVal = data.value;
         const localEmpty =
-          Object.keys(memoryStore.hospital || {}).length === 0 &&
-          Object.keys(memoryStore.barOverrides || {}).length === 0 &&
-          Object.keys(memoryStore.hospitalHistory || {}).length === 0 &&
-          Object.keys(memoryStore.barHistory || {}).length === 0;
+          Object.keys(store.hospital || {}).length === 0 &&
+          Object.keys(store.barOverrides || {}).length === 0 &&
+          Object.keys(store.hospitalHistory || {}).length === 0 &&
+          Object.keys(store.barHistory || {}).length === 0;
         if (
           forceCloud ||
           localEmpty ||
-          (cloudVal.updatedAt && cloudVal.updatedAt > (memoryStore.updatedAt || ''))
+          (cloudVal.updatedAt && cloudVal.updatedAt > (store.updatedAt || ''))
         ) {
-          memoryStore = {
-            hospital:
-              cloudVal.hospital && typeof cloudVal.hospital === 'object' ? cloudVal.hospital : {},
-            barOverrides:
-              cloudVal.barOverrides && typeof cloudVal.barOverrides === 'object'
-                ? cloudVal.barOverrides
-                : {},
-            hospitalHistory:
-              cloudVal.hospitalHistory && typeof cloudVal.hospitalHistory === 'object'
-                ? cloudVal.hospitalHistory
-                : {},
-            barHistory:
-              cloudVal.barHistory && typeof cloudVal.barHistory === 'object'
-                ? cloudVal.barHistory
-                : {},
-            updatedAt: cloudVal.updatedAt || new Date().toISOString(),
-          };
-          writeLocalStore(memoryStore);
+          store = normalizeDutyStore(cloudVal);
+          memoryStores.set(safeId, store);
+          writeLocalStore(store, safeId);
         }
-        loadedFromCloud = true;
+        loadedFromCloudByRole.add(safeId);
       } else if (!error) {
-        loadedFromCloud = true;
+        loadedFromCloudByRole.add(safeId);
       }
     } catch {
       // keep local cache on cloud failure
     }
   }
 
-  return memoryStore;
+  return store;
 }
 
-export async function saveDutySchedulesStore(store) {
+export async function saveDutySchedulesStore(store, roleId = DEFAULT_ROLE_ID) {
+  const safeId = sanitizeRoleId(roleId);
   store.updatedAt = new Date().toISOString();
-  memoryStore = store;
-  writeLocalStore(store);
-  await syncSettingToSupabase('duty_schedules', store);
+  memoryStores.set(safeId, store);
+  writeLocalStore(store, safeId);
+  await syncSettingToSupabase(getCloudKeyForRole(safeId), store);
   return store;
+}
+
+export async function deleteRoleDutyAsync(roleId) {
+  const safeId = sanitizeRoleId(roleId);
+  if (safeId === DEFAULT_ROLE_ID) return;
+  memoryStores.delete(safeId);
+  loadedFromCloudByRole.delete(safeId);
+  const filePath = getDutyPathForRole(safeId);
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // ignore
+  }
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      await client.from('ems_settings').delete().eq('key', getCloudKeyForRole(safeId));
+    } catch {
+      // ignore
+    }
+  }
 }
 
 export function sanitizeShiftSlotsMap(rawSlots) {

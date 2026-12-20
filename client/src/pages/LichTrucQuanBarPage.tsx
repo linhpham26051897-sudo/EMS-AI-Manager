@@ -33,7 +33,7 @@ import {
 import { formatDateVn, getTodayDateStr } from '../utils/format';
 
 export function LichTrucQuanBarPage() {
-  const { db, showToast } = useEmsData();
+  const { db, activeRole, showToast } = useEmsData();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -64,7 +64,7 @@ export function LichTrucQuanBarPage() {
 
   useEffect(() => {
     loadSchedules(true);
-  }, [loadSchedules]);
+  }, [loadSchedules, activeRole?.id]);
 
   useEffect(() => {
     const qDate = searchParams.get('date');

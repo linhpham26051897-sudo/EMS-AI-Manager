@@ -15,9 +15,34 @@ import type {
   StaffRecord,
   UserAccessStatus,
   UserNotificationItem,
+  WorkspaceRoleColor,
+  WorkspaceRoleItem,
 } from '../types/ems';
 
 const API_BASE = '/api';
+const LS_ADMIN_ACTIVE_ROLE = 'ems_admin_active_role_id';
+
+export function getStoredAdminRoleId(): string {
+  try {
+    return localStorage.getItem(LS_ADMIN_ACTIVE_ROLE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredAdminRoleId(roleId: string): void {
+  try {
+    if (roleId) localStorage.setItem(LS_ADMIN_ACTIVE_ROLE, roleId);
+    else localStorage.removeItem(LS_ADMIN_ACTIVE_ROLE);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function withRoleHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const roleId = getStoredAdminRoleId();
+  return roleId ? { ...extra, 'x-active-role-id': roleId } : extra;
+}
 
 async function handleResponse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
@@ -113,11 +138,63 @@ export async function pingAccessActivityApi(path: string): Promise<void> {
   }).catch(() => {});
 }
 
+// ================= ADMIN WORKSPACE ROLES APIs =================
+export async function adminFetchRolesApi(
+  refresh = false
+): Promise<{ ok: boolean; roles: WorkspaceRoleItem[] }> {
+  const res = await fetch(`${API_BASE}/admin/roles${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminCreateRoleApi(params: {
+  name: string;
+  description?: string;
+  color?: WorkspaceRoleColor;
+}): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
+  const res = await fetch(`${API_BASE}/admin/roles`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  return handleResponse(res);
+}
+
+export async function adminUpdateRoleApi(
+  id: string,
+  updates: {
+    name?: string;
+    description?: string;
+    color?: WorkspaceRoleColor;
+  }
+): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
+  const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+  return handleResponse(res);
+}
+
+export async function adminDeleteRoleApi(
+  id: string
+): Promise<{ ok: boolean; movedKeys: number }> {
+  const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
 // ================= ADMIN KEY MANAGEMENT & TRACKING APIs =================
 export async function adminFetchKeysApi(refresh = false): Promise<{
   ok: boolean;
   requireKeyForUsers: boolean;
   keys: AccessKeyItem[];
+  roles?: WorkspaceRoleItem[];
   stats: AccessKeyStats;
 }> {
   const res = await fetch(`${API_BASE}/admin/keys${refresh ? '?refresh=1' : ''}`, {
@@ -141,6 +218,7 @@ export async function adminUpdateKeySettingsApi(
 export async function adminCreateKeyApi(params: {
   label: string;
   role?: 'user' | 'admin';
+  workspaceRoleId?: string;
   customCode?: string;
   prefix?: string;
   expiresAt?: string;
@@ -160,6 +238,7 @@ export async function adminUpdateKeyApi(
   updates: {
     label?: string;
     role?: 'user' | 'admin';
+    workspaceRoleId?: string;
     status?: 'active' | 'revoked';
     expiresAt?: string | null;
     maxDevices?: number;
@@ -253,6 +332,7 @@ export async function adminDeleteNotificationApi(id: string): Promise<{ ok: bool
 export async function fetchDutySchedulesApi(refresh = false): Promise<DutySchedulesResponse> {
   const res = await fetch(`${API_BASE}/duty/schedules${refresh ? '?refresh=1' : ''}`, {
     credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   return handleResponse(res);
 }
@@ -265,7 +345,7 @@ export async function saveHospitalDutyApi(
   const res = await fetch(`${API_BASE}/duty/hospital/${encodeURIComponent(date)}`, {
     method: 'PUT',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ slots, note }),
   });
   return handleResponse(res);
@@ -278,7 +358,7 @@ export async function saveBarDutyApi(
   const res = await fetch(`${API_BASE}/duty/bar/${encodeURIComponent(date)}`, {
     method: 'PUT',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
   return handleResponse(res);
@@ -293,6 +373,7 @@ export async function deleteDutyHistoryApi(
     {
       method: 'DELETE',
       credentials: 'same-origin',
+      headers: withRoleHeaders(),
     }
   );
   return handleResponse(res);
@@ -349,7 +430,10 @@ export async function fetchAvailableModelsApi(apiKey: string): Promise<Available
 }
 
 export async function fetchDatabase(): Promise<EmsDatabase> {
-  const res = await fetch(`${API_BASE}/data`);
+  const res = await fetch(`${API_BASE}/data`, {
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
+  });
   return handleResponse<EmsDatabase>(res);
 }
 
@@ -738,7 +822,8 @@ export async function analyzeDemoApi(params: {
 export async function updateExcelFilterApi(config: ExcelFilterConfig): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/excel-filter`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(config),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
@@ -834,7 +919,8 @@ export async function applyAnalysisResultApi(params: {
 }): Promise<{ db: EmsDatabase; scanId: string | null }> {
   const res = await fetch(`${API_BASE}/records/apply`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase; scanEntry?: { id?: string } }>(res);
@@ -847,7 +933,8 @@ export async function addStaffApi(
 ): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/staff`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ recordDate, staff }),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
@@ -861,7 +948,8 @@ export async function updateStaffApi(
 ): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/staff/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ recordDate, updates }),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
@@ -871,6 +959,8 @@ export async function updateStaffApi(
 export async function deleteStaffApi(id: string, recordDate: string): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/staff/${encodeURIComponent(id)}?date=${encodeURIComponent(recordDate)}`, {
     method: 'DELETE',
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
   return data.db;
@@ -882,7 +972,8 @@ export async function updateOverviewApi(
 ): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/overview/${encodeURIComponent(recordDate)}`, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ overview }),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
@@ -892,6 +983,8 @@ export async function updateOverviewApi(
 export async function deleteDayApi(recordDate: string): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/days/${encodeURIComponent(recordDate)}`, {
     method: 'DELETE',
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
   return data.db;
@@ -900,6 +993,8 @@ export async function deleteDayApi(recordDate: string): Promise<EmsDatabase> {
 export async function deleteScanApi(id: string): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/scans/${encodeURIComponent(id)}`, {
     method: 'DELETE',
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
   return data.db;
@@ -909,6 +1004,7 @@ export async function resetSampleApi(): Promise<EmsDatabase> {
   const res = await fetch(`${API_BASE}/reset-sample`, {
     method: 'POST',
     credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
   return data.db;

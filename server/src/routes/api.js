@@ -5,6 +5,10 @@ import path from 'path';
 import {
   readDb,
   readDbAsync,
+  readDbForRoleAsync,
+  saveRoleDbToCloudAsync,
+  deleteRoleDbAsync,
+  getRoleDbSummaryAsync,
   writeDb,
   createSeedData,
   ensureDay,
@@ -14,6 +18,14 @@ import {
   makeId,
   normalizeName,
 } from '../data/store.js';
+import {
+  DEFAULT_ROLE_ID,
+  findRoleById,
+  getRolesStore,
+  normalizeWorkspaceRoleId,
+  sanitizeRoleColor,
+  saveRolesStore,
+} from '../data/roles.js';
 import {
   clearAllCloudRecords,
   deleteDayFromSupabase,
@@ -62,6 +74,7 @@ import {
 } from '../data/notifications.js';
 import {
   DUTY_SHIFT_SLOTS,
+  deleteRoleDutyAsync,
   getDutySchedulesStore,
   sanitizeShiftSlotsMap,
   saveDutySchedulesStore,
@@ -137,12 +150,36 @@ async function requireAdmin(req, res, next) {
 }
 
 async function requireUserOrAdmin(req, res, next) {
-  if (verifyAdminSessionFromReq(req)) {
+  const isMaster = verifyAdminSessionFromReq(req);
+  if (isMaster) {
+    const rolesStore = await getRolesStore();
+    const requestedRole = String(req.headers['x-active-role-id'] || req.query?.roleId || '').trim();
+    const effectiveRoleId = requestedRole
+      ? normalizeWorkspaceRoleId(requestedRole, rolesStore)
+      : DEFAULT_ROLE_ID;
+    req.isAdminActor = true;
+    req.rolesStore = rolesStore;
+    req.effectiveRoleId = effectiveRoleId;
+    req.effectiveRole = findRoleById(effectiveRoleId, rolesStore);
     return next();
   }
   const access = await verifyUserAccessFromReq(req);
   if (access.ok) {
     req.accessKeyInfo = access.keyInfo || null;
+    const isAdminKey = access.keyInfo?.role === 'admin';
+    const rolesStore = await getRolesStore();
+    const keyRoleId = normalizeWorkspaceRoleId(access.keyInfo?.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
+    const requestedRole = isAdminKey
+      ? String(req.headers['x-active-role-id'] || req.query?.roleId || '').trim()
+      : '';
+    // Regular users are STRICTLY locked to their own Key's workspaceRoleId (headers/queries ignored!)
+    const effectiveRoleId = requestedRole
+      ? normalizeWorkspaceRoleId(requestedRole, rolesStore)
+      : keyRoleId;
+    req.isAdminActor = isAdminKey;
+    req.rolesStore = rolesStore;
+    req.effectiveRoleId = effectiveRoleId;
+    req.effectiveRole = findRoleById(effectiveRoleId, rolesStore);
     return next();
   }
   return res.status(403).json({
@@ -150,6 +187,34 @@ async function requireUserOrAdmin(req, res, next) {
     code: 'ACCESS_KEY_REQUIRED',
     reason: access.reason || 'missing',
   });
+}
+
+function buildClientDbResponse(req, db) {
+  const activeRole = req.effectiveRole || {
+    id: DEFAULT_ROLE_ID,
+    name: 'Mặc định (Chính)',
+    description: '',
+    color: 'blue',
+    isDefault: true,
+  };
+  return {
+    ...db,
+    activeRole,
+    availableRoles: req.isAdminActor ? req.rolesStore?.roles || [activeRole] : [activeRole],
+    isAdmin: Boolean(req.isAdminActor),
+    cloud: getPublicCloudBadge(),
+  };
+}
+
+async function persistDbMutation(roleId, db, defaultCloudSyncFn) {
+  if (roleId === DEFAULT_ROLE_ID) {
+    writeDb(db);
+    if (typeof defaultCloudSyncFn === 'function') {
+      await defaultCloudSyncFn();
+    }
+  } else {
+    await saveRoleDbToCloudAsync(roleId, db);
+  }
 }
 
 function getPublicCloudBadge() {
@@ -246,7 +311,7 @@ router.post('/admin/change-password', requireAdmin, (req, res) => {
 
 // ================= USER ACCESS KEY ENDPOINTS =================
 router.get('/access/status', async (req, res) => {
-  const store = await getAccessKeyStore();
+  const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
   if (verifyAdminSessionFromReq(req)) {
     return res.json({
       ok: true,
@@ -254,16 +319,28 @@ router.get('/access/status', async (req, res) => {
       role: 'admin',
       requireKeyForUsers: store.requireKeyForUsers,
       keyInfo: null,
+      workspaceRole: findRoleById(DEFAULT_ROLE_ID, rolesStore),
+      availableRoles: rolesStore.roles,
     });
   }
   const access = await verifyUserAccessFromReq(req);
   if (access.ok) {
+    const wsRole = findRoleById(access.keyInfo?.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
+    const isAdminKey = access.keyInfo?.role === 'admin';
     return res.json({
       ok: true,
       allowed: true,
       role: access.mode === 'open' ? 'open' : 'key',
       requireKeyForUsers: store.requireKeyForUsers,
-      keyInfo: access.keyInfo || null,
+      keyInfo: access.keyInfo
+        ? {
+            ...access.keyInfo,
+            workspaceRoleId: wsRole.id,
+            workspaceRole: wsRole,
+          }
+        : null,
+      workspaceRole: wsRole,
+      availableRoles: isAdminKey ? rolesStore.roles : [wsRole],
     });
   }
   return res.json({
@@ -288,8 +365,17 @@ router.post('/access/login', async (req, res) => {
     if (!result.ok) {
       return res.status(403).json({ error: result.error, reason: result.reason });
     }
+    const rolesStore = await getRolesStore();
+    const wsRole = findRoleById(result.keyInfo.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
     setAccessKeyCookie(res, result.keyInfo.code);
-    res.json({ ok: true, keyInfo: result.keyInfo });
+    res.json({
+      ok: true,
+      keyInfo: {
+        ...result.keyInfo,
+        workspaceRoleId: wsRole.id,
+        workspaceRole: wsRole,
+      },
+    });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Lỗi xác thực Key.' });
   }
@@ -307,10 +393,153 @@ router.post('/access/ping', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ================= ADMIN WORKSPACE ROLE MANAGEMENT =================
+router.get('/admin/roles', requireAdmin, async (req, res) => {
+  const forceCloud = req.query.refresh === '1';
+  const [rolesStore, keysStore] = await Promise.all([
+    getRolesStore(forceCloud),
+    getAccessKeyStore(forceCloud),
+  ]);
+
+  const now = Date.now();
+  const ONLINE_WINDOW_MS = 10 * 60 * 1000;
+
+  const enrichedRoles = await Promise.all(
+    rolesStore.roles.map(async (r) => {
+      const assignedKeys = keysStore.keys.filter(
+        (k) => normalizeWorkspaceRoleId(k.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore) === r.id
+      );
+      const members = assignedKeys.map((k) => {
+        const eff = getKeyEffectiveStatus(k);
+        const lastMs = k.lastUsedAt ? new Date(k.lastUsedAt).getTime() : 0;
+        return {
+          id: k.id,
+          label: k.label,
+          code: k.code,
+          role: normalizeKeyRole(k.role),
+          effectiveStatus: eff,
+          isOnline: eff === 'active' && lastMs > 0 && now - lastMs <= ONLINE_WINDOW_MS,
+        };
+      });
+      const summary = await getRoleDbSummaryAsync(r.id);
+      return {
+        ...r,
+        keyCount: members.length,
+        onlineCount: members.filter((m) => m.isOnline).length,
+        members,
+        daysCount: summary.daysCount,
+        scansCount: summary.scansCount,
+      };
+    })
+  );
+
+  res.json({ ok: true, roles: enrichedRoles });
+});
+
+router.post('/admin/roles', requireAdmin, async (req, res) => {
+  const { name = '', description = '', color = 'emerald' } = req.body || {};
+  const cleanName = String(name || '').trim().slice(0, 60);
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Vui lòng nhập tên Role (nhóm dữ liệu).' });
+  }
+
+  const rolesStore = await getRolesStore();
+  if (rolesStore.roles.some((r) => r.name.toLowerCase() === cleanName.toLowerCase())) {
+    return res.status(400).json({ error: `Role "${cleanName}" đã tồn tại. Hãy đặt tên khác!` });
+  }
+
+  const newRole = {
+    id: makeId('role'),
+    name: cleanName,
+    description: String(description || '').trim().slice(0, 200),
+    color: sanitizeRoleColor(color),
+    isDefault: false,
+    createdAt: new Date().toISOString(),
+  };
+
+  rolesStore.roles.push(newRole);
+  await saveRolesStore(rolesStore);
+  res.json({
+    ok: true,
+    role: { ...newRole, keyCount: 0, onlineCount: 0, members: [], daysCount: 0, scansCount: 0 },
+  });
+});
+
+router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  const { name, description, color } = req.body || {};
+  const rolesStore = await getRolesStore();
+  const target = rolesStore.roles.find((r) => r.id === id);
+  if (!target) {
+    return res.status(404).json({ error: 'Không tìm thấy Role.' });
+  }
+
+  if (name !== undefined) {
+    const cleanName = String(name || '').trim().slice(0, 60);
+    if (!cleanName) {
+      return res.status(400).json({ error: 'Tên Role không được để trống.' });
+    }
+    if (
+      rolesStore.roles.some(
+        (r) => r.id !== id && r.name.toLowerCase() === cleanName.toLowerCase()
+      )
+    ) {
+      return res.status(400).json({ error: `Tên Role "${cleanName}" đã được dùng.` });
+    }
+    target.name = cleanName;
+  }
+  if (description !== undefined) {
+    target.description = String(description || '').trim().slice(0, 200);
+  }
+  if (color !== undefined) {
+    target.color = sanitizeRoleColor(color);
+  }
+
+  await saveRolesStore(rolesStore);
+  res.json({ ok: true, role: target });
+});
+
+router.delete('/admin/roles/:id', requireAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (id === DEFAULT_ROLE_ID) {
+    return res.status(400).json({ error: 'Không thể xóa Role Mặc định của hệ thống.' });
+  }
+
+  const [rolesStore, keysStore] = await Promise.all([getRolesStore(), getAccessKeyStore()]);
+  const exists = rolesStore.roles.some((r) => r.id === id);
+  if (!exists) {
+    return res.status(404).json({ error: 'Không tìm thấy Role cần xóa.' });
+  }
+
+  // Reassign any keys in the deleted role safely back to DEFAULT_ROLE_ID
+  let movedKeys = 0;
+  for (const k of keysStore.keys) {
+    if (k.workspaceRoleId === id) {
+      k.workspaceRoleId = DEFAULT_ROLE_ID;
+      movedKeys++;
+    }
+  }
+  if (movedKeys > 0) {
+    await saveAccessKeyStore(keysStore);
+  }
+
+  rolesStore.roles = rolesStore.roles.filter((r) => r.id !== id);
+  await Promise.all([
+    saveRolesStore(rolesStore),
+    deleteRoleDbAsync(id),
+    deleteRoleDutyAsync(id),
+  ]);
+
+  res.json({ ok: true, movedKeys });
+});
+
 // ================= ADMIN KEY MANAGEMENT & TRACKING =================
 router.get('/admin/keys', requireAdmin, async (req, res) => {
   const forceCloud = req.query.refresh === '1';
-  const store = await getAccessKeyStore(forceCloud);
+  const [store, rolesStore] = await Promise.all([
+    getAccessKeyStore(forceCloud),
+    getRolesStore(forceCloud),
+  ]);
   const now = Date.now();
   const ONLINE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -318,9 +547,12 @@ router.get('/admin/keys', requireAdmin, async (req, res) => {
     const effectiveStatus = getKeyEffectiveStatus(k);
     const lastMs = k.lastUsedAt ? new Date(k.lastUsedAt).getTime() : 0;
     const isOnline = effectiveStatus === 'active' && lastMs > 0 && now - lastMs <= ONLINE_WINDOW_MS;
+    const wsRole = findRoleById(k.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
     return {
       ...k,
       role: normalizeKeyRole(k.role),
+      workspaceRoleId: wsRole.id,
+      workspaceRole: { id: wsRole.id, name: wsRole.name, color: wsRole.color },
       effectiveStatus,
       isOnline,
     };
@@ -340,6 +572,7 @@ router.get('/admin/keys', requireAdmin, async (req, res) => {
     ok: true,
     requireKeyForUsers: store.requireKeyForUsers,
     keys: enrichedKeys,
+    roles: rolesStore.roles,
     stats,
   });
 });
@@ -359,8 +592,10 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     expiresAt = '',
     maxDevices = 1,
     role = 'user',
+    workspaceRoleId = DEFAULT_ROLE_ID,
   } = req.body || {};
-  const store = await getAccessKeyStore();
+  const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
+  const wsRole = findRoleById(workspaceRoleId, rolesStore);
 
   let code = String(customCode || '')
     .trim()
@@ -380,6 +615,7 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     code,
     label: String(label || 'Người dùng EMS').trim(),
     role: normalizeKeyRole(role),
+    workspaceRoleId: wsRole.id,
     status: 'active',
     expiresAt: /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
       ? String(expiresAt).trim()
@@ -398,13 +634,22 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
 
   store.keys.unshift(newKey);
   await saveAccessKeyStore(store);
-  res.json({ ok: true, key: { ...newKey, effectiveStatus: 'active', isOnline: false } });
+  res.json({
+    ok: true,
+    key: {
+      ...newKey,
+      workspaceRole: { id: wsRole.id, name: wsRole.name, color: wsRole.color },
+      effectiveStatus: 'active',
+      isOnline: false,
+    },
+  });
 });
 
 router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { label, status, role, expiresAt, maxDevices, resetDevices } = req.body || {};
-  const store = await getAccessKeyStore();
+  const { label, status, role, workspaceRoleId, expiresAt, maxDevices, resetDevices } =
+    req.body || {};
+  const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
   const idx = store.keys.findIndex((k) => k.id === id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Không tìm thấy Key.' });
@@ -412,6 +657,7 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
 
   const target = store.keys[idx];
   const prevRole = normalizeKeyRole(target.role);
+  const prevWsRoleId = normalizeWorkspaceRoleId(target.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
   if (label !== undefined) target.label = String(label).trim() || target.label;
   if (status === 'active' || status === 'revoked') target.status = status;
   if (role === 'admin' || role === 'user') {
@@ -427,6 +673,20 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
       target.recentLogs = target.recentLogs.slice(0, 20);
     }
   }
+  if (workspaceRoleId !== undefined) {
+    const nextWsRole = findRoleById(workspaceRoleId, rolesStore);
+    target.workspaceRoleId = nextWsRole.id;
+    if (nextWsRole.id !== prevWsRoleId) {
+      if (!Array.isArray(target.recentLogs)) target.recentLogs = [];
+      target.recentLogs.unshift({
+        at: new Date().toISOString(),
+        action: `Chuyển sang Role: ${nextWsRole.name}`,
+        ip: getClientIp(req),
+        device: summarizeUserAgent(req.headers['user-agent']),
+      });
+      target.recentLogs = target.recentLogs.slice(0, 20);
+    }
+  }
   if (expiresAt !== undefined) {
     target.expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
       ? String(expiresAt).trim()
@@ -436,11 +696,14 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   if (resetDevices) target.devices = [];
 
   await saveAccessKeyStore(store);
+  const finalWsRole = findRoleById(target.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
   res.json({
     ok: true,
     key: {
       ...target,
       role: normalizeKeyRole(target.role),
+      workspaceRoleId: finalWsRole.id,
+      workspaceRole: { id: finalWsRole.id, name: finalWsRole.name, color: finalWsRole.color },
       effectiveStatus: getKeyEffectiveStatus(target),
     },
   });
@@ -642,9 +905,10 @@ router.delete('/admin/notifications/:id', requireAdmin, async (req, res) => {
 
 // ================= DUTY SCHEDULES (HOSPITAL & BAR +7 DAYS) =================
 router.get('/duty/schedules', requireUserOrAdmin, async (req, res) => {
-  const store = await getDutySchedulesStore(req.query.refresh === '1');
+  const store = await getDutySchedulesStore(req.query.refresh === '1', req.effectiveRoleId);
   res.json({
     ok: true,
+    roleId: req.effectiveRoleId,
     hospital: store.hospital || {},
     barOverrides: store.barOverrides || {},
     hospitalHistory: store.hospitalHistory || {},
@@ -666,7 +930,7 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
       ? 'Admin'
       : 'Người dùng';
 
-  const store = await getDutySchedulesStore();
+  const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.hospitalHistory) store.hospitalHistory = {};
   const now = new Date().toISOString();
 
@@ -685,13 +949,14 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
     store.hospitalHistory[dateKey] = entry;
   }
 
-  await saveDutySchedulesStore(store);
+  await saveDutySchedulesStore(store, req.effectiveRoleId);
   await recordKeyActivity(req, `Lưu Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-benh-vien',
   }).catch(() => {});
 
   res.json({
     ok: true,
+    roleId: req.effectiveRoleId,
     hospital: store.hospital,
     barOverrides: store.barOverrides,
     hospitalHistory: store.hospitalHistory,
@@ -702,7 +967,7 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
 router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const { slots = {}, note = '', resetOverride = false } = req.body || {};
-  const store = await getDutySchedulesStore();
+  const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.barHistory) store.barHistory = {};
 
   const actorLabel = req.accessKeyInfo?.label
@@ -730,13 +995,14 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
     }
   }
 
-  await saveDutySchedulesStore(store);
+  await saveDutySchedulesStore(store, req.effectiveRoleId);
   await recordKeyActivity(req, `Lưu Lịch trực Trạm Quán Bar ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-quan-bar',
   }).catch(() => {});
 
   res.json({
     ok: true,
+    roleId: req.effectiveRoleId,
     hospital: store.hospital,
     barOverrides: store.barOverrides,
     hospitalHistory: store.hospitalHistory || {},
@@ -747,7 +1013,7 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
 router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) => {
   const kind = req.params.kind === 'bar' ? 'bar' : 'hospital';
   const dateKey = normalizeDateStr(req.params.date);
-  const store = await getDutySchedulesStore();
+  const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.hospitalHistory) store.hospitalHistory = {};
   if (!store.barHistory) store.barHistory = {};
 
@@ -764,9 +1030,10 @@ router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) 
     };
   }
 
-  await saveDutySchedulesStore(store);
+  await saveDutySchedulesStore(store, req.effectiveRoleId);
   res.json({
     ok: true,
+    roleId: req.effectiveRoleId,
     hospital: store.hospital,
     barOverrides: store.barOverrides,
     hospitalHistory: store.hospitalHistory,
@@ -850,9 +1117,9 @@ router.get('/models', async (req, res) => {
   }
 });
 
-router.get('/data', requireUserOrAdmin, async (_req, res) => {
-  const db = await readDbAsync();
-  res.json({ ...db, cloud: getPublicCloudBadge() });
+router.get('/data', requireUserOrAdmin, async (req, res) => {
+  const db = await readDbForRoleAsync(req.effectiveRoleId);
+  res.json(buildClientDbResponse(req, db));
 });
 
 router.post('/analyze/frames', requireUserOrAdmin, memoryUpload.array('files', 40), async (req, res) => {
@@ -1202,7 +1469,8 @@ router.post('/analyze/demo', requireUserOrAdmin, (req, res) => {
 
 router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
   const { enabled, fileName, columnName, names } = req.body || {};
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   const cleanNames = Array.from(
     new Set(parseTargetNames(names).map((n) => n.trim()).filter(Boolean))
   );
@@ -1212,9 +1480,8 @@ router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
     columnName: String(columnName || ''),
     names: cleanNames,
   };
-  writeDb(db);
-  await syncSettingToSupabase('excel_filter', db.excelFilter);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => syncSettingToSupabase('excel_filter', db.excelFilter));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.post('/excel-filter/extract-names', requireUserOrAdmin, memoryUpload.array('files', 10), async (req, res) => {
@@ -1304,7 +1571,8 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Thiếu dữ liệu kết quả phân tích.' });
     }
 
-    const db = await readDbAsync();
+    const roleId = req.effectiveRoleId;
+    const db = await readDbForRoleAsync(roleId);
     const dateKey = normalizeDateStr(recordDate);
     const now = new Date().toISOString();
     const dayBucket = ensureDay(db, dateKey);
@@ -1429,19 +1697,22 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
 
     const remainingHistory = existingHistory.filter((item) => item.id !== scanEntry.id);
     db.scanHistory = [scanEntry, ...remainingHistory].slice(0, 100);
-    writeDb(db);
 
     await Promise.all([
-      syncDayToSupabase(dayBucket),
-      insertScanToSupabase(scanEntry),
-      syncSettingToSupabase('organization', db.organization),
+      persistDbMutation(roleId, db, async () => {
+        await Promise.all([
+          syncDayToSupabase(dayBucket),
+          insertScanToSupabase(scanEntry),
+          syncSettingToSupabase('organization', db.organization),
+        ]);
+      }),
       recordKeyActivity(
         req,
         `Lưu hiệu suất Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
       ),
     ]);
 
-    res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() }, scanEntry, recordDate: dateKey });
+    res.json({ ok: true, db: buildClientDbResponse(req, db), scanEntry, recordDate: dateKey });
   } catch (err) {
     console.error('Lỗi /records/apply:', err);
     res.status(500).json({ error: 'Không thể lưu dữ liệu trích xuất.' });
@@ -1453,7 +1724,8 @@ router.post('/staff', requireUserOrAdmin, async (req, res) => {
   if (!staff || !String(staff.hoTen || '').trim()) {
     return res.status(400).json({ error: 'Vui lòng nhập họ tên nhân sự.' });
   }
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   const dateKey = normalizeDateStr(recordDate);
   const dayBucket = ensureDay(db, dateKey);
   const now = new Date().toISOString();
@@ -1476,15 +1748,15 @@ router.post('/staff', requireUserOrAdmin, async (req, res) => {
   dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
   dayBucket.updatedAt = now;
   db.organization.lastUpdated = now;
-  writeDb(db);
-  await syncDayToSupabase(dayBucket);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() }, record });
+  await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  res.json({ ok: true, db: buildClientDbResponse(req, db), record });
 });
 
 router.put('/staff/:id', requireUserOrAdmin, async (req, res) => {
   const { id } = req.params;
   const { recordDate, updates = {} } = req.body || {};
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   const dateKey = normalizeDateStr(recordDate);
   const dayBucket = ensureDay(db, dateKey);
   const idx = dayBucket.staff.findIndex((s) => s.id === id);
@@ -1508,27 +1780,27 @@ router.put('/staff/:id', requireUserOrAdmin, async (req, res) => {
 
   dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
   dayBucket.updatedAt = new Date().toISOString();
-  writeDb(db);
-  await syncDayToSupabase(dayBucket);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.delete('/staff/:id', requireUserOrAdmin, async (req, res) => {
   const { id } = req.params;
   const dateKey = normalizeDateStr(req.query.date);
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   const dayBucket = ensureDay(db, dateKey);
   dayBucket.staff = dayBucket.staff.filter((s) => s.id !== id);
   dayBucket.updatedAt = new Date().toISOString();
-  writeDb(db);
-  await syncDayToSupabase(dayBucket);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.put('/overview/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const { overview = {} } = req.body || {};
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   const dayBucket = ensureDay(db, dateKey);
 
   for (const k of ['caCuu', 'caBang', 'vienPhi', 'gioTruc']) {
@@ -1538,36 +1810,41 @@ router.put('/overview/:date', requireUserOrAdmin, async (req, res) => {
   }
   dayBucket.updatedAt = new Date().toISOString();
   db.organization.lastUpdated = new Date().toISOString();
-  writeDb(db);
-  await syncDayToSupabase(dayBucket);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.delete('/days/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   if (db.days && db.days[dateKey]) {
     delete db.days[dateKey];
   }
-  writeDb(db);
-  await deleteDayFromSupabase(dateKey);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => deleteDayFromSupabase(dateKey));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.delete('/scans/:id', requireUserOrAdmin, async (req, res) => {
-  const db = await readDbAsync();
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
   db.scanHistory = (db.scanHistory || []).filter((s) => s.id !== req.params.id);
-  writeDb(db);
-  await deleteScanFromSupabase(req.params.id);
-  res.json({ ok: true, db: { ...db, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, db, () => deleteScanFromSupabase(req.params.id));
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
-router.post('/reset-sample', requireAdmin, async (_req, res) => {
-  const prev = await readDbAsync();
+router.post('/reset-sample', requireAdmin, async (req, res) => {
+  const rolesStore = await getRolesStore();
+  const requestedRole = String(req.headers['x-active-role-id'] || req.body?.roleId || '').trim();
+  const roleId = requestedRole ? normalizeWorkspaceRoleId(requestedRole, rolesStore) : DEFAULT_ROLE_ID;
+  const prev = await readDbForRoleAsync(roleId);
   const empty = createSeedData(prev.excelFilter || null);
-  writeDb(empty);
-  await clearAllCloudRecords(prev.excelFilter || null);
-  res.json({ ok: true, db: { ...empty, cloud: getPublicCloudBadge() } });
+  await persistDbMutation(roleId, empty, () => clearAllCloudRecords(prev.excelFilter || null));
+  req.isAdminActor = true;
+  req.rolesStore = rolesStore;
+  req.effectiveRoleId = roleId;
+  req.effectiveRole = findRoleById(roleId, rolesStore);
+  res.json({ ok: true, db: buildClientDbResponse(req, empty) });
 });
 
 export default router;
