@@ -298,3 +298,36 @@ export interface AdminVideosResponse {
     byRole: Record<string, { count: number; bytes: number }>;
   };
 }
+
+export type AuditLogCategory = 'security' | 'data' | 'duty' | 'admin' | 'auth';
+export type AuditLogSeverity = 'info' | 'warning' | 'alert';
+
+export interface AuditLogItem {
+  id: string;
+  at: string;
+  category: AuditLogCategory;
+  severity: AuditLogSeverity;
+  action: string;
+  details: string;
+  actorName: string;
+  actorType: 'master' | 'admin_key' | 'user_key' | 'guest';
+  actorKeyCode: string;
+  roleId: string;
+  roleName: string;
+  ip: string;
+  device: string;
+  path: string;
+}
+
+export interface AdminAuditLogsResponse {
+  ok: boolean;
+  logs: AuditLogItem[];
+  stats: {
+    total: number;
+    alerts: number;
+    warnings: number;
+    dataChanges: number;
+    adminActions: number;
+  };
+  roles: WorkspaceRoleItem[];
+}

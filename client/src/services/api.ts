@@ -1,6 +1,7 @@
 import type {
   AccessKeyItem,
   AccessKeyStats,
+  AdminAuditLogsResponse,
   AdminNotificationItem,
   AdminVideosResponse,
   AIAnalysisResult,
@@ -334,6 +335,22 @@ export async function adminDeleteVideoApi(id: string): Promise<{ ok: boolean }> 
 
 export function getAdminVideoStreamUrl(id: string, download = false): string {
   return `${API_BASE}/admin/videos/${encodeURIComponent(id)}/stream${download ? '?download=1' : ''}`;
+}
+
+// ================= MASTER-ONLY AUDIT LOGS & ANTI-TAMPER APIs =================
+export async function adminFetchAuditLogsApi(refresh = false): Promise<AdminAuditLogsResponse> {
+  const res = await fetch(`${API_BASE}/admin/audit-logs${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminClearAuditLogsApi(): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/admin/audit-logs`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
 }
 
 // ================= ADMIN KEY MANAGEMENT & TRACKING APIs =================

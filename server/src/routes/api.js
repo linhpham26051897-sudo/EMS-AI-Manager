@@ -92,6 +92,11 @@ import {
   startVideoArchiveSession,
 } from '../data/videoArchive.js';
 import {
+  clearAuditLogsStore,
+  getAuditLogsStore,
+  logAuditEvent,
+} from '../data/auditLogs.js';
+import {
   analyzeImageBatch,
   analyzeNativeVideo,
   analyzeUploadedVideoUri,
@@ -181,9 +186,20 @@ async function requireUserOrAdmin(req, res, next) {
     const isAdminKey = access.keyInfo?.role === 'admin';
     const rolesStore = await getRolesStore();
     const keyRoleId = normalizeWorkspaceRoleId(access.keyInfo?.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
-    const requestedRole = isAdminKey
-      ? String(req.headers['x-active-role-id'] || req.query?.roleId || '').trim()
-      : '';
+    const rawHeaderRole = String(req.headers['x-active-role-id'] || req.query?.roleId || '').trim();
+    // Anti-tamper detection: regular user explicitly spoofing a different Role header!
+    if (!isAdminKey && rawHeaderRole && rawHeaderRole !== keyRoleId && rawHeaderRole !== DEFAULT_ROLE_ID) {
+      logAuditEvent({
+        req,
+        category: 'security',
+        severity: 'alert',
+        action: 'Phát hiện nghi vấn giả mạo Role để xem dữ liệu Role khác',
+        details: `Người dùng ở Role "${findRoleById(keyRoleId, rolesStore).name}" đã gửi mã Role lạ "${rawHeaderRole}" (đã bị máy chủ chặn).`,
+        roleId: keyRoleId,
+        roleName: findRoleById(keyRoleId, rolesStore).name,
+      });
+    }
+    const requestedRole = isAdminKey ? rawHeaderRole : '';
     // Regular users are STRICTLY locked to their own Key's workspaceRoleId (headers/queries ignored!)
     const effectiveRoleId = requestedRole
       ? normalizeWorkspaceRoleId(requestedRole, rolesStore)
@@ -276,6 +292,13 @@ router.post('/admin/login', (req, res) => {
   const ip = req.ip || req.socket?.remoteAddress || 'local';
   const rate = checkLoginRateLimit(ip);
   if (rate.blocked) {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn IP dò mật khẩu /admin quá nhiều lần',
+      details: `IP đang bị khóa tạm thời còn ${rate.remainSec}s do nhập sai mật khẩu quản trị liên tiếp.`,
+    });
     return res.status(429).json({
       error: `Nhập sai quá nhiều lần. Vui lòng thử lại sau ${rate.remainSec} giây.`,
     });
@@ -284,12 +307,27 @@ router.post('/admin/login', (req, res) => {
   const password = String(req.body?.password || '').trim();
   if (!verifyAdminPassword(password)) {
     recordLoginFailure(ip);
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Nhập sai mật khẩu đăng nhập /admin',
+      details: 'Phát hiện truy cập sai mật khẩu vào trang quản trị gốc /admin.',
+    });
     return res.status(401).json({ error: 'Mật khẩu quản trị không chính xác.' });
   }
 
   clearLoginFailures(ip);
   const token = createAdminSession();
   setAdminSessionCookie(res, token);
+  logAuditEvent({
+    req,
+    category: 'auth',
+    severity: 'info',
+    action: 'Admin gốc đăng nhập /admin thành công',
+    details: 'Phiên quản trị gốc đã được mở.',
+    actorOverride: { actorName: 'Admin gốc (/admin)', actorType: 'master', actorKeyCode: '' },
+  });
   res.json({
     ok: true,
     cloud: getCloudStatus(),
@@ -305,6 +343,13 @@ router.post('/admin/logout', (req, res) => {
 
 router.post('/admin/change-password', requireAdmin, (req, res) => {
   if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố đổi mật khẩu gốc /admin',
+      details: 'Tài khoản Key Admin đã cố gửi yêu cầu đổi mật khẩu quản trị gốc (đã bị chặn 403).',
+    });
     return res.status(403).json({
       error: 'Chỉ Admin gốc (đăng nhập bằng mật khẩu chính) mới có quyền đổi mật khẩu quản trị gốc.',
     });
@@ -315,10 +360,64 @@ router.post('/admin/change-password', requireAdmin, (req, res) => {
       return res.status(401).json({ error: 'Mật khẩu hiện tại không đúng.' });
     }
     saveNewAdminPassword(newPassword);
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'warning',
+      action: 'Đổi mật khẩu quản trị gốc /admin',
+      details: 'Admin gốc vừa cập nhật mật khẩu đăng nhập /admin mới.',
+    });
     res.json({ ok: true });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Không thể đổi mật khẩu.' });
   }
+});
+
+// ================= MASTER-ONLY AUDIT LOGS & ANTI-TAMPER MONITOR =================
+router.get('/admin/audit-logs', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn truy cập trái phép Nhật ký & Chống phá',
+      details: 'Key Admin đã cố truy cập API nhật ký bảo mật vốn chỉ dành cho /admin gốc.',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới được xem Nhật ký hoạt động & Chống phá.',
+    });
+  }
+  const forceCloud = req.query.refresh === '1';
+  const [store, rolesStore] = await Promise.all([
+    getAuditLogsStore(forceCloud),
+    getRolesStore(false),
+  ]);
+  const logs = store.items || [];
+  const stats = {
+    total: logs.length,
+    alerts: logs.filter((l) => l.severity === 'alert').length,
+    warnings: logs.filter((l) => l.severity === 'warning').length,
+    dataChanges: logs.filter((l) => l.category === 'data' || l.category === 'duty').length,
+    adminActions: logs.filter((l) => l.category === 'admin' || l.category === 'auth').length,
+  };
+  res.json({ ok: true, logs, stats, roles: rolesStore.roles });
+});
+
+router.delete('/admin/audit-logs', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc mới được xóa nhật ký hệ thống.',
+    });
+  }
+  await clearAuditLogsStore();
+  await logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: 'Làm sạch Nhật ký hoạt động cũ',
+    details: 'Admin gốc đã xóa danh sách nhật ký cũ.',
+  });
+  res.json({ ok: true });
 });
 
 // ================= USER ACCESS KEY ENDPOINTS =================
@@ -375,11 +474,38 @@ router.post('/access/login', async (req, res) => {
       action: 'Đăng nhập bằng Key',
     });
     if (!result.ok) {
+      const isHighRisk = result.reason === 'revoked' || result.reason === 'device_limit';
+      logAuditEvent({
+        req,
+        category: 'security',
+        severity: isHighRisk ? 'alert' : 'warning',
+        action:
+          result.reason === 'device_limit'
+            ? 'Cảnh báo chia sẻ Key vượt giới hạn thiết bị'
+            : result.reason === 'revoked'
+              ? 'Cố đăng nhập bằng Key đã bị khóa'
+              : 'Nhập Key truy cập không hợp lệ / hết hạn',
+        details: `Mã Key thử: "${String(code || '').trim().toUpperCase().slice(0, 32)}" — ${result.error || result.reason}`,
+      });
       return res.status(403).json({ error: result.error, reason: result.reason });
     }
     const rolesStore = await getRolesStore();
     const wsRole = findRoleById(result.keyInfo.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
     setAccessKeyCookie(res, result.keyInfo.code);
+    logAuditEvent({
+      req,
+      category: 'auth',
+      severity: 'info',
+      action: `Đăng nhập hệ thống bằng Key`,
+      details: `Người dùng "${result.keyInfo.label}" (${result.keyInfo.code}) vào Role "${wsRole.name}".`,
+      roleId: wsRole.id,
+      roleName: wsRole.name,
+      actorOverride: {
+        actorName: result.keyInfo.label || 'Người dùng',
+        actorType: result.keyInfo.role === 'admin' ? 'admin_key' : 'user_key',
+        actorKeyCode: result.keyInfo.code || '',
+      },
+    });
     res.json({
       ok: true,
       keyInfo: {
@@ -471,6 +597,15 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
 
   rolesStore.roles.push(newRole);
   await saveRolesStore(rolesStore);
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'info',
+    action: `Tạo Role mới "${newRole.name}"`,
+    details: newRole.description || 'Tạo nhóm dữ liệu tách biệt mới.',
+    roleId: newRole.id,
+    roleName: newRole.name,
+  });
   res.json({
     ok: true,
     role: { ...newRole, keyCount: 0, onlineCount: 0, members: [], daysCount: 0, scansCount: 0 },
@@ -542,6 +677,15 @@ router.delete('/admin/roles/:id', requireAdmin, async (req, res) => {
     deleteRoleDutyAsync(id),
     reassignDeletedRoleVideosToDefault(id),
   ]);
+
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: `Xóa Role "${id}"`,
+    details: `Đã xóa Role và chuyển ${movedKeys} Key về Mặc định.`,
+    isDestructive: true,
+  });
 
   res.json({ ok: true, movedKeys });
 });
@@ -802,12 +946,21 @@ router.delete('/admin/videos/:id', requireAdmin, async (req, res) => {
   if (!ok) {
     return res.status(404).json({ error: 'Không tìm thấy video cần xóa.' });
   }
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: 'Xóa video trong Kho lưu trữ',
+    details: `Mã video đã xóa: ${req.params.id}`,
+    isDestructive: true,
+  });
   res.json({ ok: true });
 });
 
 // ================= ADMIN KEY MANAGEMENT & TRACKING =================
 router.get('/admin/keys', requireAdmin, async (req, res) => {
   const forceCloud = req.query.refresh === '1';
+  const isMaster = req.adminAuth?.type === 'master';
   const [store, rolesStore] = await Promise.all([
     getAccessKeyStore(forceCloud),
     getRolesStore(forceCloud),
@@ -820,24 +973,38 @@ router.get('/admin/keys', requireAdmin, async (req, res) => {
     const lastMs = k.lastUsedAt ? new Date(k.lastUsedAt).getTime() : 0;
     const isOnline = effectiveStatus === 'active' && lastMs > 0 && now - lastMs <= ONLINE_WINDOW_MS;
     const wsRole = findRoleById(k.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
-    return {
+    const base = {
       ...k,
       role: normalizeKeyRole(k.role),
       workspaceRoleId: wsRole.id,
       workspaceRole: { id: wsRole.id, name: wsRole.name, color: wsRole.color },
       effectiveStatus,
-      isOnline,
+      isOnline: isMaster ? isOnline : false,
     };
+    // Strip tracking telemetry (IPs, devices, recent activity logs, online state) for non-master Key Admins
+    if (!isMaster) {
+      return {
+        ...base,
+        lastUsedAt: null,
+        lastActivePath: '',
+        lastIp: '',
+        lastUserAgent: '',
+        loginCount: 0,
+        aiScanCount: 0,
+        recentLogs: [],
+      };
+    }
+    return base;
   });
 
   const stats = {
     total: enrichedKeys.length,
     active: enrichedKeys.filter((k) => k.effectiveStatus === 'active').length,
-    online: enrichedKeys.filter((k) => k.isOnline).length,
+    online: isMaster ? enrichedKeys.filter((k) => k.isOnline).length : 0,
     admins: enrichedKeys.filter((k) => k.role === 'admin').length,
     revokedOrExpired: enrichedKeys.filter((k) => k.effectiveStatus !== 'active').length,
-    totalAiScans: enrichedKeys.reduce((acc, k) => acc + (Number(k.aiScanCount) || 0), 0),
-    totalLogins: enrichedKeys.reduce((acc, k) => acc + (Number(k.loginCount) || 0), 0),
+    totalAiScans: isMaster ? enrichedKeys.reduce((acc, k) => acc + (Number(k.aiScanCount) || 0), 0) : 0,
+    totalLogins: isMaster ? enrichedKeys.reduce((acc, k) => acc + (Number(k.loginCount) || 0), 0) : 0,
   };
 
   res.json({
@@ -853,6 +1020,15 @@ router.put('/admin/keys/settings', requireAdmin, async (req, res) => {
   const store = await getAccessKeyStore();
   store.requireKeyForUsers = Boolean(req.body?.requireKeyForUsers);
   await saveAccessKeyStore(store);
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: store.requireKeyForUsers
+      ? 'Bật cổng bảo vệ yêu cầu nhập Key'
+      : 'Tắt cổng bảo vệ yêu cầu nhập Key (mở tự do)',
+    details: `requireKeyForUsers = ${store.requireKeyForUsers}`,
+  });
   res.json({ ok: true, requireKeyForUsers: store.requireKeyForUsers });
 });
 
@@ -906,6 +1082,15 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
 
   store.keys.unshift(newKey);
   await saveAccessKeyStore(store);
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: newKey.role === 'admin' ? 'warning' : 'info',
+    action: `Tạo Key mới cho "${newKey.label}" (${newKey.code})`,
+    details: `Quyền: ${newKey.role === 'admin' ? 'Admin' : 'Người dùng'} • Role: ${wsRole.name}`,
+    roleId: wsRole.id,
+    roleName: wsRole.name,
+  });
   res.json({
     ok: true,
     key: {
@@ -969,6 +1154,22 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
 
   await saveAccessKeyStore(store);
   const finalWsRole = findRoleById(target.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
+  const changes = [];
+  if (role && role !== prevRole) changes.push(role === 'admin' ? 'Nâng lên Admin' : 'Hạ xuống User');
+  if (status) changes.push(status === 'revoked' ? 'Khóa Key' : 'Mở khóa Key');
+  if (workspaceRoleId && finalWsRole.id !== prevWsRoleId) changes.push(`Đổi Role → ${finalWsRole.name}`);
+  if (resetDevices) changes.push('Reset thiết bị');
+  if (changes.length > 0) {
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: status === 'revoked' || role === 'admin' ? 'warning' : 'info',
+      action: `Cập nhật Key "${target.label}" (${target.code})`,
+      details: changes.join(' • '),
+      roleId: finalWsRole.id,
+      roleName: finalWsRole.name,
+    });
+  }
   res.json({
     ok: true,
     key: {
@@ -984,8 +1185,17 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
 router.delete('/admin/keys/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const store = await getAccessKeyStore();
+  const target = store.keys.find((k) => k.id === id);
   store.keys = store.keys.filter((k) => k.id !== id);
   await saveAccessKeyStore(store);
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: `Xóa Key "${target?.label || id}" (${target?.code || ''})`,
+    details: 'Key truy cập đã bị xóa vĩnh viễn.',
+    isDestructive: true,
+  });
   res.json({ ok: true });
 });
 
@@ -1233,6 +1443,18 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
   await recordKeyActivity(req, `Lưu Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-benh-vien',
   }).catch(() => {});
+  const totalSlots = Object.keys(cleanSlots).length;
+  logAuditEvent({
+    req,
+    category: 'duty',
+    severity: totalSlots === 0 ? 'warning' : 'info',
+    action:
+      totalSlots === 0
+        ? `Xóa trống Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`
+        : `Cập nhật Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`,
+    details: `Số ca có người: ${totalSlots}/16 ca • Ghi chú ca: ${Object.keys(cleanSlotNotes).length}`,
+    isDestructive: totalSlots === 0,
+  });
 
   res.json({
     ok: true,
@@ -1283,6 +1505,15 @@ router.put('/duty/bar/:date', requireUserOrAdmin, async (req, res) => {
   await recordKeyActivity(req, `Lưu Lịch trực Trạm Quán Bar ngày ${formatDateVn(dateKey)}`, {
     pathName: '/lich-truc-quan-bar',
   }).catch(() => {});
+  logAuditEvent({
+    req,
+    category: 'duty',
+    severity: 'info',
+    action: resetOverride
+      ? `Đồng bộ lại Lịch trực Quán Bar ngày ${formatDateVn(dateKey)} từ Bệnh viện`
+      : `Cập nhật Lịch trực Quán Bar ngày ${formatDateVn(dateKey)}`,
+    details: resetOverride ? 'Khôi phục lịch tự động theo Bệnh viện +7 ngày.' : 'Đã lưu thay đổi ca trực Quán Bar.',
+  });
 
   res.json({
     ok: true,
@@ -1315,6 +1546,14 @@ router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) 
   }
 
   await saveDutySchedulesStore(store, req.effectiveRoleId);
+  logAuditEvent({
+    req,
+    category: 'duty',
+    severity: 'warning',
+    action: `Xóa Lịch sử trực ${kind === 'hospital' ? 'Bệnh viện' : 'Quán Bar'} ngày ${formatDateVn(dateKey)}`,
+    details: `Đã xóa dữ liệu trực ngày ${formatDateVn(dateKey)}.`,
+    isDestructive: true,
+  });
   res.json({
     ok: true,
     roleId: req.effectiveRoleId,
@@ -1765,6 +2004,17 @@ router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
     names: cleanNames,
   };
   await persistDbMutation(roleId, db, () => syncSettingToSupabase('excel_filter', db.excelFilter));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: cleanNames.length === 0 ? 'warning' : 'info',
+    action:
+      cleanNames.length === 0
+        ? 'Xóa trắng danh sách tên Excel'
+        : `Cập nhật danh sách tên Excel (${cleanNames.length} STT)`,
+    details: `Trạng thái lọc: ${db.excelFilter.enabled ? 'BẬT' : 'TẮT'} • Tệp: ${db.excelFilter.fileName || 'Chỉnh tay'}`,
+    isDestructive: cleanNames.length === 0,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
@@ -1995,6 +2245,13 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         `Lưu hiệu suất Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
       ),
     ]);
+    logAuditEvent({
+      req,
+      category: 'data',
+      severity: 'info',
+      action: `Lưu kết quả AI Hiệu suất ngày ${formatDateVn(dateKey)}`,
+      details: `${incomingStaff.length} nhân sự • Chế độ: ${mode === 'replace' ? 'Ghi đè ngày' : 'Gộp'} • Tệp: ${fileName}`,
+    });
 
     res.json({ ok: true, db: buildClientDbResponse(req, db), scanEntry, recordDate: dateKey });
   } catch (err) {
@@ -2033,6 +2290,13 @@ router.post('/staff', requireUserOrAdmin, async (req, res) => {
   dayBucket.updatedAt = now;
   db.organization.lastUpdated = now;
   await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: `Thêm nhân sự "${record.hoTen}" vào ngày ${formatDateVn(dateKey)}`,
+    details: `Ca cứu: ${record.caCuu} | Băng gạc: ${record.caBang} | Điểm: ${record.diem}`,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db), record });
 });
 
@@ -2065,6 +2329,13 @@ router.put('/staff/:id', requireUserOrAdmin, async (req, res) => {
   dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
   dayBucket.updatedAt = new Date().toISOString();
   await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: `Sửa số liệu nhân sự "${prev.hoTen}" ngày ${formatDateVn(dateKey)}`,
+    details: `Ca cứu: ${prev.caCuu}→${dayBucket.staff.find((x) => x.id === id)?.caCuu ?? prev.caCuu} | Băng gạc: ${prev.caBang}→${dayBucket.staff.find((x) => x.id === id)?.caBang ?? prev.caBang} | Điểm: ${prev.diem}→${dayBucket.staff.find((x) => x.id === id)?.diem ?? prev.diem}`,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
@@ -2074,9 +2345,20 @@ router.delete('/staff/:id', requireUserOrAdmin, async (req, res) => {
   const roleId = req.effectiveRoleId;
   const db = await readDbForRoleAsync(roleId);
   const dayBucket = ensureDay(db, dateKey);
+  const removed = dayBucket.staff.find((s) => s.id === id);
   dayBucket.staff = dayBucket.staff.filter((s) => s.id !== id);
   dayBucket.updatedAt = new Date().toISOString();
   await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'warning',
+    action: `Xóa nhân sự "${removed?.hoTen || id}" khỏi ngày ${formatDateVn(dateKey)}`,
+    details: removed
+      ? `Dữ liệu trước khi xóa: Ca cứu ${removed.caCuu}, Băng gạc ${removed.caBang}, Điểm ${removed.diem}`
+      : 'Đã xóa dòng nhân sự.',
+    isDestructive: true,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
@@ -2095,6 +2377,13 @@ router.put('/overview/:date', requireUserOrAdmin, async (req, res) => {
   dayBucket.updatedAt = new Date().toISOString();
   db.organization.lastUpdated = new Date().toISOString();
   await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: `Sửa tổng quan ngày ${formatDateVn(dateKey)}`,
+    details: `Ca cứu: ${dayBucket.overview.caCuu} | Ca băng: ${dayBucket.overview.caBang} | Giờ trực: ${dayBucket.overview.gioTruc}`,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
@@ -2102,23 +2391,50 @@ router.delete('/days/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const roleId = req.effectiveRoleId;
   const db = await readDbForRoleAsync(roleId);
+  const removedCount = db.days?.[dateKey]?.staff?.length ?? 0;
   if (db.days && db.days[dateKey]) {
     delete db.days[dateKey];
   }
   await persistDbMutation(roleId, db, () => deleteDayFromSupabase(dateKey));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'warning',
+    action: `Xóa toàn bộ dữ liệu hiệu suất ngày ${formatDateVn(dateKey)}`,
+    details: `Đã xóa trọn dữ liệu ngày ${formatDateVn(dateKey)} (${removedCount} nhân sự).`,
+    isDestructive: true,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.delete('/scans/:id', requireUserOrAdmin, async (req, res) => {
   const roleId = req.effectiveRoleId;
   const db = await readDbForRoleAsync(roleId);
+  const removedScan = (db.scanHistory || []).find((s) => s.id === req.params.id);
   db.scanHistory = (db.scanHistory || []).filter((s) => s.id !== req.params.id);
   await persistDbMutation(roleId, db, () => deleteScanFromSupabase(req.params.id));
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'warning',
+    action: `Xóa bản ghi Lịch sử AI ngày ${removedScan?.recordDate ? formatDateVn(removedScan.recordDate) : ''}`,
+    details: removedScan
+      ? `Tệp: ${removedScan.fileName || 'AI Scan'} (${removedScan.extractedCount || 0} nhân sự)`
+      : `Mã bản ghi: ${req.params.id}`,
+    isDestructive: true,
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
 
 router.post('/reset-sample', requireAdmin, async (req, res) => {
   if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố xóa trắng toàn bộ dữ liệu',
+      details: 'Key Admin đã cố gọi lệnh xóa trắng dữ liệu các ngày (đã bị chặn 403).',
+    });
     return res.status(403).json({
       error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền xóa trắng dữ liệu.',
     });
@@ -2133,6 +2449,13 @@ router.post('/reset-sample', requireAdmin, async (req, res) => {
   req.rolesStore = rolesStore;
   req.effectiveRoleId = roleId;
   req.effectiveRole = findRoleById(roleId, rolesStore);
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'warning',
+    action: `Xóa trắng dữ liệu các ngày của Role "${req.effectiveRole.name}"`,
+    details: 'Admin gốc đã thực hiện xóa trắng dữ liệu hiệu suất & lịch sử AI.',
+  });
   res.json({ ok: true, db: buildClientDbResponse(req, empty) });
 });
 

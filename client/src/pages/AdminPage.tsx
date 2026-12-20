@@ -52,6 +52,8 @@ import {
   Download,
   UploadCloud,
   HardDrive,
+  ScrollText,
+  AlertTriangle,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type {
@@ -59,6 +61,7 @@ import type {
   AccessKeyStats,
   AdminNotificationItem,
   ArchivedVideoItem,
+  AuditLogItem,
   CloudStatus,
   NotificationPriority,
   VideoBucketStatus,
@@ -68,12 +71,14 @@ import type {
 import {
   accessKeyLogoutApi,
   adminChangePasswordApi,
+  adminClearAuditLogsApi,
   adminCreateKeyApi,
   adminCreateRoleApi,
   adminDeleteKeyApi,
   adminDeleteNotificationApi,
   adminDeleteRoleApi,
   adminDeleteVideoApi,
+  adminFetchAuditLogsApi,
   adminFetchKeysApi,
   adminFetchNotificationsApi,
   adminFetchRolesApi,
@@ -100,10 +105,12 @@ type AdminTab =
   | 'videos'
   | 'create-keys'
   | 'track-keys'
+  | 'audit-logs'
   | 'notifications'
   | 'cloud'
   | 'security';
 type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
+type AuditFilter = 'all' | 'alerts' | 'warnings' | 'data' | 'duty' | 'auth' | 'admin';
 
 const PATH_LABELS: Record<string, string> = {
   '/': 'AI Xem Video & Ảnh',
@@ -283,6 +290,22 @@ export function AdminPage() {
 
   // Admin Notifications states
   const [notificationsList, setNotificationsList] = useState<AdminNotificationItem[]>([]);
+
+  // Master-Only Audit Logs & Anti-Tamper states
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [auditStats, setAuditStats] = useState({
+    total: 0,
+    alerts: 0,
+    warnings: 0,
+    dataChanges: 0,
+    adminActions: 0,
+  });
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [clearingAudit, setClearingAudit] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
+  const [auditRoleFilter, setAuditRoleFilter] = useState<string>('all');
+  const [auditSearch, setAuditSearch] = useState('');
   const [loadingNotifs, setLoadingNotifs] = useState(false);
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMessage, setNotifMessage] = useState('');
@@ -391,12 +414,35 @@ export function AdminPage() {
     }
   }, []);
 
+  const loadAuditLogs = useCallback(async (forceRefresh = false) => {
+    setLoadingAudit(true);
+    setAuditError(null);
+    try {
+      const res = await adminFetchAuditLogsApi(forceRefresh);
+      setAuditLogs(res.logs || []);
+      setAuditStats(
+        res.stats || {
+          total: 0,
+          alerts: 0,
+          warnings: 0,
+          dataChanges: 0,
+          adminActions: 0,
+        }
+      );
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Không thể tải nhật ký hoạt động.');
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, []);
+
   useEffect(() => {
     adminSessionApi()
       .then((res) => {
         if (res.authenticated) {
+          const isMaster = res.authType !== 'key';
           setAuthenticated(true);
-          setAuthType(res.authType === 'key' ? 'key' : 'master');
+          setAuthType(isMaster ? 'master' : 'key');
           setAdminKeyLabel(res.keyInfo?.label || null);
           setAdminKeyId(res.keyInfo?.id || null);
           setAdminCloud(res.cloud || null);
@@ -406,21 +452,28 @@ export function AdminPage() {
           loadVideos(false);
           loadKeys(false);
           loadNotifications(false);
+          if (isMaster) {
+            loadAuditLogs(false);
+          }
           refresh();
         }
       })
       .catch(() => {})
       .finally(() => setCheckingSession(false));
-  }, [loadRoles, loadVideos, loadKeys, loadNotifications, refresh]);
+  }, [loadRoles, loadVideos, loadKeys, loadNotifications, loadAuditLogs, refresh]);
 
-  // Auto-refresh tracking tab every 15 seconds while viewing it
+  // Auto-refresh master-only tracking / audit tabs every 15 seconds while viewing them
   useEffect(() => {
-    if (!authenticated || activeTab !== 'track-keys') return;
-    const timer = setInterval(() => {
-      loadKeys(false);
-    }, 15000);
-    return () => clearInterval(timer);
-  }, [authenticated, activeTab, loadKeys]);
+    if (!authenticated || authType !== 'master') return;
+    if (activeTab === 'track-keys') {
+      const timer = setInterval(() => loadKeys(false), 15000);
+      return () => clearInterval(timer);
+    }
+    if (activeTab === 'audit-logs') {
+      const timer = setInterval(() => loadAuditLogs(false), 15000);
+      return () => clearInterval(timer);
+    }
+  }, [authenticated, authType, activeTab, loadKeys, loadAuditLogs]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -441,6 +494,7 @@ export function AdminPage() {
         loadVideos(true),
         loadKeys(true),
         loadNotifications(true),
+        loadAuditLogs(true),
         refresh(),
       ]);
     } catch (err) {
@@ -465,9 +519,47 @@ export function AdminPage() {
     setRolesList([]);
     setVideosList([]);
     setPlayingVideo(null);
+    setAuditLogs([]);
     setNotificationsList([]);
     setJustCreatedKey(null);
   };
+
+  const handleClearAuditLogs = async () => {
+    if (!window.confirm('Xóa toàn bộ nhật ký hoạt động cũ để bắt đầu ghi mới từ bây giờ?')) return;
+    setClearingAudit(true);
+    setAuditError(null);
+    try {
+      await adminClearAuditLogsApi();
+      showToast('Đã làm sạch nhật ký hoạt động.');
+      await loadAuditLogs(true);
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Không thể xóa nhật ký.');
+    } finally {
+      setClearingAudit(false);
+    }
+  };
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((item) => {
+      if (auditFilter === 'alerts' && item.severity !== 'alert') return false;
+      if (auditFilter === 'warnings' && item.severity !== 'warning' && item.severity !== 'alert') {
+        return false;
+      }
+      if (auditFilter === 'data' && item.category !== 'data') return false;
+      if (auditFilter === 'duty' && item.category !== 'duty') return false;
+      if (auditFilter === 'auth' && item.category !== 'auth' && item.category !== 'security') {
+        return false;
+      }
+      if (auditFilter === 'admin' && item.category !== 'admin') return false;
+      if (auditRoleFilter !== 'all' && (item.roleId || '') !== auditRoleFilter) return false;
+      if (q) {
+        const hay = `${item.action} ${item.details} ${item.actorName} ${item.actorKeyCode} ${item.roleName} ${item.ip} ${item.device}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [auditLogs, auditFilter, auditRoleFilter, auditSearch]);
 
   // ==================== ADMIN VIDEO VAULT HANDLERS ====================
   const handleManualVideoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1152,27 +1244,68 @@ export function AdminPage() {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('track-keys');
-              loadKeys(false);
-            }}
-            className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
-              activeTab === 'track-keys'
-                ? 'bg-[#0B1528] text-white shadow-sm'
-                : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
-            }`}
-          >
-            <Activity className="w-4 h-4" />
-            Theo dõi Key
-            {keyStats.online > 0 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500 text-white font-extrabold">
-                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                {keyStats.online} online
-              </span>
-            )}
-          </button>
+          {authType === 'master' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('track-keys');
+                loadKeys(false);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'track-keys'
+                  ? 'bg-[#0B1528] text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <Activity className="w-4 h-4" />
+              Theo dõi Key
+              {keyStats.online > 0 && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500 text-white font-extrabold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+                  {keyStats.online} online
+                </span>
+              )}
+            </button>
+          )}
+
+          {authType === 'master' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('audit-logs');
+                loadAuditLogs(true);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'audit-logs'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <ScrollText className="w-4 h-4" />
+              Nhật ký &amp; Chống phá
+              {auditStats.alerts > 0 ? (
+                <span
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold tabular-nums ${
+                    activeTab === 'audit-logs'
+                      ? 'bg-white/25 text-white'
+                      : 'bg-rose-600 text-white animate-pulse'
+                  }`}
+                >
+                  {auditStats.alerts} cảnh báo
+                </span>
+              ) : (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                    activeTab === 'audit-logs'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {auditStats.total}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -2270,17 +2403,19 @@ export function AdminPage() {
                     Danh sách Key đã cấp ({keysList.length})
                   </h3>
                   <p className="text-xs text-[#64748B]">
-                    Sao chép gửi người dùng, tạm khóa, reset thiết bị hoặc chuyển sang tab &quot;Theo dõi Key&quot; để xem nhật ký chi tiết
+                    Sao chép gửi người dùng, gán Role, tạm khóa hoặc đặt lại thiết bị cho từng Key
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('track-keys')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EEF4FF] text-[#1D4ED8] hover:bg-[#DCE9FF] text-xs font-bold cursor-pointer"
-                  >
-                    <Activity className="w-3.5 h-3.5" /> Mở bảng Theo dõi Key
-                  </button>
+                  {authType === 'master' && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('track-keys')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#EEF4FF] text-[#1D4ED8] hover:bg-[#DCE9FF] text-xs font-bold cursor-pointer"
+                    >
+                      <Activity className="w-3.5 h-3.5" /> Mở bảng Theo dõi Key
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={loadingKeys}
@@ -2481,8 +2616,8 @@ export function AdminPage() {
           </div>
         )}
 
-        {/* ==================== TAB 2: THEO DÕI KEY (DEDICATED TRACKING) ==================== */}
-        {activeTab === 'track-keys' && (
+        {/* ==================== TAB 2: THEO DÕI KEY (CHỈ DÀNH CHO ADMIN GỐC /admin) ==================== */}
+        {authType === 'master' && activeTab === 'track-keys' && (
           <div className="space-y-6">
             {/* 5 KPI Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
@@ -2853,6 +2988,275 @@ export function AdminPage() {
                               )}
                             </div>
                           )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB: NHẬT KÝ HOẠT ĐỘNG & CHỐNG PHÁ (CHỈ DÀNH CHO ADMIN GỐC /admin) ==================== */}
+        {authType === 'master' && activeTab === 'audit-logs' && (
+          <div className="space-y-6">
+            {/* 4 Clean Executive KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <ScrollText className="w-3.5 h-3.5 text-[#2563EB]" /> Tổng sự kiện ghi nhận
+                </p>
+                <p className="text-2xl font-black text-[#0F1B33] tabular-nums mt-1.5">
+                  {auditStats.total}
+                </p>
+              </div>
+
+              <div
+                className={`rounded-2xl border p-4 shadow-xs ${
+                  auditStats.alerts > 0
+                    ? 'bg-rose-50/90 border-rose-200'
+                    : 'bg-white border-[#DCE6F5]'
+                }`}
+              >
+                <p className="text-[11px] font-bold text-rose-700 flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5" /> Cảnh báo chống phá / Nghi vấn
+                </p>
+                <p className="text-2xl font-black text-rose-700 tabular-nums mt-1.5 flex items-center gap-2">
+                  {auditStats.alerts}
+                  {auditStats.alerts > 0 && (
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse" />
+                  )}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-amber-800 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5" /> Hành động Xóa / Nhạy cảm
+                </p>
+                <p className="text-2xl font-black text-amber-900 tabular-nums mt-1.5">
+                  {auditStats.warnings}
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 shadow-xs">
+                <p className="text-[11px] font-bold text-[#64748B] flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-emerald-600" /> Thay đổi Dữ liệu &amp; Lịch trực
+                </p>
+                <p className="text-2xl font-black text-[#1D4ED8] tabular-nums mt-1.5">
+                  {auditStats.dataChanges}
+                </p>
+              </div>
+            </div>
+
+            {/* Filter & Live Audit Timeline Card */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EAF0FA]">
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33] flex items-center gap-2">
+                    Nhật ký hoạt động &amp; Giám sát chống phá (Chỉ /admin gốc thấy)
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    Tự động ghi lại ai đã sửa/xóa dữ liệu gì, đăng nhập sai mật khẩu/Key, giả mạo Role hoặc xóa hàng loạt bất thường (tự làm mới 15 giây).
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={loadingAudit}
+                    onClick={() => loadAuditLogs(true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
+                    Cập nhật
+                  </button>
+                  {auditLogs.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={clearingAudit}
+                      onClick={handleClearAuditLogs}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Làm sạch
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Filter Pills + Role + Search */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'all', label: `Tất cả (${auditStats.total})` },
+                      { id: 'alerts', label: `Chống phá (${auditStats.alerts})` },
+                      { id: 'warnings', label: `Xóa & Cảnh báo` },
+                      { id: 'data', label: `Hiệu suất & Excel` },
+                      { id: 'duty', label: `Lịch trực` },
+                      { id: 'auth', label: `Đăng nhập` },
+                      { id: 'admin', label: `Quản trị` },
+                    ] as { id: AuditFilter; label: string }[]
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setAuditFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+                        auditFilter === f.id
+                          ? f.id === 'alerts'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-[#0B1528] text-white'
+                          : f.id === 'alerts' && auditStats.alerts > 0
+                            ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
+                            : 'bg-[#F1F5FD] text-[#475569] hover:bg-[#E2EBFA]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {rolesList.length > 1 && (
+                    <select
+                      value={auditRoleFilter}
+                      onChange={(e) => setAuditRoleFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] text-xs font-bold text-[#1E293B] outline-none cursor-pointer"
+                    >
+                      <option value="all">Tất cả Role</option>
+                      {rolesList.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          Role: {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={auditSearch}
+                      onChange={(e) => setAuditSearch(e.target.value)}
+                      placeholder="Tìm người làm, hành động, IP..."
+                      className="pl-8 pr-3 py-1.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#2563EB] outline-none text-xs w-56"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {auditError && (
+                <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{auditError}</span>
+                </div>
+              )}
+
+              {/* Audit Timeline List */}
+              {filteredAuditLogs.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-10 text-center">
+                  <ShieldCheck className="w-9 h-9 text-emerald-500 mx-auto mb-2" />
+                  <p className="text-sm font-bold text-[#334155]">
+                    {auditLogs.length === 0
+                      ? 'Chưa có sự kiện nào được ghi nhận'
+                      : 'Không có sự kiện nào khớp bộ lọc hiện tại'}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Mọi thay đổi dữ liệu, đăng nhập và cảnh báo chống phá trên web sẽ tự động hiển thị trực tiếp tại đây.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#EEF3FA] rounded-2xl border border-[#E2EAF5] overflow-hidden">
+                  {filteredAuditLogs.map((log) => {
+                    const isAlert = log.severity === 'alert';
+                    const isWarning = log.severity === 'warning';
+                    return (
+                      <div
+                        key={log.id}
+                        className={`px-4 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 transition ${
+                          isAlert
+                            ? 'bg-rose-50/75 hover:bg-rose-50'
+                            : isWarning
+                              ? 'bg-amber-50/45 hover:bg-amber-50/70'
+                              : 'bg-white hover:bg-[#F8FBFF]'
+                        }`}
+                      >
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isAlert ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase">
+                                <ShieldAlert className="w-3 h-3" /> Chống phá
+                              </span>
+                            ) : isWarning ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">
+                                <AlertTriangle className="w-3 h-3" /> Cảnh báo
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF4FF] border border-[#C8DCFF] text-[#1D4ED8] text-[10px] font-bold">
+                                Hoạt động
+                              </span>
+                            )}
+
+                            <span className="text-xs sm:text-sm font-extrabold text-[#0F1B33]">
+                              {log.action}
+                            </span>
+                          </div>
+
+                          {log.details && (
+                            <p
+                              className={`text-xs leading-relaxed ${
+                                isAlert ? 'text-rose-800 font-semibold' : 'text-[#475569]'
+                              }`}
+                            >
+                              {log.details}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[#64748B]">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                                log.actorType === 'master'
+                                  ? 'bg-[#0B1528] text-white'
+                                  : log.actorType === 'admin_key'
+                                    ? 'bg-violet-50 border border-violet-200 text-violet-700'
+                                    : log.actorType === 'user_key'
+                                      ? 'bg-sky-50 border border-sky-200 text-sky-700'
+                                      : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {log.actorType === 'master' ? (
+                                <Shield className="w-3 h-3" />
+                              ) : (
+                                <User className="w-3 h-3" />
+                              )}
+                              {log.actorName}
+                              {log.actorKeyCode ? ` (${log.actorKeyCode})` : ''}
+                            </span>
+
+                            {log.roleName && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                                <Layers className="w-3 h-3 text-[#2563EB]" />
+                                {log.roleName}
+                              </span>
+                            )}
+
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Globe className="w-3 h-3" /> {log.ip}
+                            </span>
+
+                            <span className="inline-flex items-center gap-1">
+                              <MonitorSmartphone className="w-3 h-3" /> {log.device}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="sm:text-right shrink-0">
+                          <p className="text-[11px] font-bold text-[#334155] tabular-nums">
+                            {formatDateTimeVn(log.at)}
+                          </p>
+                          <p className="text-[10px] text-[#64748B] mt-0.5">
+                            {formatRelativeTime(log.at)}
+                          </p>
                         </div>
                       </div>
                     );

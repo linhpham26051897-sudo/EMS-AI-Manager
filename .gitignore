@@ -22,6 +22,7 @@ server/src/data/roles.json
 server/src/data/role-data/
 server/src/data/video-archives.json
 server/src/data/video-files/
+server/src/data/audit-logs.json
 server/src/data/db.json
 
 # OS & Logs
