@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { GoogleGenAI, MediaResolution } from '@google/genai';
+import { GoogleGenAI, MediaResolution, ThinkingLevel } from '@google/genai';
 import { normalizeName } from '../data/store.js';
 
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
@@ -9,23 +9,64 @@ const DEPRECATED_MODELS = new Set([
   'gemini-2.0-flash',
   'gemini-1.5-flash',
   'gemini-1.5-pro',
+  'gemini-3.5-flash',
   'gemini-4-argon',
 ]);
 
-// High-accuracy Vision priority chain (Gemini 4 -> Gemini 3.1 Pro -> Gemini 3.8 Flash -> 3.6 Flash -> 3.5 Flash-Lite)
+// Fast, high-accuracy Gemini 4 / 3 Vision priority chain (fast Flash models ahead of slower Pro)
 const FALLBACK_MODELS = [
   'gemini-4-hydrogen',
   'gemini-4-neon',
   'gemini-3.8-flash',
-  'gemini-3.1-pro-preview',
   'gemini-3.6-flash',
-  'gemini-3.5-flash',
+  'gemini-3.1-pro-preview',
   'gemini-3.5-flash-lite',
 ];
 
-// Sticky healthy model cache (5 min TTL) so batch 2, 3, 4 never waste time retrying a 404/503 model!
+// Strict JSON Schema for Gemini 3/4 Structured Outputs (eliminates empty/malformed responses!)
+const EMS_ANALYSIS_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    summary: { type: 'string' },
+    detailedDescription: { type: 'string' },
+    detectedItems: { type: 'array', items: { type: 'string' } },
+    screenTab: { type: 'string', enum: ['today', 'week', 'month', 'unknown'] },
+    detectedDate: { type: 'string' },
+    overview: {
+      type: 'object',
+      properties: {
+        caCuu: { type: 'integer' },
+        caBang: { type: 'integer' },
+        vienPhi: { type: 'integer' },
+        gioTruc: { type: 'integer' },
+      },
+    },
+    staff: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          hoTen: { type: 'string' },
+          sourceTab: { type: 'string' },
+          ts: { type: 'string' },
+          gioCoLuong: { type: 'integer' },
+          caCuu: { type: 'integer' },
+          caBang: { type: 'integer' },
+          vienPhi: { type: 'integer' },
+          cuoc911: { type: 'integer' },
+          diem: { type: 'integer' },
+          ghiChu: { type: 'string' },
+        },
+        required: ['hoTen', 'gioCoLuong', 'caCuu', 'caBang', 'vienPhi', 'cuoc911', 'diem'],
+      },
+    },
+  },
+  required: ['summary', 'screenTab', 'staff'],
+};
+
+// Sticky healthy model cache (30 min TTL) so subsequent scans hit the fast working model on attempt #1 (0ms overhead!)
 const healthyModelCache = new Map();
-const HEALTHY_CACHE_TTL_MS = 5 * 60 * 1000;
+const HEALTHY_CACHE_TTL_MS = 30 * 60 * 1000;
 
 function getStickyModel(requestedModel) {
   const entry = healthyModelCache.get(requestedModel);
@@ -75,7 +116,10 @@ function classifyError(err) {
     raw.includes('mediaResolution') ||
     raw.includes('videoMetadata') ||
     raw.includes('thinkingConfig') ||
-    raw.includes('thinkingBudget');
+    raw.includes('thinkingLevel') ||
+    raw.includes('thinkingBudget') ||
+    raw.includes('responseJsonSchema') ||
+    raw.includes('responseSchema');
   const isAuth =
     status === 401 ||
     status === 403 ||
@@ -187,11 +231,15 @@ async function discoverLiveModels(ai) {
 
 /**
  * Surgically strips ONLY ONE incompatible parameter at a time on HTTP 400 INVALID_ARGUMENT
- * so we NEVER accidentally downgrade MEDIA_RESOLUTION_HIGH to blurry low-res video
- * just because a model rejected thinkingConfig!
- * Order: 1) thinkingConfig -> 2) videoMetadata -> 3) mediaResolution (last resort).
+ * so we NEVER accidentally downgrade MEDIA_RESOLUTION_HIGH to blurry low-res video!
+ * Order: 1) responseJsonSchema -> 2) thinkingConfig -> 3) videoMetadata -> 4) mediaResolution (last resort).
  */
 function stripOneIncompatibleParam(activeConfig, activeContents) {
+  if (activeConfig.responseJsonSchema) {
+    const nextConfig = { ...activeConfig };
+    delete nextConfig.responseJsonSchema;
+    return { stripped: 'responseJsonSchema', nextConfig, nextContents: activeContents };
+  }
   if (activeConfig.thinkingConfig) {
     const nextConfig = { ...activeConfig };
     delete nextConfig.thinkingConfig;
@@ -297,7 +345,7 @@ async function generateContentStreamResilient(
 
           if (info.isAuth) throw err;
 
-          if (info.isInvalidArg && paramStripRetries < 3) {
+          if (info.isInvalidArg && paramStripRetries < 4) {
             const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
             if (stripped) {
               paramStripRetries++;
@@ -307,17 +355,17 @@ async function generateContentStreamResilient(
             }
           }
 
-          if (info.isNotFound) break;
+          // Instant failover on 404 or 429 (quota) — never waste 3.5s sleeping on an unavailable model!
+          if (info.isNotFound || info.isRateLimit) break;
 
-          if ((info.isOverloaded || info.isRateLimit) && overloadRetries < 1) {
+          if (info.isOverloaded && overloadRetries < 1) {
             overloadRetries++;
-            const delayMs = info.isRateLimit ? 3500 : 1400;
             onProgress?.({
               stage: 'retrying',
               model: candidate,
-              reason: info.isRateLimit ? 'rate_limit' : 'overloaded',
+              reason: 'overloaded',
             });
-            await sleep(delayMs);
+            await sleep(800);
             continue;
           }
 
@@ -376,7 +424,7 @@ async function generateContentResilient(ai, requestedModel, contents, config) {
 
           if (info.isAuth) throw err;
 
-          if (info.isInvalidArg && paramStripRetries < 3) {
+          if (info.isInvalidArg && paramStripRetries < 4) {
             const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
             if (stripped) {
               paramStripRetries++;
@@ -386,13 +434,12 @@ async function generateContentResilient(ai, requestedModel, contents, config) {
             }
           }
 
-          if (info.isNotFound) break;
+          // Instant failover on 404 or 429 (quota)
+          if (info.isNotFound || info.isRateLimit) break;
 
-          if ((info.isOverloaded || info.isRateLimit) && overloadRetries < 1) {
+          if (info.isOverloaded && overloadRetries < 1) {
             overloadRetries++;
-            const baseDelay = info.isRateLimit ? 1800 : 850;
-            const jitter = Math.floor(Math.random() * 350);
-            await sleep(baseDelay + jitter);
+            await sleep(750);
             continue;
           }
 
@@ -479,101 +526,37 @@ function buildSystemPrompt(targetNames = [], deepHunt = false, recordDate = '') 
     ? `${recordDate.slice(8, 10)}/${recordDate.slice(5, 7)}/${recordDate.slice(0, 4)}`
     : recordDate || 'hôm nay';
 
-  const extractionRule = deepHunt && hasWhitelist
-    ? `
-CHẾ ĐỘ TRUY TÌM CHÍNH XÁC TÊN EXCEL CÒN THIẾU (CẤM BỊA / CẤM QUÉT TÊN NGOÀI):
-- BẠN CHỈ ĐƯỢC PHÉP TÌM VÀ XUẤT ĐÚNG ${targetNames.length} TÊN EXCEL SAU ĐÂY (TUYỆT ĐỐI KHÔNG đọc và KHÔNG xuất bất kỳ người nào ngoài danh sách này!):
-${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
-- QUY TẮC SẮT:
-  1. Kiểm tra thanh tab góc trên phải: nếu đang mở "Tuần này" hoặc "Tháng này" -> BỎ QUA NGAY, KHÔNG lấy số liệu của đoạn đó.
-  2. Rà soát KỸ TỪNG GIÂY từ đầu đến cuối đoạn tab "Hôm nay" (chú ý cả đoạn giữa video như 0:15–0:35 khi bảng cuộn nhanh qua 4–5 dòng mỗi lần).
-  3. Với mỗi tên trong ${targetNames.length} tên trên mà bạn THỰC SỰ NHÌN THẤY RÕ trên bảng -> ghi đúng tên đó, ghi rõ mốc giây nhìn thấy vào "ts" (VD: "0:20"), đọc thẳng hàng ngang đủ 7 cột rồi kiểm chứng nhanh bằng mắt (Viện phí = Ca cứu × 8000 + Ca băng × 4000; Điểm = Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương) để chắc chắn không nhìn nhầm sang dòng trên/dưới!
-  4. Nếu tên nào THẬT SỰ KHÔNG XUẤT HIỆN trên bảng trong đoạn tab "Hôm nay" -> BỎ QUA (nếu không thấy ai trong ${targetNames.length} tên này thì trả "staff": []). TUYỆT ĐỐI CẤM bịa số hoặc lấy số của người khác gán vào!`
-    : hasWhitelist
-    ? `
-CHẾ ĐỘ LỌC THÔNG MINH — CHỈ TÌM ĐÚNG ${targetNames.length} TÊN TRONG DANH SÁCH EXCEL (NHANH & CHÍNH XÁC TỐI ĐA):
-- DANH SÁCH ${targetNames.length} TÊN EXCEL CẦN TÌM:
-${targetNames.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}
-- QUY TẮC TỐC ĐỘ & CHỐNG BỎ SÓT:
-  1. **CHỈ XUẤT VÀO MẢNG "staff" ĐÚNG NHỮNG NGƯỜI THUỘC ${targetNames.length} TÊN EXCEL Ở TRÊN!** BỎ QUA HOÀN TOÀN tất cả nhân sự ngoài danh sách Excel (KHÔNG ghi tên ngoài Excel vào JSON để tiết kiệm 80% thời gian và tập trung 100% thị lực vào đúng ${targetNames.length} tên cần lấy!).
-  2. **RÀ SOÁT XUYÊN SUỐT CẢ VIDEO (CHỐNG SÓT ĐOẠN GIỮA & CUỐI)**: Xem liền mạch từ giây đầu đến giây cuối của đoạn đang bật tab **"Hôm nay"** (nền trắng chữ xanh dương). Khung bảng chỉ hiện 4–5 dòng cùng lúc khi cuộn xuống — hãy dò kỹ **TỪNG TÊN MỘT** trong ${targetNames.length} tên Excel ở trên (đặc biệt các tên xuất hiện ở giữa bảng khi cuộn như giây 0:15–0:35 và đoạn cuối bảng) để KHÔNG BỎ SÓT BẤT KỲ AI CÓ MẶT!
-  3. **GHI MỐC GIÂY "ts"**: Với mỗi tên Excel tìm thấy, ghi mốc giây xuất hiện rõ nhất vào trường "ts" (VD: "0:20") và ghi nguyên văn tên nhìn thấy trên màn hình vào "hoTen".
-  4. **ĐỌC THẲNG HÀNG NGANG & ĐỐI CHIẾU CÔNG THỨC BẰNG MẮT**: Khi gặp tên Excel, dóng thật thẳng hàng ngang từ trái sang phải qua đủ 7 cột rồi tự kiểm tra bằng mắt:
-     • Viện phí phải bằng: Ca cứu × 8.000 + Ca băng × 4.000
-     • Điểm phải bằng: Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương
-     Nếu nhẩm thấy lệch -> nhìn lại ngay đúng hàng ngang của tên đó trong video xem có nhìn nhầm sang dòng trên/dưới hoặc đọc nhầm chữ số (3/8, 5/6, 1/7) không!
-  5. **TRUNG THỰC TUYỆT ĐỐI**: Nếu nhân sự nào trong Excel thật sự KHÔNG có trong video (hôm đó không trực / 0 điểm không lên bảng) -> KHÔNG đưa vào "staff". CẤM bịa số và CẤM lấy số của người khác gán vào!`
-    : `
-- ĐỌC HẾT TẤT CẢ CÁC DÒNG NHÂN SỰ từ dòng trên cùng đến dòng cuối cùng của đoạn tab "Hôm nay" — KHÔNG ĐƯỢC BỎ SÓT BẤT KỲ AI!`;
+  const targetBlock = hasWhitelist
+    ? deepHunt
+      ? `DANH SÁCH ${targetNames.length} TÊN CẦN TÌM BỔ SUNG (chỉ xuất những tên có xuất hiện trên bảng ở tab Hôm nay):
+${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
+      : `DANH SÁCH ${targetNames.length} TÊN EXCEL CẦN LẤY (tập trung trích xuất đầy đủ mọi tên trong danh sách này xuất hiện trên bảng, bỏ qua người ngoài danh sách):
+${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
+    : 'Trích xuất TẤT CẢ các dòng nhân sự xuất hiện trong bảng 7 cột ở đoạn tab Hôm nay từ đầu đến cuối.';
 
-  return `Bạn là chuyên gia AI thị giác độ chính xác cao (High-Precision OCR) cho bảng "Hiệu suất ngành" trong hệ thống "Quản lý ngành • EMS".
+  return `Bạn là chuyên gia OCR thị giác đọc bảng "Hiệu suất ngành • EMS" cho Ngày ${dateDisplay}.
 
-QUY TẮC SỐ 1 — BẮT BUỘC TUYỆT ĐỐI: CHỈ ĐỌC TAB "HÔM NAY", BỎ QUA HOÀN TOÀN "TUẦN NÀY" & "THÁNG NÀY"!
-- Ở góc trên bên phải bảng "Hiệu suất ngành" trong game luôn có 3 nút tab: [Hôm nay] | [Tuần này] | [Tháng này].
-- Khi quay video, màn hình thường mở sẵn ở tab **"Tuần này"** vài giây đầu rồi người quay mới bấm sang tab **"Hôm nay"** (hoặc bấm lướt qua "Tuần này" / "Tháng này" ở đầu/cuối video).
-- **LỆNH BẮT BUỘC**:
-  1. **QUAN SÁT KỸ 3 NÚT TAB Ở GÓC TRÊN PHẢI**: nút đang được chọn sẽ có **khung nền TRẮNG nổi bật và chữ MÀU XANH DƯƠNG**, còn 2 nút không chọn là chữ màu xám không có khung trắng.
-  2. **CHỈ ĐƯỢC ĐỌC** số liệu tổng quan ("overview") và danh sách nhân sự ("staff") ở những giây/khung hình mà nút **"Hôm nay"** đang có **khung trắng chữ xanh dương**!
-  3. **BỎ QUA HOÀN TOÀN 100%** mọi giây/khung hình mà nút **"Tuần này"** hoặc **"Tháng này"** đang có khung trắng chữ xanh — TUYỆT ĐỐI KHÔNG đọc, KHÔNG lấy tên, KHÔNG lấy số, KHÔNG cộng dồn hay trộn bất kỳ số nào từ tab "Tuần này"/"Tháng này" vào kết quả 1 ngày!
-  4. **LƯU Ý CUỘN BẢNG 4 DÒNG**: Khung bảng trên máy tính bảng chỉ hiện khoảng 4–5 dòng cùng lúc khi cuộn từ trên xuống dưới — hãy theo dõi đều từ đầu đến cuối đoạn "Hôm nay" (cả đoạn giữa như giây 15–30 và đoạn cuối) để KHÔNG BỎ SÓT nhân sự nào!
-  5. **Xác định "screenTab"**:
-     + Nếu trong video/ảnh CÓ đoạn/khung đang bật tab **"Hôm nay"** -> chỉ đọc đúng đoạn "Hôm nay" đó và trả "screenTab": "today" (kể cả đầu/cuối video có lướt qua "Tuần này").
-     + CHỈ trả "screenTab": "week" (và để "staff": []) nếu TOÀN BỘ video/ảnh từ đầu đến cuối CHỈ mở "Tuần này" mà KHÔNG HỀ chuyển sang "Hôm nay" giây nào!
-     + CHỈ trả "screenTab": "month" (và để "staff": []) nếu TOÀN BỘ video/ảnh chỉ mở "Tháng này".
-     + Nếu ảnh chụp cắt sát vào bảng không thấy thanh tab -> coi là "screenTab": "today".
-- Ngày đang ghi nhận của phiên quét này là: **Ngày ${dateDisplay}** (${recordDate || 'theo ngày hiện tại'}).
-- Trong "summary" và "detailedDescription", BẮT BUỘC ghi rõ: **"Dữ liệu ngày ${dateDisplay} (chỉ lấy từ tab Hôm nay)"**.
-- Nếu thấy ngày tháng cụ thể (DD/MM/YYYY hoặc YYYY-MM-DD) hiển thị ở góc màn hình/đồng hồ, ghi vào "detectedDate" dạng "YYYY-MM-DD", nếu không có thì trả "".
+1. TAB "HÔM NAY" (bắt buộc):
+- Góc trên phải bảng có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG.
+- Chỉ đọc "overview" và "staff" trong đoạn/khung đang mở tab "Hôm nay". Bỏ qua các giây lướt qua "Tuần này"/"Tháng này".
+- Trả "screenTab": "today" nếu video/ảnh có đoạn mở "Hôm nay" (hoặc ảnh cắt cận bảng không thấy thanh tab). Chỉ trả "week"/"month" nếu toàn bộ video chỉ mở "Tuần này"/"Tháng này".
 
-CẤU TRÚC CHUẨN 7 CỘT TRONG BẢNG CHI TIẾT EMS (từ trái sang phải):
-1. "hoTen" — Cột 1 (Họ tên, bên trái)
-2. "gioCoLuong" — Cột 2 (Giờ có lương, số nguyên nhỏ, VD: 0, 1, 2, 3, 5, 6)
-3. "caCuu" — Cột 3 (Ca cứu, số nguyên)
-4. "caBang" — Cột 4 (Ca băng / băng gạc, số nguyên)
-5. "vienPhi" — Cột 5 (Viện phí USD, VD: "$4.152.000" -> 4152000; "$315.000" -> 315000 — ĐỌC CHÍNH XÁC TỪNG CHỮ SỐ NHÌN THẤY TRONG ẢNH, KHÔNG BỎ SỐ 0!)
-6. "cuoc911" — Cột 6 (Cuộc 911, nằm giữa Viện phí và Điểm — ĐỌC ĐÚNG SỐ HIỂN THỊ TRONG ẢNH!)
-7. "diem" — Cột 7 (Điểm, số in đậm bên phải ngay trên thanh màu xanh)
+2. CẤU TRÚC BẢNG 7 CỘT (đọc thẳng hàng ngang từng dòng, không lấy từ khung Top 3 "Nhân viên ưu tú"):
+- hoTen: Cột 1 (Họ tên gốc trên màn hình — không đánh đồng 2 người khác nhau chỉ vì trùng 1 từ như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
+- gioCoLuong: Cột 2 (Giờ có lương, số nguyên).
+- caCuu: Cột 3 (Ca cứu).
+- caBang: Cột 4 (Ca băng).
+- vienPhi: Cột 5 (Viện phí USD thành số nguyên, VD "$552.000" -> 552000).
+- cuoc911: Cột 6 (Cuộc 911).
+- diem: Cột 7 (Điểm in đậm bên phải).
+- ts: Mốc giây thấy rõ dòng đó trong video (VD: "0:20").
+- sourceTab: "today".
+- Tự đối chiếu bằng mắt tại dòng đó: Viện phí = Ca cứu × 8000 + Ca băng × 4000; Điểm = Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương. Nếu thấy lệch thì nhìn kỹ lại đúng hàng ngang của tên đó để tránh đọc nhầm dòng trên/dưới. Không bịa số cho người không xuất hiện trong video.
 
-QUY TẮC CHỐNG BỊA SỐ (BẮT BUỘC TUÂN THỦ 100%):
-- CHỈ ĐỌC ĐÚNG CON SỐ HIỂN THỊ TRỰC TIẾP BẰNG PIXEL TRONG ẢNH!
-- TUYỆT ĐỐI KHÔNG TỰ TÍNH TOÁN SUY ĐOÁN, KHÔNG TỰ SỬA SỐ CHO KHỚP CÔNG THỨC, KHÔNG BỊA THÊM BẤT KỲ THÔNG TIN NÀO KHÔNG CÓ TRONG ẢNH (như số hiệu, cấp bậc, số phút...).
-- Hãy đối chiếu thẳng hàng ngang (cùng 1 dòng ngang với tên đó) từ trái qua phải qua đủ 7 cột để không bao giờ lấy nhầm số của dòng trên hoặc dòng dưới!
+3. PHẠM VI TRÍCH XUẤT:
+${targetBlock}
 
-QUY TẮC TÊN NHÂN SỰ (CHỐNG NHẬN LẦM NGƯỜI — BẮT BUỘC):
-- Luôn ghi ĐÚNG CHÍNH XÁC 100% tên gốc nhìn thấy trên màn hình video vào trường "hoTen" (KHÔNG tự ý sửa tên người này thành tên người khác!).
-- TUYỆT ĐỐI KHÔNG đánh đồng 2 người khác nhau chỉ vì trùng 1 từ đầu hoặc cuối (VD: "Lil Tunn" KHÁC "Lil Rolex", "Im Sara" KHÁC "Im Darwinn", "Boy Two" KHÁC "Boy One", "Chip S" KHÁC "Chip A", "Do Ty" KHÁC "Do Tu", "Master Luann" KHÁC "Master Minh").
-- KHÔNG lấy dữ liệu từ khung "Nhân viên ưu tú" (Top 3 ở phía trên bảng) vì khung đó cộng gộp Ca cứu + Ca băng. Chỉ đọc từ bảng chi tiết 7 cột phía dưới.
-
-${extractionRule}
-
-CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
-{
-  "summary": "Dữ liệu ngày ${dateDisplay} — Tóm tắt ngắn gọn 1-2 câu nội dung ảnh/video",
-  "detailedDescription": "Mô tả chi tiết dữ liệu ngày ${dateDisplay} trong ảnh/video bằng tiếng Việt",
-  "detectedItems": ["Ngày ghi nhận: ${dateDisplay}", "Chi tiết 2"],
-  "screenTab": "today | week | month | unknown",
-  "detectedDate": "YYYY-MM-DD hoặc chuỗi rỗng",
-  "overview": {
-    "caCuu": 0,
-    "caBang": 0,
-    "vienPhi": 0,
-    "gioTruc": 0
-  },
-  "staff": [
-    {
-      "hoTen": "Tên gốc chính xác trên bảng",
-      "sourceTab": "today",
-      "ts": "0:20",
-      "gioCoLuong": 0,
-      "caCuu": 0,
-      "caBang": 0,
-      "vienPhi": 0,
-      "cuoc911": 0,
-      "diem": 0,
-      "ghiChu": ""
-    }
-  ]
-}`;
+Viết "summary" và "detailedDescription" ngắn gọn 1 câu ghi rõ "Dữ liệu ngày ${dateDisplay} (tab Hôm nay)" để trả kết quả JSON nhanh nhất.`;
 }
 
 function parseNumber(val, fallback = 0) {
@@ -1040,10 +1023,10 @@ export async function analyzeImageBatch({
       activeModel,
       [{ role: 'user', parts }],
       {
-        temperature: 0.0,
-        thinkingConfig: { thinkingBudget: 1024 },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
+        responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
       }
     );
     activeModel = generated.usedModel;
@@ -1142,8 +1125,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      temperature: 0.0,
-      thinkingConfig: { thinkingBudget: 0 },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
     }
@@ -1266,8 +1248,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      temperature: 0.0,
-      thinkingConfig: { thinkingBudget: 1024 },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
     }
@@ -1376,9 +1357,10 @@ export async function analyzeNativeVideo({
         },
       ],
       {
-        temperature: 0.0,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
+        responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
       }
     );
 
@@ -1569,21 +1551,17 @@ export async function analyzeUploadedVideoUri({
   try {
     const hasTargets = Array.isArray(targetNames) && targetNames.length > 0;
     const pass1Instruction = hasTargets
-      ? `${promptHeader}\n\nNHIỆM VỤ CỐT LÕI (NHANH & KHÔNG BỎ SÓT NHƯ GEMINI CHÍNH HÃNG):
-1. CHỈ ĐỌC duy nhất đoạn video đang bật nút tab "Hôm nay" (nền trắng chữ xanh dương) — BỎ QUA HOÀN TOÀN đoạn mở "Tuần này"/"Tháng này"!
-2. CHỈ TÌM VÀ XUẤT ĐÚNG ${targetNames.length} TÊN TRONG DANH SÁCH EXCEL Ở TRÊN — TUYỆT ĐỐI KHÔNG xuất tên ngoài Excel để tiết kiệm thời gian và tập trung 100% vào đúng ${targetNames.length} tên này!
-3. Rà kỹ toàn bộ video từ giây 0:00 đến giây cuối cùng (chú ý đặc biệt đoạn giữa 0:15–0:35 khi bảng cuộn qua 4–5 dòng/lần), ghi rõ mốc giây "ts" (VD: "0:20") cho mỗi tên tìm thấy, đọc thẳng hàng ngang đủ 7 cột rồi kiểm tra bằng mắt công thức Viện phí & Điểm ngay tại dòng đó.
-4. Viết "summary" và "detailedDescription" thật ngắn gọn (1 câu) để trả JSON nhanh nhất.${
-          customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
+      ? `${promptHeader}\n\nHãy xem xuyên suốt toàn bộ video từ giây 0:00 đến giây cuối (chỉ lấy đoạn bật tab "Hôm nay" khung trắng chữ xanh dương) và trích xuất đầy đủ mọi nhân sự thuộc ${targetNames.length} tên Excel trên vào mảng "staff" (bỏ qua người ngoài danh sách Excel).${
+          customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`
-      : `${promptHeader}\n\nQUAN TRỌNG NHẤT: Video có thể mở sẵn tab "Tuần này" vài giây rồi mới bấm sang "Hôm nay" — HÃY BỎ QUA HOÀN TOÀN mọi giây đang mở "Tuần này"/"Tháng này"! CHỈ ĐỌC duy nhất đoạn video đang bật nút tab "Hôm nay" (khung trắng chữ xanh dương), đọc tuần tự từng dòng từ trên xuống dưới (không nhảy cóc) đủ 7 cột số liệu rồi xuất JSON ngay (viết summary/detailedDescription ngắn gọn 1 câu để trả kết quả nhanh nhất).${
-          customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
+      : `${promptHeader}\n\nHãy xem xuyên suốt toàn bộ video từ giây 0:00 đến giây cuối (chỉ lấy đoạn bật tab "Hôm nay" khung trắng chữ xanh dương) và trích xuất đầy đủ mọi dòng nhân sự trong bảng 7 cột vào mảng "staff".${
+          customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
-    // PASS 1: Fast + Ultra-Sharp Excel-Focused Video Vision (2fps HD + capped 2048 thinking tokens)
-    // - Only outputs the Excel target rows (5x fewer output tokens -> much faster & zero attention fatigue!)
-    // - thinkingBudget: 2048 (~3-6s) lets Gemini mentally scan the ENTIRE 0:00->end timeline against the Excel checklist
-    // - If a model rejects thinkingBudget, stripOneIncompatibleParam removes ONLY thinkingConfig while keeping 2fps HD!
+    // PASS 1: Native Gemini 3/4 Fast HD Config
+    // - ThinkingLevel.LOW (official Gemini 3/4 fast reasoning — replaces deprecated thinkingBudget!)
+    // - No temperature: 0.0 (Google recommends default 1.0 on Gemini 3+ to prevent empty/degraded JSON!)
+    // - responseJsonSchema enforces exact structured output at sampler level
     const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
       resolvedModel,
@@ -1605,22 +1583,90 @@ export async function analyzeUploadedVideoUri({
         },
       ],
       {
-        temperature: 0.0,
-        thinkingConfig: { thinkingBudget: 2048 },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
+        responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
       },
       onProgress
     );
 
-    const parsed = normalizeResult(safeParseJson(text));
+    let parsed = normalizeResult(safeParseJson(text));
     let combinedStaff = [...parsed.staff];
     let filterPass1 = applyExcelNameFilter(combinedStaff, targetNames);
     let fixedCount = 0;
 
+    // ZERO-BLANK SAFETY NET:
+    // If Pass 1 returned 0 matched staff on a valid "today" video (e.g. a fallback model over-filtered),
+    // immediately run a clean full-table read on the ALREADY-UPLOADED fileUri and filter on server!
+    if (parsed.screenTab === 'today' && filterPass1.filteredStaff.length === 0) {
+      onProgress?.({
+        stage: 'pass2_start',
+        model: usedModel,
+        missingCount: hasTargets ? targetNames.length : 0,
+        suspectCount: 0,
+        missingPreview: 'Đọc toàn bảng để tự khớp Excel',
+      });
+      try {
+        const fullTablePrompt = `${buildSystemPrompt([], false, recordDate)}\n\nHãy đọc TẤT CẢ các dòng nhân sự nhìn thấy trong bảng 7 cột ở đoạn tab "Hôm nay" từ giây đầu đến giây cuối video (đừng bỏ sót bất kỳ dòng nào).`;
+        const recoveryRes = await generateContentStreamResilient(
+          ai,
+          usedModel,
+          [
+            {
+              role: 'user',
+              parts: [
+                {
+                  fileData: {
+                    fileUri,
+                    mimeType: mimeType || 'video/mp4',
+                  },
+                  videoMetadata: { fps: 2 },
+                },
+                {
+                  text: fullTablePrompt,
+                },
+              ],
+            },
+          ],
+          {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            responseMimeType: 'application/json',
+            responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
+          },
+          (ev) => {
+            if (ev.stage === 'streaming_staff') {
+              onProgress?.({
+                stage: 'pass2_streaming',
+                model: ev.model,
+                count: ev.count,
+                latestName: ev.latestName,
+              });
+            }
+          }
+        );
+        const recParsed = normalizeResult(safeParseJson(recoveryRes.text));
+        if (recParsed.staff.length > 0) {
+          parsed = {
+            ...parsed,
+            summary: recParsed.summary || parsed.summary,
+            detailedDescription: recParsed.detailedDescription || parsed.detailedDescription,
+            overview:
+              recParsed.overview.caCuu !== null ? recParsed.overview : parsed.overview,
+            staff: recParsed.staff,
+          };
+          combinedStaff = [...recParsed.staff];
+          filterPass1 = applyExcelNameFilter(combinedStaff, targetNames);
+          fixedCount += filterPass1.filteredStaff.length;
+        }
+      } catch (recErr) {
+        console.warn('Vòng đọc toàn bảng dự phòng gặp lỗi:', recErr?.message || recErr);
+      }
+    }
+
     // PASS 2 (ZERO-UPLOAD 3fps HD SURGICAL RESCUE):
-    // Runs ONLY if Pass 1 missed 1..12 Excel names (e.g. fast scroll around 0:20 like "Master Luann")
-    // or had 1..6 rows that didn't match EMS math 100%. Uses the ALREADY-UPLOADED fileUri (0s upload, ~5-8s total)!
+    // Runs ONLY if Pass 1 found >= 1 staff and missed 1..12 Excel names or had 1..6 math-unverified rows.
     const suspectRows = filterPass1.filteredStaff.filter((row) => {
       const hasActivity = row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0;
       if (!hasActivity) return false;
@@ -1628,7 +1674,10 @@ export async function analyzeUploadedVideoUri({
     });
 
     const missingToRescue =
-      hasTargets && filterPass1.missingTargetNames.length > 0 && filterPass1.missingTargetNames.length <= 12
+      hasTargets &&
+      filterPass1.filteredStaff.length > 0 &&
+      filterPass1.missingTargetNames.length > 0 &&
+      filterPass1.missingTargetNames.length <= 12
         ? filterPass1.missingTargetNames
         : [];
     const suspectsToRecheck = suspectRows.slice(0, 6).map((r) => r.hoTen);
@@ -1645,11 +1694,7 @@ export async function analyzeUploadedVideoUri({
 
       try {
         const rescueHeader = buildSystemPrompt(targetsToRecheck, true, recordDate);
-        const rescuePrompt = `${rescueHeader}\n\nĐÂY LÀ VÒNG SOI CHÍNH XÁC 3FPS HD TRÊN CHÍNH VIDEO NÀY:
-- Lượt đọc trước còn thiếu hoặc cần kiểm tra lại ĐÚNG ${targetsToRecheck.length} TÊN EXCEL SAU: ${targetsToRecheck.join(', ')}.
-- Hãy tua kỹ toàn bộ đoạn tab "Hôm nay" (khung trắng chữ xanh dương) từ giây đầu đến giây cuối (đặc biệt chú ý các đoạn cuộn nhanh ở giữa video 0:10–0:35 và cuối video).
-- CHỈ XUẤT những tên trong ${targetsToRecheck.length} tên trên mà bạn THỰC SỰ NHÌN THẤY RÕ trên bảng (kèm mốc giây "ts" như "0:20" và đủ 7 cột số liệu khớp chuẩn công thức Viện phí & Điểm).
-- Nếu người nào THẬT SỰ KHÔNG CÓ trong video -> BỎ QUA (TUYỆT ĐỐI KHÔNG bịa số và KHÔNG copy số của người khác)!`;
+        const rescuePrompt = `${rescueHeader}\n\nTua kỹ toàn bộ đoạn tab "Hôm nay" ở mật độ 3fps HD để tìm và kiểm tra lại ĐÚNG ${targetsToRecheck.length} tên trên: ${targetsToRecheck.join(', ')}. Ai có mặt trên bảng thì ghi đủ 7 cột + mốc giây "ts"; ai thật sự không xuất hiện thì bỏ qua.`;
 
         const rescueRes = await generateContentStreamResilient(
           ai,
@@ -1672,10 +1717,10 @@ export async function analyzeUploadedVideoUri({
             },
           ],
           {
-            temperature: 0.0,
-            thinkingConfig: { thinkingBudget: 1536 },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             responseMimeType: 'application/json',
+            responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
           },
           (ev) => {
             if (ev.stage === 'streaming_staff') {
