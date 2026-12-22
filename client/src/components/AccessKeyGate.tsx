@@ -6,10 +6,6 @@ import {
   AlertCircle,
   Activity,
   ShieldCheck,
-  Sparkles,
-  Trophy,
-  CalendarClock,
-  Layers,
   ArrowRight,
 } from 'lucide-react';
 import {
@@ -232,33 +228,6 @@ function Portal3DBackground() {
   );
 }
 
-const FEATURES = [
-  {
-    icon: Sparkles,
-    title: 'AI Vision Quét Video HD',
-    desc: 'Phân tích nguyên file video theo đúng STT Excel, lọc riêng tab Hôm nay siêu chuẩn.',
-    accent: 'from-sky-400 to-blue-600',
-  },
-  {
-    icon: Trophy,
-    title: 'Tổng kết & Chấm KPI',
-    desc: 'Tự động cộng dồn 7–30 ngày, vinh danh Top 3, quản lý Nghỉ phép & xuất Excel 1 bấm.',
-    accent: 'from-amber-400 to-orange-500',
-  },
-  {
-    icon: CalendarClock,
-    title: 'Lịch trực Bệnh viện & Bar',
-    desc: 'Đăng ký 16 ca trực, tự đồng bộ sang Quán Bar tuần sau (+7 ngày) & gửi thẳng Discord.',
-    accent: 'from-violet-400 to-fuchsia-600',
-  },
-  {
-    icon: Layers,
-    title: 'Phân quyền Role & Cloud',
-    desc: 'Dữ liệu tách biệt theo từng Role, lưu trữ an toàn trên đám mây Supabase 24/7.',
-    accent: 'from-emerald-400 to-teal-600',
-  },
-];
-
 export function AccessKeyGate({ children }: { children: React.ReactNode }) {
   const { db, loading, refresh } = useEmsData();
   const location = useLocation();
@@ -364,184 +333,122 @@ export function AccessKeyGate({ children }: { children: React.ReactNode }) {
         {/* Top Luminous Perimeter Accent */}
         <div className="fixed top-0 left-0 right-0 h-[3px] z-20 ems-fx-topbar-aurora pointer-events-none" />
 
-        {/* Main Executive Split Layout */}
-        <div className="relative z-10 w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-          {/* LEFT HERO SECTION — Brand & Capabilities Showcase */}
-          <div className="lg:col-span-7 space-y-6 text-center lg:text-left">
-            <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-sky-500/12 border border-sky-400/30 text-sky-300 text-xs font-extrabold tracking-wide shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
-              HỆ THỐNG ĐIỀU HÀNH AI • NGÀNH EMS
+        {/* Clean Centered Executive Portal Layout */}
+        <div className="relative z-10 w-full max-w-md flex flex-col items-center space-y-6">
+          {/* Minimalist Brand Header */}
+          <div className="text-center space-y-2.5">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-sky-500/12 border border-sky-400/30 text-sky-300 text-[11px] font-extrabold tracking-widest uppercase">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+              HỆ THỐNG AI • NGÀNH EMS
             </div>
-
-            <div className="space-y-3">
-              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight leading-[1.15]">
-                Quản lý Hiệu suất &amp;{' '}
-                <span className="bg-gradient-to-r from-sky-300 via-blue-400 to-indigo-300 bg-clip-text text-transparent">
-                  Phân tích Video AI
-                </span>
-              </h1>
-              <p className="text-sm sm:text-base text-slate-300/90 max-w-xl mx-auto lg:mx-0 leading-relaxed">
-                Nền tảng chuyên nghiệp dành riêng cho đội ngũ quản lý EMS: quét tự động Ca cứu, Băng gạc, Viện phí &amp; Điểm hiệu suất theo STT Excel, chấm KPI và đồng bộ lịch trực trực tiếp lên Discord.
-              </p>
-            </div>
-
-            {/* 4 Modern Glass Feature Tiles */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-left">
-              {FEATURES.map((f) => {
-                const Icon = f.icon;
-                return (
-                  <div
-                    key={f.title}
-                    className="group rounded-2xl bg-white/[0.04] hover:bg-white/[0.075] border border-white/10 hover:border-sky-400/35 p-4 backdrop-blur-md transition-all duration-300"
-                  >
-                    <div className="flex items-start gap-3">
-                      <div
-                        className={`w-9 h-9 rounded-xl bg-gradient-to-br ${f.accent} text-white flex items-center justify-center shrink-0 shadow-md`}
-                      >
-                        <Icon className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <h3 className="text-xs sm:text-sm font-extrabold text-white group-hover:text-sky-200 transition">
-                          {f.title}
-                        </h3>
-                        <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 leading-relaxed">
-                          {f.desc}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Iconic Animated EMS ECG Heartbeat Line */}
-            <div className="hidden lg:flex items-center gap-4 pt-1">
-              <svg viewBox="0 0 360 36" className="w-72 h-8 overflow-visible" aria-hidden="true">
-                <defs>
-                  <linearGradient id="emsEcgGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="#0ea5e9" stopOpacity="0.1" />
-                    <stop offset="50%" stopColor="#38bdf8" stopOpacity="1" />
-                    <stop offset="100%" stopColor="#818cf8" stopOpacity="0.2" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M 0 18 L 90 18 L 106 18 L 116 6 L 126 30 L 138 2 L 150 28 L 160 18 L 230 18 L 244 10 L 254 24 L 264 18 L 360 18"
-                  fill="none"
-                  stroke="url(#emsEcgGrad)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className="ems-ecg-path"
-                />
-              </svg>
-              <span className="text-[11px] font-bold uppercase tracking-widest text-sky-300/70">
-                Realtime Cloud Sync • 24/7
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+              Quản lý Ngành{' '}
+              <span className="bg-gradient-to-r from-sky-300 via-blue-400 to-indigo-300 bg-clip-text text-transparent">
+                EMS AI
               </span>
-            </div>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-400">
+              Phân tích hiệu suất AI • Chấm KPI • Lịch trực thông minh
+            </p>
           </div>
 
-          {/* RIGHT LOGIN CARD — 3D Tilt + Animated Sparkling Holographic Frame */}
-          <div className="lg:col-span-5 flex justify-center">
-            <div
-              onMouseMove={handleCardMouseMove}
-              onMouseLeave={() => setCardTilt({ rx: 0, ry: 0 })}
-              style={{
-                transform: `perspective(1000px) rotateX(${cardTilt.rx}deg) rotateY(${cardTilt.ry}deg)`,
-                transition: 'transform 0.22s ease-out',
-              }}
-              className="w-full max-w-md"
-            >
-              <div className="ems-gate-card-frame">
-                {/* Twinkling 4-point Corner Stars on the Login Card Frame */}
-                <span
-                  className="ems-star-twinkle absolute -top-2.5 -right-2.5 text-lg text-sky-300 z-20 pointer-events-none select-none"
-                  style={{ textShadow: '0 0 14px #38bdf8, 0 0 4px #ffffff' }}
-                >
-                  ✦
-                </span>
-                <span
-                  className="ems-star-twinkle absolute -bottom-2 -left-2 text-sm text-indigo-300 z-20 pointer-events-none select-none"
-                  style={{ animationDelay: '1.1s', textShadow: '0 0 12px #818cf8, 0 0 4px #ffffff' }}
-                >
-                  ✦
-                </span>
+          {/* 3D Tilt + Animated Sparkling Holographic Login Card */}
+          <div
+            onMouseMove={handleCardMouseMove}
+            onMouseLeave={() => setCardTilt({ rx: 0, ry: 0 })}
+            style={{
+              transform: `perspective(1000px) rotateX(${cardTilt.rx}deg) rotateY(${cardTilt.ry}deg)`,
+              transition: 'transform 0.22s ease-out',
+            }}
+            className="w-full"
+          >
+            <div className="ems-gate-card-frame">
+              {/* Twinkling 4-point Corner Stars on the Login Card Frame */}
+              <span
+                className="ems-star-twinkle absolute -top-2.5 -right-2.5 text-lg text-sky-300 z-20 pointer-events-none select-none"
+                style={{ textShadow: '0 0 14px #38bdf8, 0 0 4px #ffffff' }}
+              >
+                ✦
+              </span>
+              <span
+                className="ems-star-twinkle absolute -bottom-2 -left-2 text-sm text-indigo-300 z-20 pointer-events-none select-none"
+                style={{ animationDelay: '1.1s', textShadow: '0 0 12px #818cf8, 0 0 4px #ffffff' }}
+              >
+                ✦
+              </span>
 
-                <div className="ems-gate-card-inner overflow-hidden">
-                  {/* Card Header with Radiant 3D Crest */}
-                  <div className="relative px-7 pt-7 pb-6 bg-gradient-to-br from-[#0F2147]/90 via-[#15306B]/70 to-[#0B1730]/80 border-b border-white/10">
-                    <div className="flex items-center gap-3.5">
-                      <div className="relative">
-                        <div className="absolute inset-0 rounded-2xl bg-sky-400/35 blur-md animate-pulse" />
-                        <div className="relative w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-600 p-[1.5px] shadow-lg">
-                          <div className="w-full h-full rounded-[14px] bg-[#09142B] flex items-center justify-center text-sky-300">
-                            <Activity className="w-6 h-6" />
-                          </div>
+              <div className="ems-gate-card-inner overflow-hidden">
+                {/* Card Header with Radiant 3D Crest */}
+                <div className="relative px-7 pt-6 pb-5 bg-gradient-to-br from-[#0F2147]/90 via-[#15306B]/65 to-[#0B1730]/80 border-b border-white/10">
+                  <div className="flex items-center gap-3.5">
+                    <div className="relative">
+                      <div className="absolute inset-0 rounded-2xl bg-sky-400/35 blur-md animate-pulse" />
+                      <div className="relative w-11 h-11 rounded-2xl bg-gradient-to-br from-sky-400 via-blue-600 to-indigo-600 p-[1.5px] shadow-lg">
+                        <div className="w-full h-full rounded-[14px] bg-[#09142B] flex items-center justify-center text-sky-300">
+                          <Activity className="w-5 h-5" />
                         </div>
                       </div>
-                      <div>
-                        <p className="text-[11px] font-extrabold uppercase tracking-widest text-sky-300">
-                          Cổng xác thực riêng
-                        </p>
-                        <h2 className="text-xl font-black text-white tracking-tight mt-0.5">
-                          Nhập Key truy cập
-                        </h2>
-                      </div>
                     </div>
-                    <p className="text-xs text-slate-300/90 mt-3.5 leading-relaxed">
-                      Mỗi mã Key gắn liền với <strong className="text-sky-200">Role dữ liệu</strong> và <strong className="text-amber-300">hiệu ứng VIP</strong> riêng do quản trị viên cấp.
-                    </p>
+                    <div>
+                      <p className="text-[10px] font-extrabold uppercase tracking-widest text-sky-300">
+                        Cổng xác thực riêng
+                      </p>
+                      <h2 className="text-lg font-black text-white tracking-tight mt-0.5">
+                        Nhập Key truy cập
+                      </h2>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Login Form */}
+                <form onSubmit={handleSubmit} className="p-7 space-y-5">
+                  <div>
+                    <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-300 mb-2">
+                      Mã Key truy cập
+                    </label>
+                    <div className="relative group">
+                      <KeyRound className="w-4 h-4 text-sky-400/80 group-focus-within:text-sky-300 absolute left-4 top-1/2 -translate-y-1/2 transition" />
+                      <input
+                        type="text"
+                        required
+                        autoFocus
+                        value={codeInput}
+                        onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
+                        placeholder="EMS-XXXX-XXXX"
+                        className="w-full pl-11 pr-4 py-3.5 rounded-2xl border border-sky-400/25 bg-[#071022]/90 focus:bg-[#09152E] focus:border-sky-400 focus:ring-4 focus:ring-sky-500/20 outline-none text-sm sm:text-base font-mono font-extrabold text-white placeholder:text-slate-500 tracking-[0.14em] uppercase transition"
+                      />
+                    </div>
                   </div>
 
-                  {/* Login Form */}
-                  <form onSubmit={handleSubmit} className="p-7 space-y-5">
-                    <div>
-                      <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-300 mb-2">
-                        Mã Key truy cập
-                      </label>
-                      <div className="relative group">
-                        <KeyRound className="w-4 h-4 text-sky-400/80 group-focus-within:text-sky-300 absolute left-4 top-1/2 -translate-y-1/2 transition" />
-                        <input
-                          type="text"
-                          required
-                          autoFocus
-                          value={codeInput}
-                          onChange={(e) => setCodeInput(e.target.value.toUpperCase())}
-                          placeholder="EMS-XXXX-XXXX"
-                          className="w-full pl-11 pr-4 py-3.5 rounded-2xl border border-sky-400/25 bg-[#071022]/90 focus:bg-[#09152E] focus:border-sky-400 focus:ring-4 focus:ring-sky-500/20 outline-none text-sm sm:text-base font-mono font-extrabold text-white placeholder:text-slate-500 tracking-[0.14em] uppercase transition"
-                        />
-                      </div>
+                  {errorMsg && (
+                    <div className="flex items-start gap-2.5 rounded-2xl bg-rose-500/15 border border-rose-400/35 px-4 py-3 text-xs font-bold text-rose-200">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{errorMsg}</span>
                     </div>
+                  )}
 
-                    {errorMsg && (
-                      <div className="flex items-start gap-2.5 rounded-2xl bg-rose-500/15 border border-rose-400/35 px-4 py-3 text-xs font-bold text-rose-200">
-                        <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                        <span>{errorMsg}</span>
-                      </div>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="ems-3d-badge w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#0284C7] via-[#2563EB] to-[#4F46E5] hover:from-[#0369A1] hover:via-[#1D4ED8] hover:to-[#4338CA] disabled:opacity-60 text-white text-sm font-extrabold shadow-xl shadow-blue-600/30 transition cursor-pointer"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Đang xác thực Key...
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-4 h-4" />
+                        <span>Mở khóa &amp; Vào hệ thống</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
                     )}
+                  </button>
 
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="ems-3d-badge w-full inline-flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-gradient-to-r from-[#0284C7] via-[#2563EB] to-[#4F46E5] hover:from-[#0369A1] hover:via-[#1D4ED8] hover:to-[#4338CA] disabled:opacity-60 text-white text-sm font-extrabold shadow-xl shadow-blue-600/30 transition cursor-pointer"
-                    >
-                      {submitting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" /> Đang xác thực Key...
-                        </>
-                      ) : (
-                        <>
-                          <ShieldCheck className="w-4 h-4" />
-                          <span>Mở khóa &amp; Vào hệ thống</span>
-                          <ArrowRight className="w-4 h-4" />
-                        </>
-                      )}
-                    </button>
-
-                    <p className="text-[11px] text-center text-slate-400 pt-1">
-                      Chưa có mã Key? Liên hệ quản trị viên EMS để được cấp quyền truy cập.
-                    </p>
-                  </form>
-                </div>
+                  <p className="text-[11px] text-center text-slate-400">
+                    Chưa có mã Key? Liên hệ quản trị viên EMS để được cấp quyền truy cập.
+                  </p>
+                </form>
               </div>
             </div>
           </div>
