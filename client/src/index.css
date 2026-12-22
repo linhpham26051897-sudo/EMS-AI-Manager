@@ -136,14 +136,14 @@
   content: '';
   position: absolute;
   inset: 0;
-  width: 45%;
+  width: 38%;
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.42),
+    rgba(255, 255, 255, 0.24),
     transparent
   );
-  animation: emsSheenSweep 4.2s ease-in-out infinite;
+  animation: emsSheenSweep 4.6s ease-in-out infinite;
   pointer-events: none;
 }
 
