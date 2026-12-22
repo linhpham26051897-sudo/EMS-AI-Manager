@@ -6,6 +6,7 @@ import type {
   EmsDatabase,
   ExcelFilterConfig,
   HealthStatus,
+  KpiTargets,
   OverviewMetrics,
   StaffRecord,
   WorkspaceRoleItem,
@@ -19,9 +20,12 @@ import {
   fetchDatabase,
   fetchHealth,
   setStoredAdminRoleId,
+  toggleLeaveApi,
   updateExcelFilterApi,
+  updateKpiTargetsApi,
   updateOverviewApi,
   updateStaffApi,
+  updateStaffProfileNoteApi,
 } from '../services/api';
 import { formatDateVn, getTodayDateStr } from '../utils/format';
 
@@ -62,6 +66,16 @@ interface EmsContextValue {
   deleteDay: (date: string) => Promise<void>;
   updateExcelFilter: (config: ExcelFilterConfig) => Promise<void>;
   deleteScan: (id: string) => Promise<void>;
+  updateKpiTargets: (targets: Partial<KpiTargets>) => Promise<void>;
+  toggleLeave: (params: {
+    recordDate: string;
+    hoTen: string;
+    onLeave: boolean;
+    reason?: string;
+  }) => Promise<void>;
+  updateStaffProfileNote: (hoTen: string, note: string) => Promise<void>;
+  darkMode: boolean;
+  toggleDarkMode: () => void;
   toast: string | null;
   showToast: (msg: string) => void;
 }
@@ -70,6 +84,7 @@ const EmsDataContext = createContext<EmsContextValue | null>(null);
 
 const LS_API_KEY = 'ems_ai_gemini_api_key';
 const LS_MODEL = 'ems_ai_gemini_model';
+const LS_THEME = 'ems_theme';
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const UPGRADE_FROM_MODELS = new Set([
   'gemini-2.5-flash',
@@ -100,6 +115,26 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
   const [model, setModelState] = useState<string>(readInitialModel);
   const [isSettingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LS_THEME) === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem(LS_THEME, darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, [darkMode]);
+
+  const toggleDarkMode = useCallback(() => {
+    setDarkMode((prev) => !prev);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -265,6 +300,37 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const updateKpiTargets = useCallback(
+    async (targets: Partial<KpiTargets>) => {
+      const updated = await updateKpiTargetsApi(targets);
+      setDb(updated);
+      showToast('Đã cập nhật chỉ tiêu KPI.');
+    },
+    [showToast]
+  );
+
+  const toggleLeave = useCallback(
+    async (params: { recordDate: string; hoTen: string; onLeave: boolean; reason?: string }) => {
+      const updated = await toggleLeaveApi(params);
+      setDb(updated);
+      showToast(
+        params.onLeave
+          ? `Đã đánh dấu Nghỉ phép cho "${params.hoTen}" (${formatDateVn(params.recordDate)}).`
+          : `Đã bỏ Nghỉ phép cho "${params.hoTen}" (${formatDateVn(params.recordDate)}).`
+      );
+    },
+    [showToast]
+  );
+
+  const updateStaffProfileNote = useCallback(
+    async (hoTen: string, note: string) => {
+      const updated = await updateStaffProfileNoteApi({ hoTen, note });
+      setDb(updated);
+      showToast(`Đã lưu ghi chú nội bộ cho "${hoTen}".`);
+    },
+    [showToast]
+  );
+
   const switchActiveRole = useCallback(
     async (roleId: string) => {
       setStoredAdminRoleId(roleId);
@@ -322,6 +388,11 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
         deleteDay,
         updateExcelFilter,
         deleteScan,
+        updateKpiTargets,
+        toggleLeave,
+        updateStaffProfileNote,
+        darkMode,
+        toggleDarkMode,
         toast,
         showToast,
       }}

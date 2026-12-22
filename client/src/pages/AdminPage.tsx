@@ -63,6 +63,7 @@ import type {
   ArchivedVideoItem,
   AuditLogItem,
   CloudStatus,
+  KeyVisualEffect,
   NotificationPriority,
   VideoBucketStatus,
   WorkspaceRoleColor,
@@ -86,19 +87,24 @@ import {
   adminLoginApi,
   adminLogoutApi,
   adminMoveVideoRoleApi,
+  adminPruneVideosApi,
+  adminRestoreBackupApi,
   adminSendNotificationApi,
   adminSessionApi,
   adminUpdateKeyApi,
   adminUpdateKeySettingsApi,
   adminUpdateRoleApi,
+  adminUpdateVideoSettingsApi,
   archiveVideoApi,
   connectCloudApi,
   disconnectCloudApi,
+  getAdminBackupDownloadUrl,
   getAdminVideoStreamUrl,
   pushLocalToCloudApi,
   resetSampleApi,
 } from '../services/api';
 import { getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
+import { getKeyEffectTheme, KEY_EFFECT_LIST } from '../utils/keyEffects';
 
 type AdminTab =
   | 'roles'
@@ -239,6 +245,7 @@ export function AdminPage() {
   // Create key form states
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyRole, setNewKeyRole] = useState<'user' | 'admin'>('user');
+  const [newKeyEffect, setNewKeyEffect] = useState<KeyVisualEffect>('none');
   const [newKeyWorkspaceRoleId, setNewKeyWorkspaceRoleId] = useState<string>('default');
   const [newKeyCustomCode, setNewKeyCustomCode] = useState('');
   const [newKeyExpiresDate, setNewKeyExpiresDate] = useState(''); // YYYY-MM-DD or '' for forever
@@ -253,16 +260,22 @@ export function AdminPage() {
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleDesc, setNewRoleDesc] = useState('');
   const [newRoleColor, setNewRoleColor] = useState<WorkspaceRoleColor>('emerald');
+  const [newRoleWebhook, setNewRoleWebhook] = useState('');
   const [creatingRole, setCreatingRole] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
   const [editRoleDesc, setEditRoleDesc] = useState('');
   const [editRoleColor, setEditRoleColor] = useState<WorkspaceRoleColor>('blue');
+  const [editRoleWebhook, setEditRoleWebhook] = useState('');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
   // Admin Video Vault states (organized by Role)
   const [videosList, setVideosList] = useState<ArchivedVideoItem[]>([]);
   const [videoBucketStatus, setVideoBucketStatus] = useState<VideoBucketStatus | null>(null);
+  const [videoRetentionDays, setVideoRetentionDays] = useState<number>(0);
+  const [videoQuotaBytes, setVideoQuotaBytes] = useState<number>(1024 * 1024 * 1024);
+  const [updatingRetention, setUpdatingRetention] = useState(false);
+  const [pruningVideos, setPruningVideos] = useState(false);
   const [videoStats, setVideoStats] = useState<{
     totalCount: number;
     totalBytes: number;
@@ -335,6 +348,11 @@ export function AdminPage() {
   const [changingPass, setChangingPass] = useState(false);
   const [passMsg, setPassMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
+  // Master-only Backup & Restore states
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [restoreMsg, setRestoreMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
+
   const loadRoles = useCallback(async (forceRefresh = false) => {
     setLoadingRoles(true);
     setRoleError(null);
@@ -355,6 +373,8 @@ export function AdminPage() {
       const res = await adminFetchVideosApi(forceRefresh);
       setVideosList(res.videos || []);
       setVideoBucketStatus(res.bucketStatus || null);
+      setVideoRetentionDays(Number(res.retentionDays) || 0);
+      setVideoQuotaBytes(Number(res.quotaBytes) || 1024 * 1024 * 1024);
       setVideoStats(
         res.stats || {
           totalCount: 0,
@@ -617,6 +637,53 @@ export function AdminPage() {
     }
   };
 
+  const handleChangeVideoRetention = async (nextDays: number) => {
+    setUpdatingRetention(true);
+    setVideoError(null);
+    try {
+      const res = await adminUpdateVideoSettingsApi(nextDays);
+      setVideoRetentionDays(res.retentionDays);
+      showToast(
+        res.retentionDays > 0
+          ? `Đã bật tự động dọn video quá ${res.retentionDays} ngày${
+              res.pruned?.removedCount ? ` (đã dọn ${res.pruned.removedCount} video)` : ''
+            }.`
+          : 'Đã tắt tự động dọn video (giữ vĩnh viễn).'
+      );
+      await loadVideos(false);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể lưu cấu hình dọn video.');
+    } finally {
+      setUpdatingRetention(false);
+    }
+  };
+
+  const handlePruneExpiredVideos = async () => {
+    const days = videoRetentionDays > 0 ? videoRetentionDays : 14;
+    if (
+      !window.confirm(
+        `Dọn sạch tất cả video đã lưu quá ${days} ngày để giải phóng dung lượng Kho Video?`
+      )
+    ) {
+      return;
+    }
+    setPruningVideos(true);
+    setVideoError(null);
+    try {
+      const res = await adminPruneVideosApi(days);
+      showToast(
+        res.removedCount > 0
+          ? `Đã dọn ${res.removedCount} video cũ, giải phóng ${(res.freedBytes / (1024 * 1024)).toFixed(1)} MB!`
+          : `Không có video nào quá ${days} ngày cần dọn.`
+      );
+      await loadVideos(true);
+    } catch (err) {
+      setVideoError(err instanceof Error ? err.message : 'Không thể dọn video quá hạn.');
+    } finally {
+      setPruningVideos(false);
+    }
+  };
+
   const filteredVideos = useMemo(() => {
     const q = videoSearch.trim().toLowerCase();
     return videosList.filter((v) => {
@@ -639,9 +706,11 @@ export function AdminPage() {
         name: newRoleName.trim(),
         description: newRoleDesc.trim(),
         color: newRoleColor,
+        discordWebhookUrl: newRoleWebhook.trim(),
       });
       setNewRoleName('');
       setNewRoleDesc('');
+      setNewRoleWebhook('');
       showToast(`Đã tạo Role "${res.role.name}" thành công!`);
       await Promise.all([loadRoles(false), refresh()]);
     } catch (err) {
@@ -656,6 +725,7 @@ export function AdminPage() {
     setEditRoleName(role.name);
     setEditRoleDesc(role.description || '');
     setEditRoleColor(role.color || 'blue');
+    setEditRoleWebhook(role.discordWebhookUrl || '');
     setRoleError(null);
   };
 
@@ -667,6 +737,7 @@ export function AdminPage() {
         name: editRoleName.trim(),
         description: editRoleDesc.trim(),
         color: editRoleColor,
+        discordWebhookUrl: editRoleWebhook.trim(),
       });
       setEditingRoleId(null);
       showToast('Đã cập nhật thông tin Role!');
@@ -726,6 +797,21 @@ export function AdminPage() {
       await Promise.all([loadKeys(false), loadRoles(false)]);
     } catch (err) {
       setKeyError(err instanceof Error ? err.message : 'Không thể đổi Role cho Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
+  const handleChangeKeyEffect = async (item: AccessKeyItem, nextEffect: KeyVisualEffect) => {
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      await adminUpdateKeyApi(item.id, { effect: nextEffect });
+      const fx = getKeyEffectTheme(nextEffect);
+      showToast(`Đã gắn hiệu ứng "${fx.shortLabel}" cho Key "${item.label}"!`);
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể đổi hiệu ứng cho Key.');
     } finally {
       setBusyKeyId(null);
     }
@@ -809,6 +895,7 @@ export function AdminPage() {
       const res = await adminCreateKeyApi({
         label: newKeyLabel.trim(),
         role: newKeyRole,
+        effect: newKeyEffect,
         workspaceRoleId: newKeyWorkspaceRoleId || 'default',
         customCode: newKeyCustomCode.trim() || undefined,
         expiresAt: newKeyExpiresDate.trim() || undefined,
@@ -817,6 +904,7 @@ export function AdminPage() {
       setJustCreatedKey(res.key);
       setNewKeyLabel('');
       setNewKeyRole('user');
+      setNewKeyEffect('none');
       setNewKeyCustomCode('');
       showToast(`Đã tạo Key "${res.key.code}" cho ${res.key.label}!`);
       await Promise.all([loadKeys(false), loadRoles(false)]);
@@ -1056,6 +1144,40 @@ export function AdminPage() {
       });
     } finally {
       setChangingPass(false);
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (
+      !window.confirm(
+        `Khôi phục toàn bộ hệ thống từ file "${file.name}"? Dữ liệu Role, Key, Lịch sử và Lịch trực hiện tại sẽ được thay thế bằng bản sao lưu này.`
+      )
+    ) {
+      if (backupFileInputRef.current) backupFileInputRef.current.value = '';
+      return;
+    }
+    setRestoringBackup(true);
+    setRestoreMsg(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await adminRestoreBackupApi(parsed);
+      setRestoreMsg({
+        ok: true,
+        text: `Đã khôi phục thành công ${res.restoredRoles} Role từ bản sao lưu "${file.name}"!`,
+      });
+      showToast(`Đã khôi phục toàn hệ thống (${res.restoredRoles} Role)!`);
+      await Promise.all([loadRoles(true), loadKeys(true), loadNotifications(true), refresh()]);
+    } catch (err) {
+      setRestoreMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : 'File sao lưu không hợp lệ.',
+      });
+    } finally {
+      setRestoringBackup(false);
+      if (backupFileInputRef.current) backupFileInputRef.current.value = '';
     }
   };
 
@@ -1444,6 +1566,19 @@ export function AdminPage() {
                   </div>
 
                   <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Link Discord Webhook (tùy chọn — gửi báo cáo 1 bấm)
+                    </label>
+                    <input
+                      type="url"
+                      value={newRoleWebhook}
+                      onChange={(e) => setNewRoleWebhook(e.target.value)}
+                      placeholder="https://discord.com/api/webhooks/..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-indigo-500 outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-2">
                       Màu nhận diện Role
                     </label>
@@ -1539,6 +1674,13 @@ export function AdminPage() {
                               className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs text-[#475569] outline-none focus:border-[#2563EB]"
                               placeholder="Mô tả ngắn..."
                             />
+                            <input
+                              type="url"
+                              value={editRoleWebhook}
+                              onChange={(e) => setEditRoleWebhook(e.target.value)}
+                              className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-indigo-500"
+                              placeholder="Discord Webhook URL (https://discord.com/api/webhooks/...)"
+                            />
                             <div className="flex flex-wrap gap-1.5">
                               {ROLE_COLOR_LIST.map((c) => (
                                 <button
@@ -1592,6 +1734,14 @@ export function AdminPage() {
                                     {isViewing && (
                                       <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-bold">
                                         Đang xem
+                                      </span>
+                                    )}
+                                    {(role.discordWebhookUrl || role.hasDiscordWebhook) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-extrabold"
+                                        title="Role này đã gắn Discord Webhook để gửi báo cáo 1 bấm"
+                                      >
+                                        <Send className="w-2.5 h-2.5" /> Discord
                                       </span>
                                     )}
                                   </div>
@@ -1868,6 +2018,73 @@ export function AdminPage() {
                   </p>
                 </div>
               </div>
+
+              {/* Storage Quota Bar (1 GB) & Auto-Prune Old Videos */}
+              {(() => {
+                const quotaPct = Math.min(
+                  100,
+                  Math.round((videoStats.totalBytes / Math.max(1, videoQuotaBytes)) * 100)
+                );
+                const usedMb = (videoStats.totalBytes / (1024 * 1024)).toFixed(1);
+                const quotaMb = Math.round(videoQuotaBytes / (1024 * 1024));
+                const barColor =
+                  quotaPct >= 85
+                    ? 'bg-rose-500'
+                    : quotaPct >= 65
+                      ? 'bg-amber-500'
+                      : 'bg-gradient-to-r from-[#2563EB] to-[#0EA5E9]';
+                return (
+                  <div className="rounded-2xl bg-[#F8FBFF] border border-[#DCE6F5] p-3.5 flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex-1 min-w-[220px] space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0F1B33] flex items-center gap-1.5">
+                          <HardDrive className="w-3.5 h-3.5 text-[#2563EB]" />
+                          Dung lượng Kho Video (Supabase 1 GB)
+                        </span>
+                        <span className="font-extrabold text-[#1D4ED8] tabular-nums">
+                          {usedMb} MB / {quotaMb} MB ({quotaPct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-[#E2EAF5] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                          style={{ width: `${Math.max(quotaPct, videoStats.totalCount > 0 ? 2 : 0)}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#334155]">
+                        <span>Tự dọn video cũ:</span>
+                        <select
+                          disabled={updatingRetention}
+                          value={videoRetentionDays}
+                          onChange={(e) => handleChangeVideoRetention(Number(e.target.value))}
+                          className="px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD8EC] text-xs font-bold text-[#0F1B33] outline-none cursor-pointer"
+                        >
+                          <option value={0}>Không tự xóa</option>
+                          <option value={7}>Quá 7 ngày</option>
+                          <option value={14}>Quá 14 ngày</option>
+                          <option value={30}>Quá 30 ngày</option>
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={pruningVideos}
+                        onClick={handlePruneExpiredVideos}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-bold transition cursor-pointer disabled:opacity-50"
+                      >
+                        {pruningVideos ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="w-3.5 h-3.5" />
+                        )}
+                        Dọn quá hạn
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Role Filter Pills + Search */}
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
@@ -2342,6 +2559,37 @@ export function AdminPage() {
                   </div>
                 </div>
 
+                {/* VIP Key Visual Effect Picker */}
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-2 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                    Hiệu ứng nổi bật VIP gắn cho Key này (hiển thị đẹp khi người đó đăng nhập)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {KEY_EFFECT_LIST.map((fx) => {
+                      const active = newKeyEffect === fx.id;
+                      return (
+                        <button
+                          key={fx.id}
+                          type="button"
+                          onClick={() => setNewKeyEffect(fx.id)}
+                          title={fx.description}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                            fx.id === 'none'
+                              ? active
+                                ? 'bg-[#0B1528] text-white border-[#0B1528]'
+                                : 'bg-white text-[#475569] border-[#CBD8EC] hover:bg-[#F8FBFF]'
+                              : `${fx.badgeClass} ${active ? 'ring-2 ring-offset-2 ring-[#2563EB] scale-[1.03]' : 'opacity-85 hover:opacity-100'}`
+                          }`}
+                        >
+                          <span>{fx.iconEmoji}</span>
+                          <span>{fx.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {keyError && (
                   <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2445,6 +2693,7 @@ export function AdminPage() {
                         <th className="py-3 pr-3">Người dùng / Ghi chú</th>
                         <th className="py-3 px-3">Mã Key</th>
                         <th className="py-3 px-3">Role (Nhóm)</th>
+                        <th className="py-3 px-3">Hiệu ứng VIP</th>
                         <th className="py-3 px-3">Quyền</th>
                         <th className="py-3 px-3">Trạng thái</th>
                         <th className="py-3 px-3">Hạn dùng</th>
@@ -2505,6 +2754,32 @@ export function AdminPage() {
                                   </option>
                                 ))}
                               </select>
+                            </td>
+                            <td className="py-3.5 px-3">
+                              {(() => {
+                                const fxTheme = getKeyEffectTheme(item.effect);
+                                return (
+                                  <select
+                                    disabled={busy}
+                                    value={item.effect || 'none'}
+                                    onChange={(e) =>
+                                      handleChangeKeyEffect(item, e.target.value as KeyVisualEffect)
+                                    }
+                                    title={`Chọn hiệu ứng nổi bật gắn cho ${item.label}`}
+                                    className={`px-2.5 py-1 rounded-xl border text-[11px] font-extrabold outline-none cursor-pointer disabled:opacity-50 ${fxTheme.badgeClass}`}
+                                  >
+                                    {KEY_EFFECT_LIST.map((fx) => (
+                                      <option
+                                        key={fx.id}
+                                        value={fx.id}
+                                        className="bg-white text-[#0F1B33]"
+                                      >
+                                        {fx.iconEmoji} {fx.shortLabel}
+                                      </option>
+                                    ))}
+                                  </select>
+                                );
+                              })()}
                             </td>
                             <td className="py-3.5 px-3">
                               {isAdminRole ? (
@@ -3841,6 +4116,71 @@ export function AdminPage() {
                   {changingPass ? 'Đang cập nhật...' : 'Cập nhật mật khẩu Admin'}
                 </button>
               </form>
+            </section>
+
+            {/* Full System Backup & Restore Card (Master-Only) */}
+            <section className="rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#0EA5E9] text-white flex items-center justify-center shrink-0">
+                    <Database className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#0F1B33]">
+                      Sao lưu &amp; Khôi phục toàn hệ thống (.json)
+                    </h3>
+                    <p className="text-xs text-[#64748B]">
+                      Chỉ Admin gốc (/admin) mới có quyền tải toàn bộ Role, Key, Lịch sử AI, Hiệu suất &amp; Lịch trực về 1 file dự phòng duy nhất.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <a
+                    href={getAdminBackupDownloadUrl()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-extrabold shadow-xs transition"
+                  >
+                    <Download className="w-4 h-4" /> Tải file Backup (.json)
+                  </a>
+                  <input
+                    ref={backupFileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={handleRestoreBackupFile}
+                  />
+                  <button
+                    type="button"
+                    disabled={restoringBackup}
+                    onClick={() => backupFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-[#CBD8EC] hover:border-[#2563EB] text-[#0F1B33] text-xs font-extrabold transition cursor-pointer disabled:opacity-55"
+                  >
+                    {restoringBackup ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#2563EB]" />
+                    ) : (
+                      <UploadCloud className="w-4 h-4 text-[#2563EB]" />
+                    )}
+                    {restoringBackup ? 'Đang khôi phục...' : 'Khôi phục từ Backup'}
+                  </button>
+                </div>
+              </div>
+
+              {restoreMsg && (
+                <div
+                  className={`flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold border ${
+                    restoreMsg.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}
+                >
+                  {restoreMsg.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{restoreMsg.text}</span>
+                </div>
+              )}
             </section>
 
             {/* Danger Zone — Reset all days/history (Only Master Admin) */}

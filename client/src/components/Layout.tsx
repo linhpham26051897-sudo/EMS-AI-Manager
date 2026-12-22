@@ -24,10 +24,14 @@ import {
   Wine,
   ClipboardList,
   Layers,
+  Trophy,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import { getRoleTheme } from '../utils/roleColors';
-import type { UserNotificationItem } from '../types/ems';
+import { getKeyEffectTheme } from '../utils/keyEffects';
+import type { KeyVisualEffect, UserNotificationItem } from '../types/ems';
 import {
   accessKeyLogoutApi,
   adminSessionApi,
@@ -38,6 +42,7 @@ import {
 } from '../services/api';
 import { formatDateVn } from '../utils/format';
 import { ApiKeyModal } from './ApiKeyModal';
+import { KeyEffectOverlay } from './KeyEffectOverlay';
 import { UserInboxDrawer } from './UserInboxDrawer';
 
 function EmsCrest() {
@@ -55,6 +60,12 @@ function getPageMeta(pathname: string) {
     return {
       title: 'Hiệu suất ngành EMS',
       subtitle: 'Thống kê hiệu suất nhân sự theo từng ngày',
+    };
+  }
+  if (pathname === '/tong-ket') {
+    return {
+      title: 'Tổng kết & KPI',
+      subtitle: 'Cộng dồn nhiều ngày theo STT Excel, xếp hạng Top 3 & chấm điểm KPI tự động',
     };
   }
   if (pathname === '/ca-cuu') {
@@ -124,6 +135,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
     isAdmin,
     switchActiveRole,
     setSettingsOpen,
+    darkMode,
+    toggleDarkMode,
     toast,
     showToast,
   } = useEmsData();
@@ -131,6 +144,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [userKeyLabel, setUserKeyLabel] = useState<string | null>(null);
+  const [userKeyEffect, setUserKeyEffect] = useState<KeyVisualEffect>('none');
   const [inboxOpen, setInboxOpen] = useState(false);
   const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -168,8 +182,16 @@ export function Layout({ children }: { children: React.ReactNode }) {
       .then((res) => setIsAdminLoggedIn(Boolean(res.authenticated)))
       .catch(() => setIsAdminLoggedIn(false));
     fetchAccessStatusApi()
-      .then((res) => setUserKeyLabel(res.role === 'key' ? res.keyInfo?.label || 'Đang dùng Key' : null))
-      .catch(() => setUserKeyLabel(null));
+      .then((res) => {
+        setUserKeyLabel(res.role === 'key' ? res.keyInfo?.label || 'Đang dùng Key' : null);
+        setUserKeyEffect(
+          res.role === 'key' && res.keyInfo?.effect ? res.keyInfo.effect : 'none'
+        );
+      })
+      .catch(() => {
+        setUserKeyLabel(null);
+        setUserKeyEffect('none');
+      });
     loadInbox(false);
   }, [location.pathname, loadInbox]);
 
@@ -273,6 +295,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
               <span>Hiệu suất</span>
             </span>
             <span className="text-[11px] opacity-75 tabular-nums">{currentStaffCount}</span>
+          </NavLink>
+
+          <NavLink to="/tong-ket" className={navLinkClass} onClick={() => setMobileMenuOpen(false)}>
+            <span className="flex items-center gap-3">
+              <Trophy className="w-4 h-4 shrink-0 text-amber-400 group-[.active]:text-white" />
+              <span>Tổng kết &amp; KPI</span>
+            </span>
           </NavLink>
 
           <NavLink to="/ca-cuu" className={navLinkClass} onClick={() => setMobileMenuOpen(false)}>
@@ -422,27 +451,46 @@ export function Layout({ children }: { children: React.ReactNode }) {
           Cài đặt Gemini AI
         </button>
 
-        {userKeyLabel && (
-          <div className="rounded-xl bg-white/[0.04] border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-300 truncate">
-              <KeyRound className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{userKeyLabel}</span>
-              {isAdminLoggedIn && (
-                <span className="px-1.5 py-0.5 rounded bg-violet-500/25 text-violet-200 text-[9px] font-extrabold uppercase shrink-0">
-                  Admin
-                </span>
-              )}
-            </span>
-            <button
-              type="button"
-              onClick={handleLogoutUserKey}
-              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-white/10 transition cursor-pointer shrink-0"
-              title="Đăng xuất Key"
+        {userKeyLabel && (() => {
+          const fxTheme = getKeyEffectTheme(userKeyEffect);
+          const hasFx = userKeyEffect && userKeyEffect !== 'none';
+          return (
+            <div
+              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 transition ${
+                hasFx
+                  ? fxTheme.darkBadgeClass
+                  : 'bg-white/[0.04] border-white/10 text-sky-300'
+              }`}
+              title={hasFx ? `Hiệu ứng VIP: ${fxTheme.label}` : undefined}
             >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold truncate">
+                {hasFx ? (
+                  <span className="text-xs leading-none shrink-0">{fxTheme.iconEmoji}</span>
+                ) : (
+                  <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">{userKeyLabel}</span>
+                {isAdminLoggedIn && (
+                  <span className="px-1.5 py-0.5 rounded bg-black/25 text-white text-[9px] font-extrabold uppercase shrink-0">
+                    Admin
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                onClick={handleLogoutUserKey}
+                className={`p-1 rounded-lg transition cursor-pointer shrink-0 ${
+                  hasFx
+                    ? 'hover:bg-black/15 opacity-80 hover:opacity-100'
+                    : 'text-slate-400 hover:text-rose-400 hover:bg-white/10'
+                }`}
+                title="Đăng xuất Key"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })()}
 
         {isAdminLoggedIn && (
           <button
@@ -463,6 +511,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#EEF3FA] flex">
+      <KeyEffectOverlay effect={userKeyEffect} />
       {/* Desktop Fixed Dark-Navy Executive Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0B1528] text-white p-5 border-r border-slate-800/80 sticky top-0 h-screen">
         {sidebarContent}
@@ -582,6 +631,30 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   hasKey ? 'bg-emerald-500' : 'bg-amber-500 animate-pulse'
                 }`}
               />
+            </button>
+
+            {/* VIP Key Effect Badge in Header (only shown when Admin assigned a custom effect) */}
+            {userKeyLabel && userKeyEffect !== 'none' && (() => {
+              const fxTheme = getKeyEffectTheme(userKeyEffect);
+              return (
+                <span
+                  className={`hidden xl:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-extrabold ${fxTheme.badgeClass}`}
+                  title={`Hiệu ứng VIP được cấp: ${fxTheme.label}`}
+                >
+                  <span>{fxTheme.iconEmoji}</span>
+                  <span>{userKeyLabel}</span>
+                </span>
+              );
+            })()}
+
+            {/* Dark Mode Toggle */}
+            <button
+              type="button"
+              onClick={toggleDarkMode}
+              title={darkMode ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối (Ca đêm)'}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[#F4F7FC] border border-[#E2EAF5] text-[#475569] hover:border-[#2563EB] hover:text-[#1D4ED8] transition cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
             </button>
 
             {/* User Inbox Bell Button */}

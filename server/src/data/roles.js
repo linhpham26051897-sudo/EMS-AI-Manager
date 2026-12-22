@@ -18,6 +18,28 @@ export function sanitizeRoleColor(color) {
   return ROLE_COLORS.includes(clean) ? clean : 'blue';
 }
 
+export function sanitizeDiscordWebhookUrl(url) {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (/^https:\/\/(discord\.com|discordapp\.com|canary\.discord\.com|ptb\.discord\.com)\/api\/webhooks\/.+/i.test(clean)) {
+    return clean.slice(0, 300);
+  }
+  return '';
+}
+
+export function toPublicRole(role) {
+  if (!role) return null;
+  return {
+    id: role.id,
+    name: role.name,
+    description: role.description || '',
+    color: sanitizeRoleColor(role.color),
+    isDefault: Boolean(role.isDefault),
+    hasDiscordWebhook: Boolean(role.discordWebhookUrl),
+    createdAt: role.createdAt || '',
+  };
+}
+
 export function sanitizeRoleId(roleId) {
   const clean = String(roleId || '').trim();
   if (!clean || clean === DEFAULT_ROLE_ID) return DEFAULT_ROLE_ID;
@@ -31,6 +53,7 @@ function createDefaultRole() {
     name: 'Mặc định (Chính)',
     description: 'Nhóm dữ liệu chính hiện có của hệ thống',
     color: 'blue',
+    discordWebhookUrl: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -44,6 +67,7 @@ function ensureDefaultRole(rolesList) {
     name: String(r.name || 'Role').trim().slice(0, 60) || 'Role',
     description: String(r.description || '').trim().slice(0, 200),
     color: sanitizeRoleColor(r.color),
+    discordWebhookUrl: sanitizeDiscordWebhookUrl(r.discordWebhookUrl),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

@@ -56,6 +56,22 @@ export function createEmptyDay(dateStr) {
   };
 }
 
+export const DEFAULT_KPI_TARGETS = {
+  dailyCases: 50,
+  weeklyCases: 300,
+  dailyPoints: 100,
+  weeklyPoints: 600,
+};
+
+export function normalizeKpiTargets(raw) {
+  return {
+    dailyCases: Math.max(0, Number(raw?.dailyCases ?? DEFAULT_KPI_TARGETS.dailyCases) || 0),
+    weeklyCases: Math.max(0, Number(raw?.weeklyCases ?? DEFAULT_KPI_TARGETS.weeklyCases) || 0),
+    dailyPoints: Math.max(0, Number(raw?.dailyPoints ?? DEFAULT_KPI_TARGETS.dailyPoints) || 0),
+    weeklyPoints: Math.max(0, Number(raw?.weeklyPoints ?? DEFAULT_KPI_TARGETS.weeklyPoints) || 0),
+  };
+}
+
 export function createSeedData(existingExcelFilter = null) {
   const now = new Date().toISOString();
   return {
@@ -70,6 +86,9 @@ export function createSeedData(existingExcelFilter = null) {
       columnName: '',
       names: [],
     },
+    kpiTargets: { ...DEFAULT_KPI_TARGETS },
+    leaveRecords: {},
+    staffNotes: {},
     days: {},
     scanHistory: [],
   };
@@ -117,6 +136,13 @@ export function readDb() {
       parsed.days = {};
       delete parsed.timeframes;
       writeDb(parsed);
+    }
+    parsed.kpiTargets = normalizeKpiTargets(parsed.kpiTargets);
+    if (!parsed.leaveRecords || typeof parsed.leaveRecords !== 'object') {
+      parsed.leaveRecords = {};
+    }
+    if (!parsed.staffNotes || typeof parsed.staffNotes !== 'object') {
+      parsed.staffNotes = {};
     }
 
     return parsed;
@@ -168,6 +194,11 @@ function normalizeDbShape(parsed) {
   return {
     organization: parsed?.organization || seed.organization,
     excelFilter: parsed?.excelFilter || seed.excelFilter,
+    kpiTargets: normalizeKpiTargets(parsed?.kpiTargets),
+    leaveRecords:
+      parsed?.leaveRecords && typeof parsed.leaveRecords === 'object' ? parsed.leaveRecords : {},
+    staffNotes:
+      parsed?.staffNotes && typeof parsed.staffNotes === 'object' ? parsed.staffNotes : {},
     days: parsed?.days && typeof parsed.days === 'object' ? parsed.days : {},
     scanHistory: Array.isArray(parsed?.scanHistory) ? parsed.scanHistory : [],
   };

@@ -17,14 +17,17 @@ import {
   formatDateVn,
   makeId,
   normalizeName,
+  normalizeKpiTargets,
 } from '../data/store.js';
 import {
   DEFAULT_ROLE_ID,
   findRoleById,
   getRolesStore,
   normalizeWorkspaceRoleId,
+  sanitizeDiscordWebhookUrl,
   sanitizeRoleColor,
   saveRolesStore,
+  toPublicRole,
 } from '../data/roles.js';
 import {
   clearAllCloudRecords,
@@ -57,6 +60,7 @@ import {
   getAccessKeyStore,
   getClientIp,
   getKeyEffectiveStatus,
+  normalizeKeyEffect,
   normalizeKeyRole,
   recordKeyActivity,
   saveAccessKeyStore,
@@ -86,6 +90,7 @@ import {
   deleteVideoArchiveById,
   finalizeVideoArchiveSession,
   getVideoArchiveStore,
+  pruneExpiredVideos,
   readVideoPartBuffer,
   reassignDeletedRoleVideosToDefault,
   saveVideoArchiveStore,
@@ -218,17 +223,21 @@ async function requireUserOrAdmin(req, res, next) {
 }
 
 function buildClientDbResponse(req, db) {
-  const activeRole = req.effectiveRole || {
-    id: DEFAULT_ROLE_ID,
-    name: 'Mặc định (Chính)',
-    description: '',
-    color: 'blue',
-    isDefault: true,
-  };
+  const activeRole = toPublicRole(
+    req.effectiveRole || {
+      id: DEFAULT_ROLE_ID,
+      name: 'Mặc định (Chính)',
+      description: '',
+      color: 'blue',
+      isDefault: true,
+      discordWebhookUrl: '',
+    }
+  );
+  const rolesPublic = (req.rolesStore?.roles || [req.effectiveRole]).map(toPublicRole).filter(Boolean);
   return {
     ...db,
     activeRole,
-    availableRoles: req.isAdminActor ? req.rolesStore?.roles || [activeRole] : [activeRole],
+    availableRoles: req.isAdminActor ? rolesPublic : [activeRole],
     isAdmin: Boolean(req.isAdminActor),
     cloud: getPublicCloudBadge(),
   };
@@ -563,6 +572,7 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
       const summary = await getRoleDbSummaryAsync(r.id);
       return {
         ...r,
+        hasDiscordWebhook: Boolean(r.discordWebhookUrl),
         keyCount: members.length,
         onlineCount: members.filter((m) => m.isOnline).length,
         members,
@@ -576,10 +586,17 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
 });
 
 router.post('/admin/roles', requireAdmin, async (req, res) => {
-  const { name = '', description = '', color = 'emerald' } = req.body || {};
+  const { name = '', description = '', color = 'emerald', discordWebhookUrl = '' } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 60);
   if (!cleanName) {
     return res.status(400).json({ error: 'Vui lòng nhập tên Role (nhóm dữ liệu).' });
+  }
+  const rawWebhook = String(discordWebhookUrl || '').trim();
+  const cleanWebhook = sanitizeDiscordWebhookUrl(rawWebhook);
+  if (rawWebhook && !cleanWebhook) {
+    return res.status(400).json({
+      error: 'Link Discord Webhook không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+    });
   }
 
   const rolesStore = await getRolesStore();
@@ -592,6 +609,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     name: cleanName,
     description: String(description || '').trim().slice(0, 200),
     color: sanitizeRoleColor(color),
+    discordWebhookUrl: cleanWebhook,
     isDefault: false,
     createdAt: new Date().toISOString(),
   };
@@ -609,13 +627,21 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
   });
   res.json({
     ok: true,
-    role: { ...newRole, keyCount: 0, onlineCount: 0, members: [], daysCount: 0, scansCount: 0 },
+    role: {
+      ...newRole,
+      hasDiscordWebhook: Boolean(newRole.discordWebhookUrl),
+      keyCount: 0,
+      onlineCount: 0,
+      members: [],
+      daysCount: 0,
+      scansCount: 0,
+    },
   });
 });
 
 router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { name, description, color } = req.body || {};
+  const { name, description, color, discordWebhookUrl } = req.body || {};
   const rolesStore = await getRolesStore();
   const target = rolesStore.roles.find((r) => r.id === id);
   if (!target) {
@@ -642,9 +668,22 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
   if (color !== undefined) {
     target.color = sanitizeRoleColor(color);
   }
+  if (discordWebhookUrl !== undefined) {
+    const rawWebhook = String(discordWebhookUrl || '').trim();
+    const cleanWebhook = sanitizeDiscordWebhookUrl(rawWebhook);
+    if (rawWebhook && !cleanWebhook) {
+      return res.status(400).json({
+        error: 'Link Discord Webhook không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+      });
+    }
+    target.discordWebhookUrl = cleanWebhook;
+  }
 
   await saveRolesStore(rolesStore);
-  res.json({ ok: true, role: target });
+  res.json({
+    ok: true,
+    role: { ...target, hasDiscordWebhook: Boolean(target.discordWebhookUrl) },
+  });
 });
 
 router.delete('/admin/roles/:id', requireAdmin, async (req, res) => {
@@ -823,6 +862,8 @@ router.get('/admin/videos', requireAdmin, async (req, res) => {
     videos,
     roles: rolesStore.roles,
     bucketStatus,
+    retentionDays: Number(store.retentionDays) || 0,
+    quotaBytes: 1024 * 1024 * 1024, // 1 GB Supabase Free storage reference
     stats: {
       totalCount: videos.length,
       totalBytes,
@@ -831,6 +872,40 @@ router.get('/admin/videos', requireAdmin, async (req, res) => {
       byRole,
     },
   });
+});
+
+router.put('/admin/videos/settings', requireAdmin, async (req, res) => {
+  const retentionDays = Math.max(0, Math.min(365, Number(req.body?.retentionDays) || 0));
+  const store = await getVideoArchiveStore();
+  store.retentionDays = retentionDays;
+  await saveVideoArchiveStore(store);
+  const pruned = retentionDays > 0 ? await pruneExpiredVideos(retentionDays) : { removedCount: 0, freedBytes: 0 };
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'info',
+    action:
+      retentionDays > 0
+        ? `Bật tự động dọn Kho Video quá ${retentionDays} ngày`
+        : 'Tắt tự động dọn Kho Video (giữ vĩnh viễn)',
+    details: pruned.removedCount > 0 ? `Đã dọn ngay ${pruned.removedCount} video quá hạn.` : '',
+  });
+  res.json({ ok: true, retentionDays, pruned });
+});
+
+router.post('/admin/videos/prune', requireAdmin, async (req, res) => {
+  const days = req.body?.days !== undefined ? Number(req.body.days) : null;
+  const pruned = await pruneExpiredVideos(days);
+  if (pruned.removedCount > 0) {
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'warning',
+      action: `Dọn ${pruned.removedCount} video quá hạn trong Kho Video`,
+      details: `Giải phóng ${(pruned.freedBytes / (1024 * 1024)).toFixed(1)} MB.`,
+    });
+  }
+  res.json({ ok: true, ...pruned });
 });
 
 router.get('/admin/videos/:id/stream', requireAdmin, async (req, res) => {
@@ -977,6 +1052,7 @@ router.get('/admin/keys', requireAdmin, async (req, res) => {
     const base = {
       ...k,
       role: normalizeKeyRole(k.role),
+      effect: normalizeKeyEffect(k.effect),
       workspaceRoleId: wsRole.id,
       workspaceRole: { id: wsRole.id, name: wsRole.name, color: wsRole.color },
       effectiveStatus,
@@ -1041,6 +1117,7 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     expiresAt = '',
     maxDevices = 1,
     role = 'user',
+    effect = 'none',
     workspaceRoleId = DEFAULT_ROLE_ID,
   } = req.body || {};
   const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
@@ -1064,6 +1141,7 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     code,
     label: String(label || 'Người dùng EMS').trim(),
     role: normalizeKeyRole(role),
+    effect: normalizeKeyEffect(effect),
     workspaceRoleId: wsRole.id,
     status: 'active',
     expiresAt: /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
@@ -1105,7 +1183,7 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
 
 router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { label, status, role, workspaceRoleId, expiresAt, maxDevices, resetDevices } =
+  const { label, status, role, effect, workspaceRoleId, expiresAt, maxDevices, resetDevices } =
     req.body || {};
   const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
   const idx = store.keys.findIndex((k) => k.id === id);
@@ -1118,6 +1196,7 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   const prevWsRoleId = normalizeWorkspaceRoleId(target.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
   if (label !== undefined) target.label = String(label).trim() || target.label;
   if (status === 'active' || status === 'revoked') target.status = status;
+  if (effect !== undefined) target.effect = normalizeKeyEffect(effect);
   if (role === 'admin' || role === 'user') {
     target.role = role;
     if (role !== prevRole) {
@@ -1176,6 +1255,7 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
     key: {
       ...target,
       role: normalizeKeyRole(target.role),
+      effect: normalizeKeyEffect(target.effect),
       workspaceRoleId: finalWsRole.id,
       workspaceRole: { id: finalWsRole.id, name: finalWsRole.name, color: finalWsRole.color },
       effectiveStatus: getKeyEffectiveStatus(target),
@@ -2527,6 +2607,290 @@ router.post('/reset-sample', requireAdmin, async (req, res) => {
     details: 'Admin gốc đã thực hiện xóa trắng dữ liệu hiệu suất & lịch sử AI.',
   });
   res.json({ ok: true, db: buildClientDbResponse(req, empty) });
+});
+
+// ================= KPI TARGETS, LEAVE (LOA) & STAFF PROFILE NOTES (PER ROLE) =================
+async function persistRoleMeta(roleId, db) {
+  await persistDbMutation(roleId, db, () =>
+    syncSettingToSupabase('role_meta_default', {
+      kpiTargets: db.kpiTargets,
+      leaveRecords: db.leaveRecords,
+      staffNotes: db.staffNotes,
+    })
+  );
+}
+
+router.put('/kpi-targets', requireUserOrAdmin, async (req, res) => {
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
+  db.kpiTargets = normalizeKpiTargets(req.body || {});
+  await persistRoleMeta(roleId, db);
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: 'Cập nhật mốc chỉ tiêu KPI',
+    details: `Ngày: ${db.kpiTargets.dailyCases} ca / ${db.kpiTargets.dailyPoints} điểm • Tuần: ${db.kpiTargets.weeklyCases} ca / ${db.kpiTargets.weeklyPoints} điểm`,
+  });
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
+});
+
+router.put('/leave', requireUserOrAdmin, async (req, res) => {
+  const { recordDate, hoTen, onLeave, reason = '' } = req.body || {};
+  const cleanName = String(hoTen || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Thiếu họ tên nhân sự.' });
+  }
+  const dateKey = normalizeDateStr(recordDate);
+  const nameKey = normalizeName(cleanName);
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
+  if (!db.leaveRecords || typeof db.leaveRecords !== 'object') db.leaveRecords = {};
+  if (!db.leaveRecords[dateKey] || typeof db.leaveRecords[dateKey] !== 'object') {
+    db.leaveRecords[dateKey] = {};
+  }
+
+  if (onLeave) {
+    db.leaveRecords[dateKey][nameKey] = String(reason || 'Nghỉ có phép').trim().slice(0, 120) || 'Nghỉ có phép';
+  } else {
+    delete db.leaveRecords[dateKey][nameKey];
+    if (Object.keys(db.leaveRecords[dateKey]).length === 0) {
+      delete db.leaveRecords[dateKey];
+    }
+  }
+
+  await persistRoleMeta(roleId, db);
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: onLeave
+      ? `Đánh dấu Nghỉ phép cho "${cleanName}" ngày ${formatDateVn(dateKey)}`
+      : `Bỏ đánh dấu Nghỉ phép cho "${cleanName}" ngày ${formatDateVn(dateKey)}`,
+    details: onLeave ? String(reason || 'Nghỉ có phép') : '',
+  });
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
+});
+
+router.put('/staff-profile-note', requireUserOrAdmin, async (req, res) => {
+  const { hoTen, note = '' } = req.body || {};
+  const cleanName = String(hoTen || '').trim();
+  if (!cleanName) {
+    return res.status(400).json({ error: 'Thiếu họ tên nhân sự.' });
+  }
+  const nameKey = normalizeName(cleanName);
+  const roleId = req.effectiveRoleId;
+  const db = await readDbForRoleAsync(roleId);
+  if (!db.staffNotes || typeof db.staffNotes !== 'object') db.staffNotes = {};
+  const cleanNote = String(note || '').trim().slice(0, 500);
+  if (cleanNote) {
+    db.staffNotes[nameKey] = cleanNote;
+  } else {
+    delete db.staffNotes[nameKey];
+  }
+  await persistRoleMeta(roleId, db);
+  res.json({ ok: true, db: buildClientDbResponse(req, db) });
+});
+
+// ================= DISCORD WEBHOOK REPORT SENDER (PER ROLE) =================
+router.post('/discord/send', requireUserOrAdmin, async (req, res) => {
+  try {
+    const role = req.effectiveRole;
+    const webhookUrl = sanitizeDiscordWebhookUrl(role?.discordWebhookUrl || '');
+    if (!webhookUrl) {
+      return res.status(400).json({
+        error: `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook. Hãy nhờ Admin vào /admin → Quản lý Role → Sửa Role để dán link Discord Webhook nhé!`,
+      });
+    }
+
+    const { title = '', content = '', color = 0x2563eb, plainText = '' } = req.body || {};
+    const cleanTitle = String(title || '').trim().slice(0, 240);
+    const cleanContent = String(content || '').trim();
+    const cleanPlain = String(plainText || '').trim();
+    if (!cleanContent && !cleanPlain) {
+      return res.status(400).json({ error: 'Nội dung gửi lên Discord không được để trống.' });
+    }
+
+    const payload = cleanPlain
+      ? {
+          username: `EMS AI • ${role.name}`,
+          content: cleanPlain.slice(0, 1950),
+        }
+      : {
+          username: `EMS AI • ${role.name}`,
+          embeds: [
+            {
+              title: cleanTitle || `Báo cáo EMS • ${role.name}`,
+              description: cleanContent.slice(0, 3900),
+              color: Number(color) || 0x2563eb,
+              footer: { text: `Hệ thống Quản lý EMS AI • Role: ${role.name}` },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        };
+
+    const discordRes = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (!discordRes.ok) {
+      const errText = await discordRes.text().catch(() => '');
+      return res.status(502).json({
+        error: `Discord từ chối Webhook (${discordRes.status}). Hãy kiểm tra lại link Webhook trong /admin! ${errText.slice(0, 120)}`,
+      });
+    }
+
+    logAuditEvent({
+      req,
+      category: 'data',
+      severity: 'info',
+      action: `Gửi báo cáo lên Discord (${cleanTitle || 'Lịch trực / Hiệu suất'})`,
+      details: `Đã gửi thành công vào kênh Webhook của Role "${role.name}".`,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể gửi báo cáo lên Discord.',
+    });
+  }
+});
+
+// ================= MASTER-ONLY FULL SYSTEM BACKUP & RESTORE =================
+router.get('/admin/backup', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố tải Backup toàn hệ thống',
+      details: 'Key Admin đã cố gọi API tải sao lưu toàn hệ thống (đã chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền sao lưu toàn hệ thống.',
+    });
+  }
+
+  try {
+    const [rolesStore, keysStore, notifStore] = await Promise.all([
+      getRolesStore(true),
+      getAccessKeyStore(true),
+      getNotificationsStore(true),
+    ]);
+
+    const roleDatabases = {};
+    const roleDuties = {};
+    for (const r of rolesStore.roles) {
+      roleDatabases[r.id] = await readDbForRoleAsync(r.id);
+      roleDuties[r.id] = await getDutySchedulesStore(true, r.id);
+    }
+
+    const backup = {
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      roles: rolesStore.roles,
+      accessKeys: keysStore,
+      notifications: notifStore,
+      roleDatabases,
+      roleDuties,
+    };
+
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'info',
+      action: 'Tải file Sao lưu (Backup) toàn hệ thống',
+      details: `Gồm ${rolesStore.roles.length} Role và ${keysStore.keys.length} Key.`,
+    });
+
+    const stamp = getTodayDateStr();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="ems-backup-${stamp}.json"`);
+    res.send(JSON.stringify(backup, null, 2));
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể tạo bản sao lưu hệ thống.',
+    });
+  }
+});
+
+router.post('/admin/restore', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố khôi phục Backup hệ thống',
+      details: 'Key Admin đã cố gọi API khôi phục Backup (đã chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền khôi phục dữ liệu.',
+    });
+  }
+
+  try {
+    const backup = req.body;
+    if (!backup || typeof backup !== 'object' || !Array.isArray(backup.roles)) {
+      return res.status(400).json({ error: 'File sao lưu không hợp lệ hoặc bị hỏng định dạng.' });
+    }
+
+    await saveRolesStore({ roles: backup.roles });
+
+    if (backup.accessKeys && Array.isArray(backup.accessKeys.keys)) {
+      await saveAccessKeyStore({
+        requireKeyForUsers: backup.accessKeys.requireKeyForUsers !== false,
+        keys: backup.accessKeys.keys,
+      });
+    }
+
+    if (backup.notifications && Array.isArray(backup.notifications.items)) {
+      await saveNotificationsStore({ items: backup.notifications.items });
+    }
+
+    let restoredRoles = 0;
+    const roleDatabases = backup.roleDatabases || {};
+    const roleDuties = backup.roleDuties || {};
+
+    for (const r of backup.roles) {
+      if (roleDatabases[r.id]) {
+        const dbData = roleDatabases[r.id];
+        if (r.id === DEFAULT_ROLE_ID) {
+          writeDb(dbData);
+          try {
+            await pushFullLocalDbToSupabase(dbData);
+            await syncSettingToSupabase('role_meta_default', {
+              kpiTargets: dbData.kpiTargets || {},
+              leaveRecords: dbData.leaveRecords || {},
+              staffNotes: dbData.staffNotes || {},
+            });
+          } catch {
+            // Cloud optional if disconnected
+          }
+        } else {
+          await saveRoleDbToCloudAsync(r.id, dbData);
+        }
+        restoredRoles++;
+      }
+      if (roleDuties[r.id]) {
+        await saveDutySchedulesStore(roleDuties[r.id], r.id);
+      }
+    }
+
+    logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'warning',
+      action: 'Khôi phục dữ liệu toàn hệ thống từ file Backup',
+      details: `Đã khôi phục ${restoredRoles} Role từ bản sao lưu ngày ${backup.exportedAt || 'không rõ'}.`,
+    });
+
+    res.json({ ok: true, restoredRoles });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể khôi phục từ bản sao lưu.',
+    });
+  }
 });
 
 export default router;

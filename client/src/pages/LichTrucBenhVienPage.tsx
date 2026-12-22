@@ -20,10 +20,11 @@ import {
   Eye,
   ClipboardList,
   StickyNote,
+  Send,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type { DayDutySchedule } from '../types/ems';
-import { fetchDutySchedulesApi, saveHospitalDutyApi } from '../services/api';
+import { fetchDutySchedulesApi, saveHospitalDutyApi, sendDiscordReportApi } from '../services/api';
 import {
   addDaysToDateStr,
   buildDutyDiscordText,
@@ -46,6 +47,7 @@ export function LichTrucBenhVienPage() {
   const [slotInputs, setSlotInputs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [sendingDiscord, setSendingDiscord] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [showDiscordPreview, setShowDiscordPreview] = useState(false);
 
@@ -205,6 +207,22 @@ export function LichTrucBenhVienPage() {
     const text = buildDutyDiscordText('hospital', activeDate, slots, false);
     navigator.clipboard.writeText(text);
     showToast(`Đã sao chép mẫu danh sách trực Bệnh viện ngày ${formatDateVn(activeDate)}!`);
+  };
+
+  const handleSendDiscord = async () => {
+    setSendingDiscord(true);
+    try {
+      const plainText = buildDutyDiscordText('hospital', activeDate, slots, false);
+      await sendDiscordReportApi({
+        title: `Lịch trực Bệnh viện ngày ${formatDateVn(activeDate)}`,
+        plainText,
+      });
+      showToast(`Đã gửi danh sách trực Bệnh viện ngày ${formatDateVn(activeDate)} lên Discord!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể gửi lên Discord.');
+    } finally {
+      setSendingDiscord(false);
+    }
   };
 
   const stats = useMemo(() => countDutyStats(slots), [slots]);
@@ -381,6 +399,24 @@ export function LichTrucBenhVienPage() {
             >
               <Copy className="w-3.5 h-3.5" />
               Copy mẫu gửi Discord
+            </button>
+            <button
+              type="button"
+              disabled={sendingDiscord}
+              onClick={handleSendDiscord}
+              title={
+                activeRole?.hasDiscordWebhook
+                  ? `Gửi thẳng danh sách trực lên kênh Discord của Role "${activeRole.name}"`
+                  : 'Cần gắn link Discord Webhook cho Role này trong /admin'
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-55 text-white text-xs font-bold shadow-xs transition cursor-pointer"
+            >
+              {sendingDiscord ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              Gửi Discord
             </button>
             {stats.totalRegistrations > 0 && (
               <button

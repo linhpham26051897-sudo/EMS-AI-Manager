@@ -13,6 +13,8 @@ import type {
   EmsDatabase,
   ExcelFilterConfig,
   HealthStatus,
+  KeyVisualEffect,
+  KpiTargets,
   NotificationPriority,
   OverviewMetrics,
   StaffRecord,
@@ -155,6 +157,7 @@ export async function adminCreateRoleApi(params: {
   name: string;
   description?: string;
   color?: WorkspaceRoleColor;
+  discordWebhookUrl?: string;
 }): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles`, {
     method: 'POST',
@@ -171,6 +174,7 @@ export async function adminUpdateRoleApi(
     name?: string;
     description?: string;
     color?: WorkspaceRoleColor;
+    discordWebhookUrl?: string;
   }
 ): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
@@ -337,6 +341,34 @@ export function getAdminVideoStreamUrl(id: string, download = false): string {
   return `${API_BASE}/admin/videos/${encodeURIComponent(id)}/stream${download ? '?download=1' : ''}`;
 }
 
+export async function adminUpdateVideoSettingsApi(retentionDays: number): Promise<{
+  ok: boolean;
+  retentionDays: number;
+  pruned: { removedCount: number; freedBytes: number };
+}> {
+  const res = await fetch(`${API_BASE}/admin/videos/settings`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ retentionDays }),
+  });
+  return handleResponse(res);
+}
+
+export async function adminPruneVideosApi(days?: number): Promise<{
+  ok: boolean;
+  removedCount: number;
+  freedBytes: number;
+}> {
+  const res = await fetch(`${API_BASE}/admin/videos/prune`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(days !== undefined ? { days } : {}),
+  });
+  return handleResponse(res);
+}
+
 // ================= MASTER-ONLY AUDIT LOGS & ANTI-TAMPER APIs =================
 export async function adminFetchAuditLogsApi(refresh = false): Promise<AdminAuditLogsResponse> {
   const res = await fetch(`${API_BASE}/admin/audit-logs${refresh ? '?refresh=1' : ''}`, {
@@ -382,6 +414,7 @@ export async function adminUpdateKeySettingsApi(
 export async function adminCreateKeyApi(params: {
   label: string;
   role?: 'user' | 'admin';
+  effect?: KeyVisualEffect;
   workspaceRoleId?: string;
   customCode?: string;
   prefix?: string;
@@ -402,6 +435,7 @@ export async function adminUpdateKeyApi(
   updates: {
     label?: string;
     role?: 'user' | 'admin';
+    effect?: KeyVisualEffect;
     workspaceRoleId?: string;
     status?: 'active' | 'revoked';
     expiresAt?: string | null;
@@ -1178,4 +1212,79 @@ export async function resetSampleApi(): Promise<EmsDatabase> {
   });
   const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
   return data.db;
+}
+
+// ================= KPI TARGETS, LEAVE (LOA) & STAFF PROFILE NOTES =================
+export async function updateKpiTargetsApi(targets: Partial<KpiTargets>): Promise<EmsDatabase> {
+  const res = await fetch(`${API_BASE}/kpi-targets`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(targets),
+  });
+  const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
+  return data.db;
+}
+
+export async function toggleLeaveApi(params: {
+  recordDate: string;
+  hoTen: string;
+  onLeave: boolean;
+  reason?: string;
+}): Promise<EmsDatabase> {
+  const res = await fetch(`${API_BASE}/leave`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
+  return data.db;
+}
+
+export async function updateStaffProfileNoteApi(params: {
+  hoTen: string;
+  note: string;
+}): Promise<EmsDatabase> {
+  const res = await fetch(`${API_BASE}/staff-profile-note`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  const data = await handleResponse<{ ok: boolean; db: EmsDatabase }>(res);
+  return data.db;
+}
+
+// ================= DISCORD WEBHOOK SENDER (PER ROLE) =================
+export async function sendDiscordReportApi(params: {
+  title?: string;
+  content?: string;
+  color?: number;
+  plainText?: string;
+}): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/discord/send`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(params),
+  });
+  return handleResponse(res);
+}
+
+// ================= MASTER-ONLY FULL SYSTEM BACKUP & RESTORE =================
+export function getAdminBackupDownloadUrl(): string {
+  return `${API_BASE}/admin/backup`;
+}
+
+export async function adminRestoreBackupApi(
+  backupJson: unknown
+): Promise<{ ok: boolean; restoredRoles: number }> {
+  const res = await fetch(`${API_BASE}/admin/restore`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(backupJson),
+  });
+  return handleResponse(res);
 }

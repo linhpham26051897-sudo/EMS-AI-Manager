@@ -139,6 +139,13 @@ export function normalizeKeyRole(role) {
   return String(role || '').trim().toLowerCase() === 'admin' ? 'admin' : 'user';
 }
 
+export const KEY_EFFECTS = ['none', 'aurora', 'gold', 'sakura', 'neon', 'snow', 'flame'];
+
+export function normalizeKeyEffect(effect) {
+  const clean = String(effect || '').trim().toLowerCase();
+  return KEY_EFFECTS.includes(clean) ? clean : 'none';
+}
+
 export function getKeyEffectiveStatus(keyObj) {
   if (!keyObj) return 'invalid';
   if (keyObj.status === 'revoked') return 'revoked';
@@ -243,6 +250,7 @@ export async function validateAndUseKey({ code, deviceId, req, action = 'Truy cá
       code: keyObj.code,
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
+      effect: normalizeKeyEffect(keyObj.effect),
       workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
@@ -324,6 +332,7 @@ export async function verifyUserAccessFromReq(req) {
       code: keyObj.code,
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
+      effect: normalizeKeyEffect(keyObj.effect),
       workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
@@ -347,6 +356,7 @@ export async function verifyAdminKeyFromReq(req) {
       code: keyObj.code,
       label: keyObj.label,
       role: 'admin',
+      effect: normalizeKeyEffect(keyObj.effect),
       workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },

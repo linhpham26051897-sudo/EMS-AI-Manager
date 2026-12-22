@@ -12,10 +12,16 @@ import {
   Check,
   X,
   FileSpreadsheet,
+  Send,
+  CalendarOff,
+  Loader2,
+  StickyNote,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import { DateSelector } from '../components/DateSelector';
 import { StaffModal } from '../components/StaffModal';
+import { StaffProfileModal } from '../components/StaffProfileModal';
+import { sendDiscordReportApi } from '../services/api';
 import type { StaffRecord } from '../types/ems';
 import { buildExcelTsvCopy, exportStaffToExcel } from '../utils/excel';
 import {
@@ -29,9 +35,21 @@ import {
 
 type SortField = 'diem' | 'caCuu' | 'caBang' | 'vienPhi' | 'cuoc911' | 'gioCoLuong' | 'hoTen';
 
+function normName(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function HieuSuatPage() {
   const {
     db,
+    activeRole,
     selectedDate,
     currentDayData,
     addStaff,
@@ -39,6 +57,7 @@ export function HieuSuatPage() {
     deleteStaff,
     updateOverview,
     deleteDay,
+    toggleLeave,
     showToast,
   } = useEmsData();
   const [search, setSearch] = useState('');
@@ -46,6 +65,8 @@ export function HieuSuatPage() {
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffRecord | null>(null);
+  const [profileStaffName, setProfileStaffName] = useState<string | null>(null);
+  const [sendingDiscord, setSendingDiscord] = useState(false);
 
   // Inline overview editor state
   const [editingOverview, setEditingOverview] = useState(false);
@@ -58,6 +79,8 @@ export function HieuSuatPage() {
   const staff = currentDayData.staff || [];
   const overview = currentDayData.overview || { caCuu: 0, caBang: 0, vienPhi: 0, gioTruc: 0 };
   const excelNames = db?.excelFilter?.names || [];
+  const dayLeaveMap = db?.leaveRecords?.[selectedDate] || {};
+  const staffNotes = db?.staffNotes || {};
 
   const top3 = useMemo(() => {
     return [...staff].sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu).slice(0, 3);
@@ -157,6 +180,24 @@ export function HieuSuatPage() {
     const text = buildDiscordReport('hieu-suat', selectedDate, filteredStaff);
     navigator.clipboard.writeText(text);
     showToast(`Đã sao chép báo cáo Hiệu suất ngày ${formatDateVn(selectedDate)}!`);
+  };
+
+  const handleSendDiscord = async () => {
+    if (filteredStaff.length === 0) return;
+    setSendingDiscord(true);
+    try {
+      const content = buildDiscordReport('hieu-suat', selectedDate, filteredStaff);
+      await sendDiscordReportApi({
+        title: `📊 BÁO CÁO HIỆU SUẤT NGÀNH EMS • Ngày ${formatDateVn(selectedDate)}`,
+        content,
+        color: 0x2563eb,
+      });
+      showToast(`Đã gửi báo cáo Hiệu suất ngày ${formatDateVn(selectedDate)} lên Discord!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể gửi lên Discord.');
+    } finally {
+      setSendingDiscord(false);
+    }
   };
 
   return (
@@ -361,7 +402,14 @@ export function HieuSuatPage() {
                     {getInitials(person.hoTen)}
                   </div>
                   <div className="min-w-0">
-                    <p className="font-bold text-[#0F1B33] text-sm sm:text-base truncate">{person.hoTen}</p>
+                    <button
+                      type="button"
+                      onClick={() => setProfileStaffName(person.hoTen)}
+                      className="font-bold text-[#0F1B33] hover:text-[#2563EB] text-sm sm:text-base truncate block transition cursor-pointer"
+                      title="Xem Hồ sơ cá nhân & biểu đồ phong độ"
+                    >
+                      {person.hoTen}
+                    </button>
                     <p className="text-xs text-[#64748B] tabular-nums">
                       {formatNumber(person.caCuu + person.caBang)} ca • {person.gioCoLuong} giờ
                     </p>
@@ -428,6 +476,24 @@ export function HieuSuatPage() {
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#DCE6F5] bg-white hover:bg-[#F4F8FD] text-[#334155] text-xs font-bold transition cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" /> Copy Discord
+          </button>
+          <button
+            type="button"
+            disabled={sendingDiscord}
+            onClick={handleSendDiscord}
+            title={
+              activeRole?.hasDiscordWebhook
+                ? `Gửi thẳng lên kênh Discord của Role "${activeRole.name}"`
+                : 'Cần gắn link Discord Webhook cho Role này trong /admin'
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-55 text-white text-xs font-bold transition cursor-pointer"
+          >
+            {sendingDiscord ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Send className="w-3.5 h-3.5" />
+            )}
+            Gửi Discord
           </button>
           <button
             type="button"
@@ -516,7 +582,29 @@ export function HieuSuatPage() {
                       {excelStt > 0 ? excelStt : idx + 1}
                     </td>
                     <td className="px-4 py-3.5">
-                      <div className="font-bold text-[#0F1B33]">{row.hoTen}</div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setProfileStaffName(row.hoTen)}
+                          className="font-bold text-[#0F1B33] hover:text-[#2563EB] transition cursor-pointer text-left"
+                          title="Bấm xem Hồ sơ phong độ 7–30 ngày & Ghi chú nội bộ"
+                        >
+                          {row.hoTen}
+                        </button>
+                        {Boolean(dayLeaveMap[normName(row.hoTen)]) && (
+                          <span
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-extrabold"
+                            title={dayLeaveMap[normName(row.hoTen)]}
+                          >
+                            <CalendarOff className="w-2.5 h-2.5" /> Nghỉ phép
+                          </span>
+                        )}
+                        {Boolean(staffNotes[normName(row.hoTen)]) && (
+                          <span title="Có ghi chú nội bộ">
+                            <StickyNote className="w-3 h-3 text-amber-500 shrink-0" />
+                          </span>
+                        )}
+                      </div>
                       {row.ghiChu && (
                         <div className="text-[11px] text-[#64748B] truncate max-w-52">{row.ghiChu}</div>
                       )}
@@ -549,6 +637,28 @@ export function HieuSuatPage() {
                     </td>
                     <td className="px-3 py-3.5 text-right">
                       <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleLeave({
+                              recordDate: selectedDate,
+                              hoTen: row.hoTen,
+                              onLeave: !dayLeaveMap[normName(row.hoTen)],
+                            })
+                          }
+                          className={`p-1.5 rounded-lg transition cursor-pointer ${
+                            dayLeaveMap[normName(row.hoTen)]
+                              ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
+                              : 'text-[#64748B] hover:text-amber-600 hover:bg-amber-50'
+                          }`}
+                          title={
+                            dayLeaveMap[normName(row.hoTen)]
+                              ? 'Bỏ đánh dấu Nghỉ phép ngày này'
+                              : 'Đánh dấu Nghỉ phép ngày này'
+                          }
+                        >
+                          <CalendarOff className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -595,6 +705,12 @@ export function HieuSuatPage() {
             await addStaff(data);
           }
         }}
+      />
+
+      <StaffProfileModal
+        staffName={profileStaffName}
+        focusDate={selectedDate}
+        onClose={() => setProfileStaffName(null)}
       />
     </div>
   );

@@ -272,6 +272,19 @@ export async function loadDbFromSupabase() {
       columnName: '',
       names: [],
     };
+    const roleMeta = settingsMap.get('role_meta_default') || {};
+    const kpiTargets = roleMeta.kpiTargets || {
+      dailyCases: 50,
+      weeklyCases: 300,
+      dailyPoints: 100,
+      weeklyPoints: 600,
+    };
+    const leaveRecords =
+      roleMeta.leaveRecords && typeof roleMeta.leaveRecords === 'object'
+        ? roleMeta.leaveRecords
+        : {};
+    const staffNotes =
+      roleMeta.staffNotes && typeof roleMeta.staffNotes === 'object' ? roleMeta.staffNotes : {};
 
     lastCloudError = null;
     lastCloudVerifiedOk = true;
@@ -279,6 +292,9 @@ export async function loadDbFromSupabase() {
     return {
       organization,
       excelFilter,
+      kpiTargets,
+      leaveRecords,
+      staffNotes,
       days,
       scanHistory,
     };

@@ -59,6 +59,14 @@ export interface CloudStatus {
 }
 
 export type WorkspaceRoleColor = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'cyan';
+export type KeyVisualEffect = 'none' | 'aurora' | 'gold' | 'sakura' | 'neon' | 'snow' | 'flame';
+
+export interface KpiTargets {
+  dailyCases: number;
+  weeklyCases: number;
+  dailyPoints: number;
+  weeklyPoints: number;
+}
 
 export interface WorkspaceRoleMember {
   id: string;
@@ -75,6 +83,8 @@ export interface WorkspaceRoleItem {
   description: string;
   color: WorkspaceRoleColor;
   isDefault: boolean;
+  discordWebhookUrl?: string;
+  hasDiscordWebhook?: boolean;
   createdAt: string;
   keyCount?: number;
   onlineCount?: number;
@@ -90,6 +100,9 @@ export interface EmsDatabase {
     lastUpdated: string;
   };
   excelFilter: ExcelFilterConfig;
+  kpiTargets?: KpiTargets;
+  leaveRecords?: Record<string, Record<string, string>>;
+  staffNotes?: Record<string, string>;
   days: Record<string, DayData>;
   scanHistory: ScanHistoryItem[];
   activeRole?: WorkspaceRoleItem;
@@ -159,6 +172,7 @@ export interface AccessKeyItem {
   code: string;
   label: string;
   role: 'user' | 'admin';
+  effect?: KeyVisualEffect;
   workspaceRoleId?: string;
   workspaceRole?: { id: string; name: string; color: WorkspaceRoleColor };
   status: 'active' | 'revoked';
@@ -197,6 +211,7 @@ export interface UserAccessStatus {
     code: string;
     label: string;
     role?: 'user' | 'admin';
+    effect?: KeyVisualEffect;
     workspaceRoleId?: string;
     workspaceRole?: WorkspaceRoleItem;
     expiresAt: string | null;
@@ -290,6 +305,8 @@ export interface AdminVideosResponse {
   videos: ArchivedVideoItem[];
   roles: WorkspaceRoleItem[];
   bucketStatus: VideoBucketStatus;
+  retentionDays?: number;
+  quotaBytes?: number;
   stats: {
     totalCount: number;
     totalBytes: number;

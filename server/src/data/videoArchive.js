@@ -33,6 +33,7 @@ let cachedBucketCheck = { checkedAt: 0, ready: false, error: null };
 function defaultIndex() {
   return {
     items: [],
+    retentionDays: 0, // 0 = keep forever, or 7 / 14 / 30 days
     updatedAt: new Date().toISOString(),
   };
 }
@@ -47,6 +48,7 @@ function readLocalIndex() {
     const parsed = JSON.parse(fs.readFileSync(ARCHIVE_INDEX_PATH, 'utf-8'));
     return {
       items: Array.isArray(parsed?.items) ? parsed.items : [],
+      retentionDays: Math.max(0, Number(parsed?.retentionDays) || 0),
       updatedAt: parsed?.updatedAt || new Date().toISOString(),
     };
   } catch {
@@ -82,6 +84,7 @@ export async function getVideoArchiveStore(forceCloud = false) {
         ) {
           memoryIndex = {
             items: cloudVal.items,
+            retentionDays: Math.max(0, Number(cloudVal.retentionDays) || 0),
             updatedAt: cloudVal.updatedAt || new Date().toISOString(),
           };
           writeLocalIndex(memoryIndex);
@@ -366,7 +369,32 @@ export async function finalizeVideoArchiveSession({
   store.items = [record, ...store.items.filter((x) => x.id !== record.id)].slice(0, 200);
   await saveVideoArchiveStore(store);
 
+  // Auto-prune expired videos cleanly in background if retentionDays is enabled
+  if (Number(store.retentionDays) > 0) {
+    pruneExpiredVideos(store.retentionDays).catch(() => {});
+  }
+
   return record;
+}
+
+export async function pruneExpiredVideos(overrideDays = null) {
+  const store = await getVideoArchiveStore();
+  const days = overrideDays !== null ? Math.max(0, Number(overrideDays) || 0) : Number(store.retentionDays) || 0;
+  if (days <= 0) return { removedCount: 0, freedBytes: 0 };
+
+  const cutoffMs = Date.now() - days * 24 * 60 * 60 * 1000;
+  const expired = (store.items || []).filter((item) => {
+    const t = new Date(item.uploadedAt || 0).getTime();
+    return !Number.isNaN(t) && t > 0 && t < cutoffMs;
+  });
+  if (expired.length === 0) return { removedCount: 0, freedBytes: 0 };
+
+  let freedBytes = 0;
+  for (const item of expired) {
+    freedBytes += Number(item.fileSize) || 0;
+    await deleteVideoArchiveById(item.id).catch(() => {});
+  }
+  return { removedCount: expired.length, freedBytes };
 }
 
 export async function readVideoPartBuffer(videoRecord, part) {
