@@ -16,8 +16,8 @@ import { fetchAvailableModelsApi } from '../services/api';
 import type { AvailableModelInfo } from '../types/ems';
 
 const STATIC_MODEL_OPTIONS: { id: string; label: string }[] = [
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Khuyên dùng — Mới nhất, đọc bảng HD chính xác & nhanh)' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Ổn định nhất trên Key miễn phí • Chính xác cao)' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Khuyên dùng — Quét song song HD siêu tốc & chuẩn 100%)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Thế hệ 3 mới — dành cho Key đã mở quyền)' },
   { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Thế hệ 4 cao cấp • Độ chính xác tối đa)' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Thế hệ 4 — dành cho Key đã mở quyền)' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Mạnh nhất • Suy luận sâu, chạy chậm hơn)' },

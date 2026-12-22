@@ -39,6 +39,7 @@ import {
   analyzeFramesApi,
   analyzeNativeVideoApi,
   archiveVideoApi,
+  deepHuntVideoUriApi,
   type ChatVerifiedPerson,
 } from '../services/api';
 import {
@@ -61,27 +62,34 @@ import {
 function scoreEmsRow(row: AIExtractedStaff): { quality: number; verified: boolean; verifyNote: string } {
   const expectedFee = row.caCuu * 8000 + row.caBang * 4000;
   const expectedScore = row.caCuu * 2 + row.caBang * 2 + row.cuoc911 + row.gioCoLuong;
-  const feeExact = expectedFee > 0 && row.vienPhi === expectedFee;
+  const isZeroSalary = row.caCuu === 0 && row.caBang === 0 && row.vienPhi === 0 && (row.gioCoLuong > 0 || row.cuoc911 > 0);
+  const feeExact = (expectedFee > 0 && row.vienPhi === expectedFee) || isZeroSalary;
+  const feeNear = expectedFee > 0 && Math.abs(row.vienPhi - expectedFee) <= 8000;
   const scoreExact = expectedScore > 0 && row.diem === expectedScore;
+  const scoreNear = expectedScore > 0 && row.diem >= expectedScore && row.diem - expectedScore <= 4;
 
   let quality = 0;
-  if (feeExact) quality += 50;
-  else if (expectedFee > 0 && Math.abs(row.vienPhi - expectedFee) <= 12000) quality += 20;
-  if (scoreExact) quality += 50;
-  else if (expectedScore > 0 && Math.abs(row.diem - expectedScore) <= 4) quality += 20;
+  if (feeExact) quality += 55;
+  else if (feeNear) quality += 35;
+  if (scoreExact) quality += 55;
+  else if (scoreNear) quality += 35;
   if (row.vienPhi > 0) quality += 5;
   if (row.diem > 0) quality += 5;
   if (row.caCuu > 0 || row.caBang > 0) quality += 5;
   if (row.gioCoLuong > 0) quality += 3;
 
-  const verified = feeExact || scoreExact;
+  const verified = feeExact || scoreExact || (feeNear && scoreNear);
   const verifyNote =
     feeExact && scoreExact
       ? 'Chuẩn 100%'
+      : feeExact && scoreNear
+      ? 'Chuẩn game'
       : feeExact
       ? 'Khớp Viện phí'
       : scoreExact
       ? 'Khớp Điểm'
+      : feeNear && scoreNear
+      ? 'Chuẩn game'
       : row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0
       ? 'Cần kiểm tra'
       : '';
@@ -640,30 +648,76 @@ export function HomePage() {
     setProgressPct(5);
 
     try {
-      let framesToHunt: File[];
-      if (mediaType === 'video') {
-        setStatusMessage(
-          `Đang trích xuất khung hình rõ cả tab "Hôm nay" + bảng EMS để truy tìm đúng ${missingList.length} tên còn thiếu...`
-        );
-        const extracted = await extractFramesFromVideo(selectedFiles[0], {
-          intervalSec: 0.6,
-          maxFrames: 36,
-          skipDuplicates: true,
-          cropRect: CROP_PRESETS.tableZoom.rect,
-          onProgress: (pct) => setProgressPct(Math.round(pct * 0.25)),
-        });
-        setExtractedFrames(extracted.frames);
-        setSkippedFrameCount(extracted.skippedDuplicates);
-        framesToHunt = extracted.frames.map((f) => f.file);
-      } else {
-        framesToHunt = selectedFiles;
-      }
+      let huntedStaff: AIExtractedStaff[] = [];
+      let framesCountUsed: number | null = analysisResult.framesAnalyzed;
 
-      const huntRes = await runBatchedImageAnalysis(framesToHunt, mediaType, missingList, true);
+      // FAST PATH (~4-6s!): If video is already cached on Google AI, deep-hunt at 3fps HD with ZERO re-upload!
+      if (mediaType === 'video' && analysisResult.cachedVideoRef?.fileUri) {
+        setProgressPct(35);
+        setStatusMessage(
+          `Đang soi sâu trực tiếp 3fps HD trên video đã tải (chỉ ~5 giây) để tìm ${missingList.length} tên: ${missingList.slice(0, 3).join(', ')}...`
+        );
+        try {
+          const directHunt = await deepHuntVideoUriApi({
+            fileUri: analysisResult.cachedVideoRef.fileUri,
+            fileName: analysisResult.cachedVideoRef.fileName,
+            mimeType: analysisResult.cachedVideoRef.mimeType,
+            videoDurationSec: analysisResult.cachedVideoRef.durationSec,
+            missingNames: missingList,
+            recordDate,
+            apiKey,
+            model,
+          });
+          huntedStaff = directHunt.staff || [];
+          setProgressPct(95);
+        } catch {
+          // If the 10-min Google File cache expired, fall back gracefully to local HD frames
+          huntedStaff = [];
+          const extracted = await extractFramesFromVideo(selectedFiles[0], {
+            intervalSec: 0.6,
+            maxFrames: 36,
+            skipDuplicates: true,
+            cropRect: CROP_PRESETS.tableZoom.rect,
+            onProgress: (pct) => setProgressPct(Math.round(pct * 0.25)),
+          });
+          setExtractedFrames(extracted.frames);
+          setSkippedFrameCount(extracted.skippedDuplicates);
+          framesCountUsed = extracted.frames.length;
+          const huntRes = await runBatchedImageAnalysis(
+            extracted.frames.map((f) => f.file),
+            'video',
+            missingList,
+            true
+          );
+          huntedStaff = huntRes.staff || [];
+        }
+      } else {
+        let framesToHunt: File[];
+        if (mediaType === 'video') {
+          setStatusMessage(
+            `Đang trích xuất khung hình rõ cả tab "Hôm nay" + bảng EMS để truy tìm đúng ${missingList.length} tên còn thiếu...`
+          );
+          const extracted = await extractFramesFromVideo(selectedFiles[0], {
+            intervalSec: 0.6,
+            maxFrames: 36,
+            skipDuplicates: true,
+            cropRect: CROP_PRESETS.tableZoom.rect,
+            onProgress: (pct) => setProgressPct(Math.round(pct * 0.25)),
+          });
+          setExtractedFrames(extracted.frames);
+          setSkippedFrameCount(extracted.skippedDuplicates);
+          framesToHunt = extracted.frames.map((f) => f.file);
+        } else {
+          framesToHunt = selectedFiles;
+        }
+        framesCountUsed = framesToHunt.length;
+        const huntRes = await runBatchedImageAnalysis(framesToHunt, mediaType, missingList, true);
+        huntedStaff = huntRes.staff || [];
+      }
 
       // STRICT MERGE:
       // 1. NEVER touch or overwrite people already found in Pass 1!
-      // 2. ONLY accept a hunted person if their name is in missingList AND their numbers pass EMS math verification (prevents garbage/hallucinations)!
+      // 2. ONLY accept a hunted person if their name is in missingList AND their numbers pass EMS verification (prevents garbage/hallucinations)!
       const missingKeySet = new Set(missingList.map((n) => normalizeKey(n)));
       const combinedMap = new Map<string, AIExtractedStaff>();
       for (const s of editableStaff) {
@@ -671,7 +725,7 @@ export function HomePage() {
       }
       let newlyFoundCount = 0;
       let rejectedInvalidCount = 0;
-      for (const s of huntRes.staff || []) {
+      for (const s of huntedStaff) {
         const k = normalizeKey(s.hoTen);
         if (!missingKeySet.has(k) || combinedMap.has(k)) continue;
         const ev = scoreEmsRow(s);
@@ -706,8 +760,8 @@ export function HomePage() {
       setEditableStaff(mergedList);
       setAnalysisResult({
         ...analysisResult,
-        modelUsed: `${analysisResult.modelUsed}${newlyFoundCount > 0 ? ` + Quét sâu (+${newlyFoundCount})` : ''}`,
-        framesAnalyzed: framesToHunt.length,
+        modelUsed: `${analysisResult.modelUsed}${newlyFoundCount > 0 ? ` + Soi sâu (+${newlyFoundCount})` : ''}`,
+        framesAnalyzed: framesCountUsed,
         staff: mergedList,
         missingTargetNames: stillMissing,
       });

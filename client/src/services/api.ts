@@ -931,7 +931,7 @@ export async function analyzeNativeVideoApi(params: {
       pct,
       `Bước 2/3 • Google AI đang giải mã video (${totalMb} MB)... (${elapsedPoll}s)`
     );
-    await new Promise((r) => setTimeout(r, attempts === 0 ? 500 : 900));
+    await new Promise((r) => setTimeout(r, attempts === 0 ? 400 : 700));
 
     let polled: { name: string; uri: string; mimeType?: string; state: string } | null = null;
     if (cleanApiKey) {
@@ -1062,6 +1062,41 @@ export async function analyzeNativeVideoApi(params: {
 
   const data = await handleResponse<{ ok: boolean; result: AIAnalysisResult }>(analyzeRes);
   params.onProgress?.(100, 'Hoàn tất quét toàn bộ nguyên file video!');
+  return data.result;
+}
+
+export async function deepHuntVideoUriApi(params: {
+  fileUri: string;
+  fileName: string;
+  mimeType: string;
+  videoDurationSec: number;
+  missingNames: string[];
+  recordDate: string;
+  apiKey: string;
+  model: string;
+}): Promise<{ modelUsed: string; staff: AIAnalysisResult['staff'] }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.apiKey.trim()) {
+    headers['x-gemini-api-key'] = params.apiKey.trim();
+  }
+  const res = await fetch(`${API_BASE}/analyze/video/deep-hunt-uri`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify({
+      fileUri: params.fileUri,
+      fileName: params.fileName,
+      mimeType: params.mimeType,
+      videoDurationSec: params.videoDurationSec,
+      missingNames: params.missingNames,
+      recordDate: params.recordDate,
+      model: params.model,
+    }),
+  });
+  const data = await handleResponse<{
+    ok: boolean;
+    result: { modelUsed: string; staff: AIAnalysisResult['staff'] };
+  }>(res);
   return data.result;
 }
 

@@ -85,7 +85,7 @@ const EmsDataContext = createContext<EmsContextValue | null>(null);
 const LS_API_KEY = 'ems_ai_gemini_api_key';
 const LS_MODEL = 'ems_ai_gemini_model';
 const LS_THEME = 'ems_theme';
-const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.6-flash';
 const UPGRADE_FROM_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-pro',

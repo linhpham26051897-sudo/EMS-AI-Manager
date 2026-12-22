@@ -145,6 +145,12 @@ export interface AIAnalysisResult {
   missingTargetNames?: string[];
   unmatchedCandidates?: AIExtractedStaff[];
   ignoredCount?: number;
+  cachedVideoRef?: {
+    fileUri: string;
+    fileName: string;
+    mimeType: string;
+    durationSec: number;
+  };
 }
 
 export interface HealthStatus {

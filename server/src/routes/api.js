@@ -106,6 +106,7 @@ import {
   analyzeNativeVideo,
   analyzeUploadedVideoUri,
   chatVerifyMedia,
+  deepHuntVideoUri,
   extractNamesFromImages,
   formatFriendlyError,
   getGeminiFileStatus,
@@ -266,7 +267,7 @@ router.get('/health', (_req, res) => {
   res.json({
     ok: true,
     hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-    defaultModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    defaultModel: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
     todayDate: getTodayDateStr(),
     cloud: getPublicCloudBadge(),
   });
@@ -2006,13 +2007,14 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
       onProgress: (ev) => {
         if (ev.stage === 'model_start') {
           activeModelLabel = ev.model;
+          const segText = ev.segmentCount > 1 ? `song song ${ev.segmentCount} đoạn HD` : 'HD siêu tốc';
           sendLine({
             type: 'progress',
-            pct: 56,
+            pct: 58,
             message:
               parsedTargets.length > 0
-                ? `AI (${ev.model}) đang rà video tìm đúng ${parsedTargets.length} tên Excel (tab Hôm nay)...`
-                : `AI (${ev.model}) đang xem toàn bộ nguyên file video (HD siêu tốc)...`,
+                ? `AI (${ev.model}) đang soi ${segText} tìm đủ ${parsedTargets.length} tên Excel (tab Hôm nay)...`
+                : `AI (${ev.model}) đang soi ${segText} toàn bộ bảng EMS...`,
           });
         } else if (ev.stage === 'retrying') {
           sendLine({
@@ -2090,6 +2092,42 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
     res.end();
   } finally {
     clearInterval(heartbeat);
+  }
+});
+
+router.post('/analyze/video/deep-hunt-uri', requireUserOrAdmin, async (req, res) => {
+  try {
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const {
+      fileUri,
+      fileName = '',
+      mimeType = 'video/mp4',
+      model = '',
+      missingNames = [],
+      recordDate = '',
+      videoDurationSec = 0,
+    } = req.body || {};
+    if (!fileUri) {
+      return res.status(400).json({ error: 'Thiếu mã video đã tải lên Google AI.' });
+    }
+    const result = await deepHuntVideoUri({
+      fileUri: String(fileUri),
+      fileName: String(fileName),
+      mimeType: String(mimeType),
+      apiKey: String(apiKey),
+      model: String(model),
+      missingNames: parseTargetNames(missingNames),
+      recordDate: normalizeDateStr(recordDate),
+      videoDurationSec: Number(videoDurationSec) || 0,
+    });
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /analyze/video/deep-hunt-uri:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : err.status || 500;
+    res.status(status).json({
+      error: formatFriendlyError(err),
+      code: err.code || 'DEEP_HUNT_URI_ERROR',
+    });
   }
 });
 
