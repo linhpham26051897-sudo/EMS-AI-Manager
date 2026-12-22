@@ -10,8 +10,6 @@ import {
   Trophy,
   CalendarClock,
   Layers,
-  Lock,
-  Cloud,
   ArrowRight,
 } from 'lucide-react';
 import {
@@ -539,26 +537,9 @@ export function AccessKeyGate({ children }: { children: React.ReactNode }) {
                       )}
                     </button>
 
-                    {/* Trust & Security Indicators */}
-                    <div className="pt-3 border-t border-white/10 space-y-3">
-                      <div className="grid grid-cols-3 gap-2 text-center">
-                        <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-1.5">
-                          <Lock className="w-3.5 h-3.5 text-sky-400 mx-auto mb-1" />
-                          <p className="text-[10px] font-bold text-slate-300">Bảo mật Key</p>
-                        </div>
-                        <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-1.5">
-                          <Cloud className="w-3.5 h-3.5 text-emerald-400 mx-auto mb-1" />
-                          <p className="text-[10px] font-bold text-slate-300">Lưu Cloud</p>
-                        </div>
-                        <div className="rounded-xl bg-white/[0.03] border border-white/[0.07] py-2 px-1.5">
-                          <Layers className="w-3.5 h-3.5 text-violet-400 mx-auto mb-1" />
-                          <p className="text-[10px] font-bold text-slate-300">Riêng theo Role</p>
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-center text-slate-400">
-                        Chưa có mã Key? Liên hệ quản trị viên EMS để được cấp quyền truy cập.
-                      </p>
-                    </div>
+                    <p className="text-[11px] text-center text-slate-400 pt-1">
+                      Chưa có mã Key? Liên hệ quản trị viên EMS để được cấp quyền truy cập.
+                    </p>
                   </form>
                 </div>
               </div>
