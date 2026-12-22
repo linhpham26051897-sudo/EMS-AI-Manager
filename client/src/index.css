@@ -29,74 +29,162 @@
   background: #9fb5d6;
 }
 
-/* ==================== VIP KEY VISUAL EFFECTS ==================== */
+/* ==================== VIP KEY 3D EFFECTS & SPARKLING ROLE FRAMES ==================== */
+@property --ems-sparkle-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
 @keyframes emsShimmer {
   0% { background-position: 0% 50%; }
   50% { background-position: 100% 50%; }
   100% { background-position: 0% 50%; }
 }
 
-@keyframes emsFallDrift {
-  0% {
-    transform: translate3d(0, -10px, 0) rotate(0deg);
-    opacity: 0;
-  }
-  12% {
-    opacity: 0.72;
-  }
-  85% {
-    opacity: 0.55;
-  }
-  100% {
-    transform: translate3d(38px, 102vh, 0) rotate(260deg);
-    opacity: 0;
-  }
+@keyframes emsRotateBorder {
+  0% { --ems-sparkle-angle: 0deg; }
+  100% { --ems-sparkle-angle: 360deg; }
 }
 
-@keyframes emsFloatUp {
-  0% {
-    transform: translate3d(0, 10px, 0) scale(0.7);
-    opacity: 0;
-  }
-  20% {
-    opacity: 0.7;
-  }
-  80% {
-    opacity: 0.35;
-  }
-  100% {
-    transform: translate3d(-22px, -85vh, 0) scale(1.15);
-    opacity: 0;
-  }
+@keyframes emsSheenSweep {
+  0% { transform: translateX(-160%) skewX(-22deg); }
+  45%, 100% { transform: translateX(260%) skewX(-22deg); }
 }
 
-@keyframes emsAuroraPulse {
+@keyframes emsStarTwinkle {
   0%, 100% {
-    opacity: 0.55;
-    transform: scaleX(1);
+    opacity: 0.35;
+    transform: scale(0.7) rotate(0deg);
   }
   50% {
-    opacity: 0.95;
-    transform: scaleX(1.12);
+    opacity: 1;
+    transform: scale(1.22) rotate(45deg);
   }
 }
 
-.ems-particle-fall {
-  animation-name: emsFallDrift;
-  animation-timing-function: linear;
-  animation-iteration-count: infinite;
-  will-change: transform, opacity;
+@keyframes emsEdgeGlideX {
+  0% { transform: translateX(-100%); opacity: 0; }
+  20%, 80% { opacity: 0.95; }
+  100% { transform: translateX(100%); opacity: 0; }
 }
 
-.ems-particle-float {
-  animation-name: emsFloatUp;
-  animation-timing-function: ease-out;
-  animation-iteration-count: infinite;
-  will-change: transform, opacity;
+@keyframes emsEdgeGlideY {
+  0% { transform: translateY(-100%); opacity: 0; }
+  20%, 80% { opacity: 0.95; }
+  100% { transform: translateY(100%); opacity: 0; }
 }
 
-.ems-aurora-glow {
-  animation: emsAuroraPulse 6s ease-in-out infinite;
+/* 3D Raised Specular Badge with Animated Gloss Sweep */
+.ems-3d-badge {
+  position: relative;
+  overflow: hidden;
+  transform-style: preserve-3d;
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.55),
+    inset 0 -2px 4px rgba(0, 0, 0, 0.22),
+    0 6px 18px -4px rgba(15, 23, 42, 0.35);
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
+}
+
+.ems-3d-badge:hover {
+  transform: perspective(500px) translateY(-1px) rotateX(6deg) scale(1.02);
+}
+
+.ems-3d-badge::after {
+  content: '';
+  position: absolute;
+  inset: -20% 0;
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.55),
+    transparent
+  );
+  animation: emsSheenSweep 3.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Sparkling Animated Role Pill Frame (Header & Sidebar) */
+.ems-role-sparkle-pill {
+  position: relative;
+  border-radius: 0.85rem;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--ems-sparkle-angle),
+    var(--role-c1, #38bdf8),
+    var(--role-c2, #2563eb),
+    #ffffff,
+    var(--role-c3, #818cf8),
+    var(--role-c2, #2563eb),
+    var(--role-c1, #38bdf8)
+  );
+  animation: emsRotateBorder 4.5s linear infinite;
+  box-shadow:
+    0 0 14px -2px rgba(var(--role-glow, 59, 130, 246), 0.45),
+    inset 0 0 6px rgba(255, 255, 255, 0.35);
+}
+
+.ems-role-sparkle-pill-inner {
+  position: relative;
+  overflow: hidden;
+  border-radius: calc(0.85rem - 2px);
+}
+
+.ems-role-sparkle-pill-inner::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.42),
+    transparent
+  );
+  animation: emsSheenSweep 4.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* Sparkling Animated Role Card Frame (Admin Role Cards & Workspace Accent) */
+.ems-role-card-sparkle {
+  position: relative;
+  border-radius: 1.5rem;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--ems-sparkle-angle),
+    rgba(var(--role-glow, 59, 130, 246), 0.25),
+    var(--role-c1, #38bdf8),
+    #ffffff,
+    var(--role-c2, #2563eb),
+    var(--role-c3, #818cf8),
+    rgba(var(--role-glow, 59, 130, 246), 0.25)
+  );
+  animation: emsRotateBorder 6s linear infinite;
+  box-shadow: 0 8px 24px -10px rgba(var(--role-glow, 59, 130, 246), 0.42);
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.ems-role-card-sparkle:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px -10px rgba(var(--role-glow, 59, 130, 246), 0.6);
+}
+
+.ems-role-card-sparkle-inner {
+  border-radius: calc(1.5rem - 2px);
+}
+
+.ems-star-twinkle {
+  animation: emsStarTwinkle 2.4s ease-in-out infinite;
+}
+
+.ems-edge-glide-x {
+  animation: emsEdgeGlideX 4.8s ease-in-out infinite;
+}
+
+.ems-edge-glide-y {
+  animation: emsEdgeGlideY 5.4s ease-in-out infinite;
 }
 
 .ems-fx-badge-aurora,
@@ -108,7 +196,7 @@
 
 .ems-fx-badge-gold,
 .ems-fx-topbar-gold {
-  background: linear-gradient(90deg, #f59e0b, #fde047, #f59e0b, #fbbf24);
+  background: linear-gradient(90deg, #d97706, #fde047, #f59e0b, #fef08a, #d97706);
   background-size: 240% 240%;
   animation: emsShimmer 3.5s ease infinite;
 }
@@ -136,7 +224,7 @@
 
 .ems-fx-badge-flame,
 .ems-fx-topbar-flame {
-  background: linear-gradient(90deg, #dc2626, #f97316, #f59e0b, #dc2626);
+  background: linear-gradient(90deg, #dc2626, #f97316, #fbbf24, #dc2626);
   background-size: 240% 240%;
   animation: emsShimmer 3s ease infinite;
 }

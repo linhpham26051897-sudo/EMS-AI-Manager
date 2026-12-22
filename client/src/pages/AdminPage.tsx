@@ -103,8 +103,9 @@ import {
   pushLocalToCloudApi,
   resetSampleApi,
 } from '../services/api';
-import { getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
+import { getRoleSparkleStyle, getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
 import { getKeyEffectTheme, KEY_EFFECT_LIST } from '../utils/keyEffects';
+import { KeyEffectOverlay } from '../components/KeyEffectOverlay';
 
 type AdminTab =
   | 'roles'
@@ -252,6 +253,7 @@ export function AdminPage() {
   const [newKeyMaxDevices, setNewKeyMaxDevices] = useState<number>(1);
   const [creatingKey, setCreatingKey] = useState(false);
   const [justCreatedKey, setJustCreatedKey] = useState<AccessKeyItem | null>(null);
+  const [previewEffect, setPreviewEffect] = useState<KeyVisualEffect | null>(null);
 
   // Workspace Roles states
   const [rolesList, setRolesList] = useState<WorkspaceRoleItem[]>([]);
@@ -1257,9 +1259,34 @@ export function AdminPage() {
   }
 
   const isConnected = Boolean(adminCloud?.connected);
+  const previewRoleObj =
+    rolesList.find((r) => r.id === newKeyWorkspaceRoleId) || activeRole || rolesList[0] || null;
 
   return (
     <div className="min-h-screen bg-[#EEF3FA] p-4 sm:p-6 lg:p-8">
+      {previewEffect && (
+        <>
+          <KeyEffectOverlay
+            effect={previewEffect}
+            roleColor={previewRoleObj?.color || 'blue'}
+            showRoleFrame
+          />
+          <div className="fixed bottom-5 left-5 z-[70] flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#0B1528]/95 text-white border border-white/15 shadow-2xl text-xs font-bold">
+            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>
+              Đang xem thử 3D: <strong>{getKeyEffectTheme(previewEffect).shortLabel}</strong> • Khung Role:{' '}
+              <strong>{previewRoleObj?.name || 'Mặc định'}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewEffect(null)}
+              className="ml-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold cursor-pointer"
+            >
+              Tắt xem thử
+            </button>
+          </div>
+        </>
+      )}
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Admin Banner */}
         <section className="rounded-3xl bg-[#0B1528] text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
@@ -1654,10 +1681,20 @@ export function AdminPage() {
                     return (
                       <div
                         key={role.id}
-                        className={`rounded-3xl bg-white border p-5 shadow-xs flex flex-col justify-between gap-4 transition ${
-                          isViewing ? 'border-[#2563EB] ring-2 ring-[#2563EB]/15' : 'border-[#DCE6F5]'
-                        }`}
+                        className="ems-role-card-sparkle"
+                        style={getRoleSparkleStyle(role.color) as React.CSSProperties}
                       >
+                        <div
+                          className={`ems-role-card-sparkle-inner bg-white h-full p-5 flex flex-col justify-between gap-4 relative transition ${
+                            isViewing ? 'ring-2 ring-[#2563EB]/25' : ''
+                          }`}
+                        >
+                        <span
+                          className="ems-star-twinkle absolute top-3.5 right-3.5 text-sm leading-none pointer-events-none select-none"
+                          style={{ color: theme.c1, textShadow: `0 0 8px rgba(${theme.glowRgb}, 0.85)` }}
+                        >
+                          ✦
+                        </span>
                         {isEditing ? (
                           <div className="space-y-3">
                             <input
@@ -1843,6 +1880,7 @@ export function AdminPage() {
                             </div>
                           </>
                         )}
+                        </div>
                       </div>
                     );
                   })}
@@ -2559,12 +2597,34 @@ export function AdminPage() {
                   </div>
                 </div>
 
-                {/* VIP Key Visual Effect Picker */}
+                {/* VIP Key 3D Visual Effect Picker + Live 3D Preview */}
                 <div>
-                  <label className="block text-xs font-bold text-[#1E293B] mb-2 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                    Hiệu ứng nổi bật VIP gắn cho Key này (hiển thị đẹp khi người đó đăng nhập)
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <label className="text-xs font-bold text-[#1E293B] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                      Hiệu ứng 3D nổi bật VIP gắn cho Key (kèm khung lấp lánh theo màu Role)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (previewEffect) {
+                          setPreviewEffect(null);
+                        } else {
+                          const target = newKeyEffect !== 'none' ? newKeyEffect : 'gold';
+                          setNewKeyEffect(target);
+                          setPreviewEffect(target);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                        previewEffect
+                          ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                          : 'bg-[#EEF4FF] border-[#C8DCFF] text-[#1D4ED8] hover:bg-[#DCE9FF]'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      {previewEffect ? 'Tắt xem thử 3D' : 'Xem thử 3D trực tiếp'}
+                    </button>
+                  </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {KEY_EFFECT_LIST.map((fx) => {
                       const active = newKeyEffect === fx.id;
@@ -2572,7 +2632,12 @@ export function AdminPage() {
                         <button
                           key={fx.id}
                           type="button"
-                          onClick={() => setNewKeyEffect(fx.id)}
+                          onClick={() => {
+                            setNewKeyEffect(fx.id);
+                            if (previewEffect) {
+                              setPreviewEffect(fx.id === 'none' ? null : fx.id);
+                            }
+                          }}
                           title={fx.description}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                             fx.id === 'none'

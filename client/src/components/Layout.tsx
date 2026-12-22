@@ -29,7 +29,7 @@ import {
   Moon,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
-import { getRoleTheme } from '../utils/roleColors';
+import { getRoleSparkleStyle, getRoleTheme } from '../utils/roleColors';
 import { getKeyEffectTheme } from '../utils/keyEffects';
 import type { KeyVisualEffect, UserNotificationItem } from '../types/ems';
 import {
@@ -405,13 +405,19 @@ export function Layout({ children }: { children: React.ReactNode }) {
                 Role
               </span>
               <span
-                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] font-bold truncate max-w-[140px] ${
-                  getRoleTheme(activeRole.color).darkBadge
-                }`}
-                title={activeRole.name}
+                className="ems-role-sparkle-pill inline-flex max-w-[148px]"
+                style={getRoleSparkleStyle(activeRole.color) as React.CSSProperties}
+                title={`Role: ${activeRole.name}`}
               >
-                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRoleTheme(activeRole.color).dot}`} />
-                <span className="truncate">{activeRole.name}</span>
+                <span
+                  className={`ems-role-sparkle-pill-inner inline-flex items-center gap-1.5 px-2 py-0.5 bg-[#0B1528] text-[11px] font-extrabold truncate ${
+                    getRoleTheme(activeRole.color).darkBadge
+                  }`}
+                >
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${getRoleTheme(activeRole.color).dot}`} />
+                  <span className="truncate">{activeRole.name}</span>
+                  <span className="ems-star-twinkle text-[10px] leading-none shrink-0">✦</span>
+                </span>
               </span>
             </div>
           )}
@@ -511,7 +517,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-screen bg-[#EEF3FA] flex">
-      <KeyEffectOverlay effect={userKeyEffect} />
+      <KeyEffectOverlay
+        effect={userKeyEffect}
+        roleColor={activeRole?.color || null}
+        showRoleFrame={Boolean(activeRole)}
+      />
       {/* Desktop Fixed Dark-Navy Executive Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0B1528] text-white p-5 border-r border-slate-800/80 sticky top-0 h-screen">
         {sidebarContent}
@@ -559,46 +569,58 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            {/* Workspace Role Indicator (Admin Switcher vs Regular User Read-Only Badge) */}
+            {/* Workspace Role Indicator with Sparkling Role Frame */}
             {activeRole &&
               (isAdmin && availableRoles.length > 1 ? (
                 <div
-                  className={`inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 rounded-xl border text-xs font-bold transition ${
-                    getRoleTheme(activeRole.color).badge
-                  }`}
+                  className="ems-role-sparkle-pill inline-flex"
+                  style={getRoleSparkleStyle(activeRole.color) as React.CSSProperties}
                   title="Admin: Chuyển xem dữ liệu & lịch sử của từng Role"
                 >
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      getRoleTheme(activeRole.color).dot
+                  <div
+                    className={`ems-role-sparkle-pill-inner inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1.5 text-xs font-bold transition ${
+                      getRoleTheme(activeRole.color).badge
                     }`}
-                  />
-                  <select
-                    value={activeRole.id}
-                    onChange={(e) => switchActiveRole(e.target.value)}
-                    className="bg-transparent outline-none text-xs font-extrabold cursor-pointer max-w-[140px] sm:max-w-[180px]"
                   >
-                    {availableRoles.map((r) => (
-                      <option key={r.id} value={r.id} className="bg-white text-[#0F1B33]">
-                        Role: {r.name}
-                      </option>
-                    ))}
-                  </select>
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        getRoleTheme(activeRole.color).dot
+                      }`}
+                    />
+                    <select
+                      value={activeRole.id}
+                      onChange={(e) => switchActiveRole(e.target.value)}
+                      className="bg-transparent outline-none text-xs font-extrabold cursor-pointer max-w-[140px] sm:max-w-[180px]"
+                    >
+                      {availableRoles.map((r) => (
+                        <option key={r.id} value={r.id} className="bg-white text-[#0F1B33]">
+                          Role: {r.name}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="ems-star-twinkle text-[10px] leading-none shrink-0">✦</span>
+                  </div>
                 </div>
               ) : (
-                <span
-                  className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold ${
-                    getRoleTheme(activeRole.color).badge
-                  }`}
+                <div
+                  className="ems-role-sparkle-pill hidden sm:inline-flex"
+                  style={getRoleSparkleStyle(activeRole.color) as React.CSSProperties}
                   title={`Bạn đang dùng chung dữ liệu của Role: ${activeRole.name}`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      getRoleTheme(activeRole.color).dot
+                    className={`ems-role-sparkle-pill-inner inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-extrabold ${
+                      getRoleTheme(activeRole.color).badge
                     }`}
-                  />
-                  <span className="max-w-[140px] truncate">{activeRole.name}</span>
-                </span>
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        getRoleTheme(activeRole.color).dot
+                      }`}
+                    />
+                    <span className="max-w-[140px] truncate">{activeRole.name}</span>
+                    <span className="ems-star-twinkle text-[10px] leading-none shrink-0">✦</span>
+                  </span>
+                </div>
               ))}
 
             {/* Excel Filter Quick Badge */}
