@@ -799,7 +799,7 @@ function readVideoDurationSec(file: File): Promise<number> {
       vid.preload = 'metadata';
       const cleanup = (dur: number) => {
         URL.revokeObjectURL(url);
-        resolve(Number.isFinite(dur) && dur > 0 ? Math.round(dur) : 0);
+        resolve(Number.isFinite(dur) && dur > 0 ? Math.floor(dur) : 0);
       };
       vid.onloadedmetadata = () => cleanup(vid.duration);
       vid.onerror = () => cleanup(0);

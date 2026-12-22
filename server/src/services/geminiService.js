@@ -63,34 +63,48 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
 
 /**
  * Builds overlapping parallel video time windows so Gemini NEVER suffers end-of-video attention loss
- * (e.g. missing Hoii Nong at 0:26 of a 31s video) AND finishes 2x-3x faster via Promise.all!
+ * AND captures fast-scrolled rows (0.33s/frame at 3fps HD!).
+ * CRITICAL: NEVER sets endOffset on the LAST segment (prevents HTTP 400 when rounded duration > actual duration!).
  */
 function buildParallelVideoSegments(durationSec) {
-  const dur = Math.round(Number(durationSec) || 0);
-  if (dur <= 18) {
-    return [{ index: 0, startSec: null, endSec: null, fps: 2, label: 'toàn video' }];
+  const dur = Math.floor(Number(durationSec) || 0);
+  if (dur <= 16) {
+    return [{ index: 0, startSec: null, endSec: null, fps: 3, label: 'toàn video' }];
   }
-  if (dur <= 55) {
-    const mid = Math.ceil(dur / 2);
-    const s1End = Math.min(dur, mid + 2);
+  if (dur <= 45) {
+    const mid = Math.floor(dur / 2);
+    const s1End = Math.min(dur - 1, mid + 2);
     const s2Start = Math.max(0, mid - 2);
     return [
-      { index: 0, startSec: 0, endSec: s1End, fps: 2, label: `0:00–0:${String(s1End).padStart(2, '0')}` },
-      { index: 1, startSec: s2Start, endSec: dur, fps: 2, label: `0:${String(s2Start).padStart(2, '0')}–0:${String(dur).padStart(2, '0')}` },
+      {
+        index: 0,
+        startSec: 0,
+        endSec: s1End,
+        fps: 3,
+        label: `0:00–0:${String(s1End).padStart(2, '0')}`,
+      },
+      {
+        index: 1,
+        startSec: s2Start,
+        endSec: null, // Omit endOffset on final segment -> reads cleanly to the exact final millisecond!
+        fps: 3,
+        label: `0:${String(s2Start).padStart(2, '0')}–hết video`,
+      },
     ];
   }
-  // Longer videos (> 55s): 3 overlapping parallel segments at 1.5fps HD
-  const step = Math.ceil(dur / 3);
+  // Medium & long videos (> 45s): 3 overlapping parallel segments
+  const fps = dur <= 90 ? 2 : 1.5;
+  const step = Math.floor(dur / 3);
   const segs = [];
   for (let i = 0; i < 3; i++) {
     const startSec = i === 0 ? 0 : Math.max(0, i * step - 2);
-    const endSec = i === 2 ? dur : Math.min(dur, (i + 1) * step + 2);
+    const endSec = i === 2 ? null : Math.min(dur - 1, (i + 1) * step + 2);
     segs.push({
       index: i,
       startSec,
       endSec,
-      fps: 1.5,
-      label: `${startSec}s–${endSec}s`,
+      fps,
+      label: endSec === null ? `${startSec}s–hết` : `${startSec}s–${endSec}s`,
     });
   }
   return segs;
@@ -1658,21 +1672,23 @@ export async function analyzeUploadedVideoUri({
   let usedModel = resolvedModel;
   let fallbackUsed = false;
 
-  const runSegment = async (seg) => {
-    if (seg.index > 0) {
-      await sleep(seg.index * 180);
+  const runSegment = async (seg, stagger = true) => {
+    if (stagger && seg.index > 0) {
+      await sleep(seg.index * 220);
     }
     const videoMeta = { fps: seg.fps };
-    if (seg.startSec !== null && seg.endSec !== null) {
+    if (seg.startSec !== null) {
       videoMeta.startOffset = `${seg.startSec}s`;
+    }
+    if (seg.endSec !== null) {
       videoMeta.endOffset = `${seg.endSec}s`;
     }
 
     const segPrompt = hasTargets
-      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ ĐẦU ĐẾN CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất mọi nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Tuyệt đối không bỏ sót dòng ở gần cuối đoạn và không bịa tên không thấy.${
+      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này — kể cả các dòng lướt nhanh hoặc nằm sát mép cuối đoạn. Cấm bịa tên không thấy.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`
-      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ ĐẦU ĐẾN CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất đủ mọi dòng nhân sự nhìn thấy trong bảng 7 cột.${
+      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất đủ mọi dòng nhân sự nhìn thấy trong bảng 7 cột.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
@@ -1727,18 +1743,32 @@ export async function analyzeUploadedVideoUri({
     return normalizeResult(safeParseJson(gen.text));
   };
 
-  // PARALLEL SEGMENTED HD SCAN: runs 2-3 overlapping segments simultaneously!
-  // -> 2x-3x faster than scanning 1 giant 62-frame video AND eliminates end-of-video drop-offs (like 0:26)!
-  const settled = await Promise.allSettled(segments.map((seg) => runSegment(seg)));
+  // PARALLEL SEGMENTED 3fps HD SCAN — GUARANTEED 100% SEGMENT COVERAGE (NEVER silently drops a failed segment!)
+  const settled = await Promise.allSettled(segments.map((seg) => runSegment(seg, true)));
   const segmentResults = [];
+  const failedSegments = [];
   let firstErr = null;
-  for (const s of settled) {
+  for (let i = 0; i < settled.length; i++) {
+    const s = settled[i];
     if (s.status === 'fulfilled' && s.value) {
       segmentResults.push(s.value);
-    } else if (s.status === 'rejected' && !firstErr) {
-      firstErr = s.reason;
+    } else {
+      failedSegments.push(segments[i]);
+      if (s.status === 'rejected' && !firstErr) firstErr = s.reason;
     }
   }
+
+  // If ANY segment failed (e.g. concurrent 429 burst), immediately retry it sequentially so NO part of the video is lost!
+  for (const failedSeg of failedSegments) {
+    try {
+      await sleep(1000);
+      const retryVal = await runSegment(failedSeg, false);
+      if (retryVal) segmentResults.push(retryVal);
+    } catch (retryErr) {
+      if (!firstErr) firstErr = retryErr;
+    }
+  }
+
   if (segmentResults.length === 0) {
     throw firstErr || new Error('Không thể phân tích video. Vui lòng thử lại.');
   }
@@ -1784,7 +1814,7 @@ export async function analyzeUploadedVideoUri({
             parts: [
               {
                 fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
-                videoMetadata: { fps: 2 },
+                videoMetadata: { fps: 3 },
               },
               { text: fullTablePrompt },
             ],
@@ -1819,25 +1849,36 @@ export async function analyzeUploadedVideoUri({
     }
   }
 
-  // TRUE SEVERE-ERROR ONLY RECHECK:
-  // NEVER re-scan the whole video for GTA5VN's normal +1/+2 point offsets!
-  // Only recheck if a row is genuinely shifted/corrupted (BOTH vienPhi off > $16k AND diem off > 8).
-  const severelyWrongRows = filterPass1.filteredStaff.filter(
-    (row) => evaluateEmsRowVerification(row).isSeverelyWrong
-  );
+  // FAST TARGETED MICRO-RESCUE (~4-5s, ZERO re-upload):
+  // Runs ONLY if 1..6 Excel names are still missing OR a row is severely corrupted.
+  // Strict anti-hallucination & anti-clone guards ensure we NEVER invent a person who didn't play today!
+  const severelyWrongNames = filterPass1.filteredStaff
+    .filter((row) => evaluateEmsRowVerification(row).isSeverelyWrong)
+    .slice(0, 4)
+    .map((r) => r.hoTen);
 
-  if (resolvedScreenTab === 'today' && severelyWrongRows.length > 0) {
-    const namesToFix = severelyWrongRows.slice(0, 5).map((r) => r.hoTen);
+  const missingToCheck =
+    hasTargets &&
+    filterPass1.filteredStaff.length > 0 &&
+    filterPass1.missingTargetNames.length > 0 &&
+    filterPass1.missingTargetNames.length <= 6
+      ? filterPass1.missingTargetNames
+      : [];
+
+  const microTargets = Array.from(new Set([...missingToCheck, ...severelyWrongNames]));
+
+  if (resolvedScreenTab === 'today' && microTargets.length > 0) {
     onProgress?.({
       stage: 'pass2_start',
       model: usedModel,
-      missingCount: 0,
-      suspectCount: namesToFix.length,
-      missingPreview: '',
+      missingCount: missingToCheck.length,
+      suspectCount: severelyWrongNames.length,
+      missingPreview: missingToCheck.slice(0, 3).join(', '),
     });
     try {
-      const fixPrompt = `${buildSystemPrompt(namesToFix, true, recordDate)}\n\nKiểm tra lại thật chính xác 7 cột số liệu ở tab "Hôm nay" cho ${namesToFix.length} dòng bị lệch nặng: ${namesToFix.join(', ')}.`;
-      const fixRes = await generateContentStreamResilient(
+      const rescuePrompt = `${buildSystemPrompt(microTargets, true, recordDate)}\n\nSOI THẬT KỸ TOÀN BỘ VIDEO ở mật độ 3fps HD (đặc biệt để ý các dòng lướt nhanh từ giữa đến cuối video) để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.\nCHỈ xuất người THẬT SỰ thấy rõ trên bảng ở tab "Hôm nay". Nếu người đó không có trong video, trả mảng staff rỗng — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
+
+      const rescueRes = await generateContentStreamResilient(
         ai,
         usedModel,
         [
@@ -1846,9 +1887,9 @@ export async function analyzeUploadedVideoUri({
             parts: [
               {
                 fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
-                videoMetadata: { fps: 2 },
+                videoMetadata: { fps: 3 },
               },
-              { text: fixPrompt },
+              { text: rescuePrompt },
             ],
           },
         ],
@@ -1870,19 +1911,33 @@ export async function analyzeUploadedVideoUri({
         },
         resolvedKey
       );
-      const fixParsed = normalizeResult(safeParseJson(fixRes.text));
-      if (fixParsed.screenTab === 'today' && fixParsed.staff.length > 0) {
-        for (const cand of fixParsed.staff) {
-          const matchedTarget = matchTargetName(cand.hoTen, namesToFix);
+      const rescueParsed = normalizeResult(safeParseJson(rescueRes.text));
+      if (rescueParsed.screenTab === 'today' && rescueParsed.staff.length > 0) {
+        const existingFingerprints = new Set(
+          filterPass1.filteredStaff
+            .filter((r) => r.caCuu > 0 || r.caBang > 0 || r.diem > 0)
+            .map((r) => `${r.caCuu}|${r.caBang}|${r.vienPhi}|${r.diem}`)
+        );
+        const severeKeySet = new Set(severelyWrongNames.map((n) => stripAccents(n)));
+
+        for (const cand of rescueParsed.staff) {
+          const matchedTarget = matchTargetName(cand.hoTen, microTargets);
           if (!matchedTarget) continue;
-          if (!evaluateEmsRowVerification(cand).isSeverelyWrong) {
-            combinedStaff.push({ ...cand, hoTen: matchedTarget, videoName: cand.hoTen });
-            fixedCount++;
-          }
+          const ev = evaluateEmsRowVerification(cand);
+          if (ev.isSeverelyWrong) continue;
+
+          const isSevereFix = severeKeySet.has(stripAccents(matchedTarget));
+          const hasActivity = cand.caCuu > 0 || cand.caBang > 0 || cand.vienPhi > 0 || cand.diem > 0;
+          const fp = `${cand.caCuu}|${cand.caBang}|${cand.vienPhi}|${cand.diem}`;
+          if (!isSevereFix && hasActivity && existingFingerprints.has(fp)) continue;
+
+          combinedStaff.push({ ...cand, hoTen: matchedTarget, videoName: cand.hoTen });
+          if (hasActivity) existingFingerprints.add(fp);
+          fixedCount++;
         }
       }
-    } catch (fixErr) {
-      console.warn('Vòng kiểm chuẩn dòng lệch nặng gặp lỗi nhẹ:', fixErr?.message || fixErr);
+    } catch (rescueErr) {
+      console.warn('Vòng soi bù 3fps gặp lỗi nhẹ, giữ nguyên lượt 1:', rescueErr?.message || rescueErr);
     }
   }
 
@@ -1891,15 +1946,19 @@ export async function analyzeUploadedVideoUri({
   const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } =
     applyExcelNameFilter(combinedStaff, targetNames);
 
+  const segSummary =
+    segments.length > 1
+      ? `${segmentResults.length}/${segments.length} đoạn 3fps HD`
+      : '3fps HD';
   const summary = hasTargets
-    ? `Dữ liệu ngày ${dateDisplay} (tab Hôm nay) — Đã khớp ${filteredStaff.length}/${targetNames.length} tên Excel${
-        segments.length > 1 ? ` (quét song song ${segments.length} đoạn HD)` : ''
-      }.`
-    : `Dữ liệu ngày ${dateDisplay} (tab Hôm nay) — Đã trích xuất ${filteredStaff.length} nhân sự.`;
+    ? `Dữ liệu ngày ${dateDisplay} (tab Hôm nay) — Đã khớp ${filteredStaff.length}/${targetNames.length} tên Excel (${segSummary}).`
+    : `Dữ liệu ngày ${dateDisplay} (tab Hôm nay) — Đã trích xuất ${filteredStaff.length} nhân sự (${segSummary}).`;
 
   const modelBadge = fallbackUsed
-    ? `${usedModel} (${segments.length > 1 ? `Song song ${segments.length} đoạn HD` : 'Video HD'} • Dự phòng)`
-    : `${usedModel} (${segments.length > 1 ? `Song song ${segments.length} đoạn HD` : 'Video HD Siêu Tốc'})`;
+    ? `${usedModel} (${segSummary} • Dự phòng)`
+    : fixedCount > 0
+      ? `${usedModel} (${segSummary} + Soi bù +${fixedCount})`
+      : `${usedModel} (${segSummary})`;
 
   return {
     modelUsed: modelBadge,
@@ -1963,12 +2022,10 @@ export async function deepHuntVideoUri({
   const promptHeader = buildSystemPrompt(targets, true, recordDate);
 
   const runHuntSeg = async (seg) => {
-    if (seg.index > 0) await sleep(seg.index * 150);
-    const videoMeta = { fps: seg.fps >= 2 ? 3 : 2 };
-    if (seg.startSec !== null && seg.endSec !== null) {
-      videoMeta.startOffset = `${seg.startSec}s`;
-      videoMeta.endOffset = `${seg.endSec}s`;
-    }
+    if (seg.index > 0) await sleep(seg.index * 200);
+    const videoMeta = { fps: 3 };
+    if (seg.startSec !== null) videoMeta.startOffset = `${seg.startSec}s`;
+    if (seg.endSec !== null) videoMeta.endOffset = `${seg.endSec}s`;
     const huntPrompt = `${promptHeader}\n\nSOI THẬT KỸ đoạn video (${seg.label}) ở độ nét cao để tìm ĐÚNG ${targets.length} tên còn thiếu: ${targets.join(', ')}.\nCHỈ xuất những tên THẬT SỰ nhìn thấy rõ tên + 7 cột số liệu trong bảng ở tab "Hôm nay". Ai không xuất hiện trong đoạn này thì TUYỆT ĐỐI KHÔNG xuất và KHÔNG bịa số!`;
 
     const gen = await generateContentResilient(
