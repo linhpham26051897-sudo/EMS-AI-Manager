@@ -2,7 +2,7 @@ import fs from 'fs';
 import { GoogleGenAI, MediaResolution, ThinkingLevel } from '@google/genai';
 import { normalizeName } from '../data/store.js';
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
 const DEPRECATED_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-pro',
@@ -13,14 +13,15 @@ const DEPRECATED_MODELS = new Set([
   'gemini-4-argon',
 ]);
 
-// Fast, verified working Gemini Flash Vision priority chain FIRST (prevents wasting 3+ failed round-trips on unavailable models!)
+// Newest fast multimodal Gemini lineup first -> instant failover to stable Flash if a free key lacks Gemini 4 quota
 const FALLBACK_MODELS = [
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.8-flash',
   'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
   'gemini-4-neon',
-  'gemini-3.1-pro-preview',
+  'gemini-4-carbon',
+  'gemini-3.5-flash-lite',
 ];
 
 // Strict JSON Schema for Gemini 3/4 Structured Outputs (eliminates empty/malformed responses!)
@@ -64,20 +65,28 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
   required: ['summary', 'screenTab', 'staff'],
 };
 
-// Sticky healthy model cache (30 min TTL) so subsequent scans hit the fast working model on attempt #1 (0ms overhead!)
+// Sticky healthy model cache (6 hour TTL, keyed by API key fingerprint + requested model)
+// So if a free key lacks Gemini 4 quota, it only probes ONCE (~0.3s) and hits the newest working model in 0ms for the next 6 hours!
 const healthyModelCache = new Map();
-const HEALTHY_CACHE_TTL_MS = 30 * 60 * 1000;
+const HEALTHY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
-function getStickyModel(requestedModel) {
-  const entry = healthyModelCache.get(requestedModel);
+function keyFingerprint(apiKey) {
+  const s = String(apiKey || '');
+  return s.length > 8 ? `${s.slice(0, 4)}_${s.slice(-4)}` : 'server';
+}
+
+function getStickyModel(requestedModel, apiKey = '') {
+  const cacheKey = `${keyFingerprint(apiKey)}:${requestedModel}`;
+  const entry = healthyModelCache.get(cacheKey);
   if (entry && Date.now() - entry.at < HEALTHY_CACHE_TTL_MS) {
     return entry.model;
   }
   return requestedModel;
 }
 
-function setStickyModel(requestedModel, workingModel) {
-  healthyModelCache.set(requestedModel, { model: workingModel, at: Date.now() });
+function setStickyModel(requestedModel, workingModel, apiKey = '') {
+  const cacheKey = `${keyFingerprint(apiKey)}:${requestedModel}`;
+  healthyModelCache.set(cacheKey, { model: workingModel, at: Date.now() });
 }
 
 function resolveModelName(model) {
@@ -175,15 +184,16 @@ export async function listAvailableVisionModels(userApiKey) {
     }
   }
   const rank = (id) => {
-    if (id.includes('4-neon')) return 1;
-    if (id.includes('4-carbon')) return 2;
-    if (id.includes('4-hydrogen')) return 3;
-    if (id.includes('3.1-pro')) return 4;
+    if (id === 'gemini-4-hydrogen') return 1;
+    if (id === 'gemini-helium') return 2;
+    if (id === 'gemini-4-neon') return 3;
+    if (id === 'gemini-4-carbon') return 4;
     if (id.includes('3.8-flash')) return 5;
     if (id.includes('3.6-flash')) return 6;
-    if (id.includes('pro')) return 7;
+    if (id.includes('3.5-flash-lite')) return 7;
     if (id.includes('flash') && !id.includes('lite')) return 8;
-    return 9;
+    if (id.includes('pro')) return 9;
+    return 10;
   };
   discovered.sort((a, b) => rank(a.id) - rank(b.id));
   return discovered;
@@ -275,10 +285,11 @@ async function generateContentStreamResilient(
   requestedModel,
   contents,
   config,
-  onProgress
+  onProgress,
+  apiKeyHint = ''
 ) {
   const rawPrimary = resolveModelName(requestedModel);
-  const primary = getStickyModel(rawPrimary);
+  const primary = getStickyModel(rawPrimary, apiKeyHint);
   const candidateQueue = Array.from(new Set([primary, rawPrimary, ...FALLBACK_MODELS]));
   let lastError = null;
   let totalAttempts = 0;
@@ -332,7 +343,7 @@ async function generateContentStreamResilient(
             throw new Error('AI trả về nội dung trống.');
           }
 
-          setStickyModel(rawPrimary, candidate);
+          setStickyModel(rawPrimary, candidate, apiKeyHint);
           return {
             text: fullText,
             usedModel: candidate,
@@ -389,9 +400,9 @@ async function generateContentStreamResilient(
   throw lastError || new Error('Không tìm thấy mô hình Gemini khả dụng.');
 }
 
-async function generateContentResilient(ai, requestedModel, contents, config) {
+async function generateContentResilient(ai, requestedModel, contents, config, apiKeyHint = '') {
   const rawPrimary = resolveModelName(requestedModel);
-  const primary = getStickyModel(rawPrimary);
+  const primary = getStickyModel(rawPrimary, apiKeyHint);
   const candidateQueue = Array.from(new Set([primary, rawPrimary, ...FALLBACK_MODELS]));
   let lastError = null;
   let totalAttempts = 0;
@@ -411,7 +422,7 @@ async function generateContentResilient(ai, requestedModel, contents, config) {
             contents: activeContents,
             config: activeConfig,
           });
-          setStickyModel(rawPrimary, candidate);
+          setStickyModel(rawPrimary, candidate, apiKeyHint);
           return {
             response,
             usedModel: candidate,
@@ -1588,7 +1599,8 @@ export async function analyzeUploadedVideoUri({
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
       },
-      onProgress
+      onProgress,
+      resolvedKey
     );
 
     let parsed = normalizeResult(safeParseJson(text));

@@ -266,7 +266,7 @@ router.get('/health', (_req, res) => {
   res.json({
     ok: true,
     hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-    defaultModel: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
+    defaultModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
     todayDate: getTodayDateStr(),
     cloud: getPublicCloudBadge(),
   });
