@@ -100,6 +100,7 @@ import {
   clearAuditLogsStore,
   getAuditLogsStore,
   logAuditEvent,
+  markAuditEntryRestored,
 } from '../data/auditLogs.js';
 import {
   analyzeImageBatch,
@@ -429,6 +430,161 @@ router.delete('/admin/audit-logs', requireAdmin, async (req, res) => {
     details: 'Admin gốc đã xóa danh sách nhật ký cũ.',
   });
   res.json({ ok: true });
+});
+
+router.post('/admin/audit-logs/:id/restore', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố khôi phục dữ liệu từ Nhật ký',
+      details: 'Key Admin đã cố gọi API khôi phục snapshot Nhật ký vốn chỉ dành cho /admin gốc (đã chặn 403).',
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (đăng nhập trực tiếp tại /admin) mới có quyền khôi phục dữ liệu từ Nhật ký.',
+    });
+  }
+
+  try {
+    const store = await getAuditLogsStore(false);
+    const entry = (store.items || []).find((x) => x.id === req.params.id);
+    if (!entry || !entry.snapshot) {
+      return res.status(404).json({ error: 'Không tìm thấy bản sao dữ liệu đã xóa trong dòng nhật ký này.' });
+    }
+
+    const snap = entry.snapshot;
+    const rolesStore = await getRolesStore();
+    const roleId = normalizeWorkspaceRoleId(entry.roleId || DEFAULT_ROLE_ID, rolesStore);
+    const roleObj = findRoleById(roleId, rolesStore);
+    let message = 'Đã khôi phục dữ liệu thành công!';
+
+    if (snap.kind === 'scan' && snap.scan) {
+      const db = await readDbForRoleAsync(roleId);
+      const scan = { ...snap.scan };
+      if (!Array.isArray(db.scanHistory)) db.scanHistory = [];
+      if (!db.scanHistory.some((s) => s.id === scan.id)) {
+        db.scanHistory.unshift(scan);
+      }
+      const dateKey = normalizeDateStr(scan.recordDate);
+      const scanStaff = Array.isArray(scan.staffSnapshot)
+        ? scan.staffSnapshot
+        : Array.isArray(scan.staff)
+          ? scan.staff
+          : [];
+      if (scanStaff.length > 0 && !db.days?.[dateKey]?.staff?.length) {
+        const dayBucket = ensureDay(db, dateKey);
+        if (scan.overview) {
+          for (const k of ['caCuu', 'caBang', 'vienPhi', 'gioTruc']) {
+            if (scan.overview[k] !== null && scan.overview[k] !== undefined) {
+              dayBucket.overview[k] = Number(scan.overview[k]) || 0;
+            }
+          }
+        }
+        dayBucket.staff = scanStaff.map((s) => ({
+          id: s.id || makeId('staff'),
+          hoTen: String(s.hoTen || '').trim(),
+          gioCoLuong: Number(s.gioCoLuong) || 0,
+          caCuu: Number(s.caCuu) || 0,
+          caBang: Number(s.caBang) || 0,
+          vienPhi: Number(s.vienPhi) || 0,
+          cuoc911: Number(s.cuoc911) || 0,
+          diem: Number(s.diem) || 0,
+          ghiChu: String(s.ghiChu || ''),
+          nguon: s.nguon || `Khôi phục từ Nhật ký (${scan.fileName || 'AI Scan'})`,
+          updatedAt: new Date().toISOString(),
+        }));
+        dayBucket.updatedAt = new Date().toISOString();
+      }
+      await persistDbMutation(roleId, db, async () => {
+        await syncScanToSupabase(scan);
+        if (db.days?.[dateKey]) await syncDayToSupabase(db.days[dateKey]);
+      });
+      message = `Đã khôi phục bản ghi Lịch sử AI ngày ${formatDateVn(dateKey)} (${scanStaff.length || scan.extractedCount || 0} nhân sự) về Role "${roleObj.name}"!`;
+    } else if (snap.kind === 'day' && snap.day) {
+      const db = await readDbForRoleAsync(roleId);
+      const dateKey = normalizeDateStr(snap.recordDate || snap.day.date);
+      const restoredDay = {
+        ...snap.day,
+        date: dateKey,
+        updatedAt: new Date().toISOString(),
+      };
+      if (!db.days) db.days = {};
+      db.days[dateKey] = restoredDay;
+      await persistDbMutation(roleId, db, () => syncDayToSupabase(restoredDay));
+      message = `Đã khôi phục toàn bộ hiệu suất ngày ${formatDateVn(dateKey)} (${restoredDay.staff?.length || 0} nhân sự) về Role "${roleObj.name}"!`;
+    } else if (snap.kind === 'staff' && snap.staff) {
+      const db = await readDbForRoleAsync(roleId);
+      const dateKey = normalizeDateStr(snap.recordDate);
+      const dayBucket = ensureDay(db, dateKey);
+      const exists = dayBucket.staff.some(
+        (s) => s.id === snap.staff.id || normalizeName(s.hoTen) === normalizeName(snap.staff.hoTen)
+      );
+      if (!exists) {
+        dayBucket.staff.push({
+          ...snap.staff,
+          id: snap.staff.id || makeId('staff'),
+          updatedAt: new Date().toISOString(),
+        });
+        dayBucket.staff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
+      }
+      dayBucket.updatedAt = new Date().toISOString();
+      await persistDbMutation(roleId, db, () => syncDayToSupabase(dayBucket));
+      message = `Đã khôi phục nhân sự "${snap.staff.hoTen}" vào ngày ${formatDateVn(dateKey)} (Role "${roleObj.name}")!`;
+    } else if (snap.kind === 'duty' && snap.schedule) {
+      const dutyStore = await getDutySchedulesStore(false, roleId);
+      const dateKey = normalizeDateStr(snap.date || snap.schedule.date);
+      if (snap.dutyKind === 'bar') {
+        if (!dutyStore.barOverrides) dutyStore.barOverrides = {};
+        if (!dutyStore.barHistory) dutyStore.barHistory = {};
+        dutyStore.barOverrides[dateKey] = snap.schedule;
+        dutyStore.barHistory[dateKey] = snap.schedule;
+      } else {
+        if (!dutyStore.hospital) dutyStore.hospital = {};
+        if (!dutyStore.hospitalHistory) dutyStore.hospitalHistory = {};
+        dutyStore.hospital[dateKey] = snap.schedule;
+        dutyStore.hospitalHistory[dateKey] = snap.schedule;
+      }
+      await saveDutySchedulesStore(dutyStore, roleId);
+      message = `Đã khôi phục Lịch trực ${snap.dutyKind === 'bar' ? 'Quán Bar' : 'Bệnh viện'} ngày ${formatDateVn(dateKey)} về Role "${roleObj.name}"!`;
+    } else if (snap.kind === 'excel' && snap.excelFilter) {
+      const db = await readDbForRoleAsync(roleId);
+      db.excelFilter = { ...snap.excelFilter };
+      await persistDbMutation(roleId, db, () => syncSettingToSupabase('excel_filter', db.excelFilter));
+      message = `Đã khôi phục danh sách Excel (${db.excelFilter.names?.length || 0} tên) về Role "${roleObj.name}"!`;
+    } else if (snap.kind === 'reset_all') {
+      const db = await readDbForRoleAsync(roleId);
+      if (snap.days && typeof snap.days === 'object') {
+        db.days = { ...(db.days || {}), ...snap.days };
+      }
+      if (Array.isArray(snap.scanHistory)) {
+        const existingIds = new Set((db.scanHistory || []).map((s) => s.id));
+        const toAdd = snap.scanHistory.filter((s) => !existingIds.has(s.id));
+        db.scanHistory = [...toAdd, ...(db.scanHistory || [])];
+      }
+      await persistDbMutation(roleId, db, () => pushFullLocalDbToSupabase(db));
+      message = `Đã khôi phục lại ${snap.daysCount || 0} ngày dữ liệu & ${snap.scansCount || 0} bản ghi lịch sử về Role "${roleObj.name}"!`;
+    } else {
+      return res.status(400).json({ error: 'Loại bản sao này không hỗ trợ khôi phục tự động.' });
+    }
+
+    await markAuditEntryRestored(entry.id);
+    await logAuditEvent({
+      req,
+      category: 'admin',
+      severity: 'info',
+      action: `Khôi phục dữ liệu đã xóa (${entry.action})`,
+      details: message,
+      roleId: roleObj.id,
+      roleName: roleObj.name,
+    });
+
+    res.json({ ok: true, message });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Không thể khôi phục dữ liệu từ Nhật ký.',
+    });
+  }
 });
 
 // ================= USER ACCESS KEY ENDPOINTS =================
@@ -1496,6 +1652,7 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
 
   const store = await getDutySchedulesStore(false, req.effectiveRoleId);
   if (!store.hospitalHistory) store.hospitalHistory = {};
+  const prevHospitalDay = store.hospital[dateKey] ? JSON.parse(JSON.stringify(store.hospital[dateKey])) : null;
   const prevSlotNotes = store.hospital[dateKey]?.slotNotes || {};
   const cleanSlotNotes =
     slotNotes !== undefined ? sanitizeSlotNotesMap(slotNotes) : sanitizeSlotNotesMap(prevSlotNotes);
@@ -1526,16 +1683,21 @@ router.put('/duty/hospital/:date', requireUserOrAdmin, async (req, res) => {
     pathName: '/lich-truc-benh-vien',
   }).catch(() => {});
   const totalSlots = Object.keys(cleanSlots).length;
+  const prevTotalSlots = Object.keys(prevHospitalDay?.slots || {}).length;
   logAuditEvent({
     req,
     category: 'duty',
-    severity: totalSlots === 0 ? 'warning' : 'info',
+    severity: totalSlots === 0 && prevTotalSlots > 0 ? 'warning' : 'info',
     action:
       totalSlots === 0
         ? `Xóa trống Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`
         : `Cập nhật Lịch trực Bệnh viện ngày ${formatDateVn(dateKey)}`,
     details: `Số ca có người: ${totalSlots}/16 ca • Ghi chú ca: ${Object.keys(cleanSlotNotes).length}`,
-    isDestructive: totalSlots === 0,
+    isDestructive: totalSlots === 0 && prevTotalSlots > 0,
+    snapshot:
+      totalSlots === 0 && prevTotalSlots > 0 && prevHospitalDay
+        ? { kind: 'duty', dutyKind: 'hospital', date: dateKey, schedule: prevHospitalDay }
+        : null,
   });
 
   res.json({
@@ -1614,6 +1776,11 @@ router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) 
   if (!store.hospitalHistory) store.hospitalHistory = {};
   if (!store.barHistory) store.barHistory = {};
 
+  const removedSchedule =
+    kind === 'hospital'
+      ? store.hospital[dateKey] || store.hospitalHistory[dateKey] || null
+      : store.barHistory[dateKey] || store.barOverrides?.[dateKey] || null;
+
   if (kind === 'hospital') {
     delete store.hospital[dateKey];
     delete store.hospitalHistory[dateKey];
@@ -1628,13 +1795,17 @@ router.delete('/duty/history/:kind/:date', requireUserOrAdmin, async (req, res) 
   }
 
   await saveDutySchedulesStore(store, req.effectiveRoleId);
+  const removedShiftCount = Object.keys(removedSchedule?.slots || {}).length;
   logAuditEvent({
     req,
     category: 'duty',
     severity: 'warning',
     action: `Xóa Lịch sử trực ${kind === 'hospital' ? 'Bệnh viện' : 'Quán Bar'} ngày ${formatDateVn(dateKey)}`,
-    details: `Đã xóa dữ liệu trực ngày ${formatDateVn(dateKey)}.`,
+    details: `Đã xóa dữ liệu trực ngày ${formatDateVn(dateKey)} (${removedShiftCount} ca có người).`,
     isDestructive: true,
+    snapshot: removedSchedule
+      ? { kind: 'duty', dutyKind: kind, date: dateKey, schedule: removedSchedule }
+      : null,
   });
   res.json({
     ok: true,
@@ -2185,6 +2356,7 @@ router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
   const { enabled, fileName, columnName, names } = req.body || {};
   const roleId = req.effectiveRoleId;
   const db = await readDbForRoleAsync(roleId);
+  const prevExcel = db.excelFilter ? JSON.parse(JSON.stringify(db.excelFilter)) : null;
   const cleanNames = Array.from(
     new Set(parseTargetNames(names).map((n) => n.trim()).filter(Boolean))
   );
@@ -2195,16 +2367,20 @@ router.put('/excel-filter', requireUserOrAdmin, async (req, res) => {
     names: cleanNames,
   };
   await persistDbMutation(roleId, db, () => syncSettingToSupabase('excel_filter', db.excelFilter));
+  const lostNames = (prevExcel?.names?.length || 0) > 0 && cleanNames.length < prevExcel.names.length;
   logAuditEvent({
     req,
     category: 'data',
-    severity: cleanNames.length === 0 ? 'warning' : 'info',
+    severity: cleanNames.length === 0 && (prevExcel?.names?.length || 0) > 0 ? 'warning' : 'info',
     action:
       cleanNames.length === 0
         ? 'Xóa trắng danh sách tên Excel'
         : `Cập nhật danh sách tên Excel (${cleanNames.length} STT)`,
-    details: `Trạng thái lọc: ${db.excelFilter.enabled ? 'BẬT' : 'TẮT'} • Tệp: ${db.excelFilter.fileName || 'Chỉnh tay'}`,
-    isDestructive: cleanNames.length === 0,
+    details: `Trạng thái lọc: ${db.excelFilter.enabled ? 'BẬT' : 'TẮT'} • Tệp: ${db.excelFilter.fileName || 'Chỉnh tay'}${
+      lostNames ? ` • Trước đó có ${prevExcel.names.length} tên` : ''
+    }`,
+    isDestructive: cleanNames.length === 0 && (prevExcel?.names?.length || 0) > 0,
+    snapshot: lostNames ? { kind: 'excel', excelFilter: prevExcel } : null,
   });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
@@ -2546,9 +2722,10 @@ router.delete('/staff/:id', requireUserOrAdmin, async (req, res) => {
     severity: 'warning',
     action: `Xóa nhân sự "${removed?.hoTen || id}" khỏi ngày ${formatDateVn(dateKey)}`,
     details: removed
-      ? `Dữ liệu trước khi xóa: Ca cứu ${removed.caCuu}, Băng gạc ${removed.caBang}, Điểm ${removed.diem}`
+      ? `Dữ liệu trước khi xóa: Ca cứu ${removed.caCuu}, Băng gạc ${removed.caBang}, Viện phí $${removed.vienPhi}, Điểm ${removed.diem}`
       : 'Đã xóa dòng nhân sự.',
     isDestructive: true,
+    snapshot: removed ? { kind: 'staff', recordDate: dateKey, staff: removed } : null,
   });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
@@ -2582,7 +2759,8 @@ router.delete('/days/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const roleId = req.effectiveRoleId;
   const db = await readDbForRoleAsync(roleId);
-  const removedCount = db.days?.[dateKey]?.staff?.length ?? 0;
+  const removedDay = db.days?.[dateKey] ? JSON.parse(JSON.stringify(db.days[dateKey])) : null;
+  const removedCount = removedDay?.staff?.length ?? 0;
   if (db.days && db.days[dateKey]) {
     delete db.days[dateKey];
   }
@@ -2594,6 +2772,7 @@ router.delete('/days/:date', requireUserOrAdmin, async (req, res) => {
     action: `Xóa toàn bộ dữ liệu hiệu suất ngày ${formatDateVn(dateKey)}`,
     details: `Đã xóa trọn dữ liệu ngày ${formatDateVn(dateKey)} (${removedCount} nhân sự).`,
     isDestructive: true,
+    snapshot: removedDay ? { kind: 'day', recordDate: dateKey, day: removedDay } : null,
   });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
@@ -2610,9 +2789,12 @@ router.delete('/scans/:id', requireUserOrAdmin, async (req, res) => {
     severity: 'warning',
     action: `Xóa bản ghi Lịch sử AI ngày ${removedScan?.recordDate ? formatDateVn(removedScan.recordDate) : ''}`,
     details: removedScan
-      ? `Tệp: ${removedScan.fileName || 'AI Scan'} (${removedScan.extractedCount || 0} nhân sự)`
+      ? `Tệp: ${removedScan.fileName || 'AI Scan'} (${removedScan.extractedCount || removedScan.staff?.length || 0} nhân sự)`
       : `Mã bản ghi: ${req.params.id}`,
     isDestructive: true,
+    snapshot: removedScan
+      ? { kind: 'scan', recordDate: removedScan.recordDate || '', scan: removedScan }
+      : null,
   });
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
 });
@@ -2645,7 +2827,17 @@ router.post('/reset-sample', requireAdmin, async (req, res) => {
     category: 'admin',
     severity: 'warning',
     action: `Xóa trắng dữ liệu các ngày của Role "${req.effectiveRole.name}"`,
-    details: 'Admin gốc đã thực hiện xóa trắng dữ liệu hiệu suất & lịch sử AI.',
+    details: `Admin gốc đã xóa trắng ${Object.keys(prev.days || {}).length} ngày hiệu suất & ${(prev.scanHistory || []).length} bản ghi lịch sử.`,
+    snapshot:
+      Object.keys(prev.days || {}).length > 0 || (prev.scanHistory || []).length > 0
+        ? {
+            kind: 'reset_all',
+            daysCount: Object.keys(prev.days || {}).length,
+            scansCount: (prev.scanHistory || []).length,
+            days: prev.days || {},
+            scanHistory: (prev.scanHistory || []).slice(0, 30),
+          }
+        : null,
   });
   res.json({ ok: true, db: buildClientDbResponse(req, empty) });
 });

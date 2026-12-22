@@ -88,6 +88,7 @@ import {
   adminLogoutApi,
   adminMoveVideoRoleApi,
   adminPruneVideosApi,
+  adminRestoreAuditSnapshotApi,
   adminRestoreBackupApi,
   adminSendNotificationApi,
   adminSessionApi,
@@ -321,6 +322,8 @@ export function AdminPage() {
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
   const [auditRoleFilter, setAuditRoleFilter] = useState<string>('all');
   const [auditSearch, setAuditSearch] = useState('');
+  const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({});
+  const [restoringAuditId, setRestoringAuditId] = useState<string | null>(null);
   const [loadingNotifs, setLoadingNotifs] = useState(false);
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMessage, setNotifMessage] = useState('');
@@ -558,6 +561,27 @@ export function AdminPage() {
       setAuditError(err instanceof Error ? err.message : 'Không thể xóa nhật ký.');
     } finally {
       setClearingAudit(false);
+    }
+  };
+
+  const handleRestoreAuditSnapshot = async (log: AuditLogItem) => {
+    if (
+      !window.confirm(
+        `Khôi phục lại dữ liệu đã xóa từ sự kiện "${log.action}" về Role "${log.roleName || 'Mặc định'}"?`
+      )
+    ) {
+      return;
+    }
+    setRestoringAuditId(log.id);
+    setAuditError(null);
+    try {
+      const res = await adminRestoreAuditSnapshotApi(log.id);
+      showToast(res.message || 'Đã khôi phục dữ liệu đã xóa thành công!');
+      await Promise.all([loadAuditLogs(true), loadRoles(false), refresh()]);
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'Không thể khôi phục dữ liệu.');
+    } finally {
+      setRestoringAuditId(null);
     }
   };
 
@@ -3512,10 +3536,30 @@ export function AdminPage() {
                   {filteredAuditLogs.map((log) => {
                     const isAlert = log.severity === 'alert';
                     const isWarning = log.severity === 'warning';
+                    const hasSnapshot = Boolean(log.snapshot);
+                    const isSnapOpen = Boolean(expandedAuditIds[log.id]);
+                    const isRestoring = restoringAuditId === log.id;
+                    const snap = log.snapshot;
+
+                    const snapStaffList =
+                      snap?.kind === 'scan'
+                        ? snap.scan?.staffSnapshot || []
+                        : snap?.kind === 'day'
+                          ? snap.day?.staff || []
+                          : snap?.kind === 'staff' && snap.staff
+                            ? [snap.staff]
+                            : [];
+                    const snapOverview =
+                      snap?.kind === 'scan'
+                        ? snap.scan?.overview || null
+                        : snap?.kind === 'day'
+                          ? snap.day?.overview || null
+                          : null;
+
                     return (
                       <div
                         key={log.id}
-                        className={`px-4 py-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 transition ${
+                        className={`px-4 py-3.5 space-y-3 transition ${
                           isAlert
                             ? 'bg-rose-50/75 hover:bg-rose-50'
                             : isWarning
@@ -3523,83 +3567,280 @@ export function AdminPage() {
                               : 'bg-white hover:bg-[#F8FBFF]'
                         }`}
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {isAlert ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase">
-                                <ShieldAlert className="w-3 h-3" /> Chống phá
-                              </span>
-                            ) : isWarning ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">
-                                <AlertTriangle className="w-3 h-3" /> Cảnh báo
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF4FF] border border-[#C8DCFF] text-[#1D4ED8] text-[10px] font-bold">
-                                Hoạt động
-                              </span>
-                            )}
-
-                            <span className="text-xs sm:text-sm font-extrabold text-[#0F1B33]">
-                              {log.action}
-                            </span>
-                          </div>
-
-                          {log.details && (
-                            <p
-                              className={`text-xs leading-relaxed ${
-                                isAlert ? 'text-rose-800 font-semibold' : 'text-[#475569]'
-                              }`}
-                            >
-                              {log.details}
-                            </p>
-                          )}
-
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[#64748B]">
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
-                                log.actorType === 'master'
-                                  ? 'bg-[#0B1528] text-white'
-                                  : log.actorType === 'admin_key'
-                                    ? 'bg-violet-50 border border-violet-200 text-violet-700'
-                                    : log.actorType === 'user_key'
-                                      ? 'bg-sky-50 border border-sky-200 text-sky-700'
-                                      : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {log.actorType === 'master' ? (
-                                <Shield className="w-3 h-3" />
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                          <div className="space-y-1 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isAlert ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold uppercase">
+                                  <ShieldAlert className="w-3 h-3" /> Chống phá
+                                </span>
+                              ) : isWarning ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold uppercase">
+                                  <AlertTriangle className="w-3 h-3" /> Cảnh báo
+                                </span>
                               ) : (
-                                <User className="w-3 h-3" />
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF4FF] border border-[#C8DCFF] text-[#1D4ED8] text-[10px] font-bold">
+                                  Hoạt động
+                                </span>
                               )}
-                              {log.actorName}
-                              {log.actorKeyCode ? ` (${log.actorKeyCode})` : ''}
-                            </span>
 
-                            {log.roleName && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
-                                <Layers className="w-3 h-3 text-[#2563EB]" />
-                                {log.roleName}
+                              <span className="text-xs sm:text-sm font-extrabold text-[#0F1B33]">
+                                {log.action}
                               </span>
+
+                              {hasSnapshot && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                    log.restoredAt
+                                      ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                      : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {log.restoredAt ? 'Đã khôi phục' : 'Đã lưu bản gốc'}
+                                </span>
+                              )}
+                            </div>
+
+                            {log.details && (
+                              <p
+                                className={`text-xs leading-relaxed ${
+                                  isAlert ? 'text-rose-800 font-semibold' : 'text-[#475569]'
+                                }`}
+                              >
+                                {log.details}
+                              </p>
                             )}
 
-                            <span className="inline-flex items-center gap-1 font-mono">
-                              <Globe className="w-3 h-3" /> {log.ip}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-[#64748B]">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-bold ${
+                                  log.actorType === 'master'
+                                    ? 'bg-[#0B1528] text-white'
+                                    : log.actorType === 'admin_key'
+                                      ? 'bg-violet-50 border border-violet-200 text-violet-700'
+                                      : log.actorType === 'user_key'
+                                        ? 'bg-sky-50 border border-sky-200 text-sky-700'
+                                        : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {log.actorType === 'master' ? (
+                                  <Shield className="w-3 h-3" />
+                                ) : (
+                                  <User className="w-3 h-3" />
+                                )}
+                                {log.actorName}
+                                {log.actorKeyCode ? ` (${log.actorKeyCode})` : ''}
+                              </span>
 
-                            <span className="inline-flex items-center gap-1">
-                              <MonitorSmartphone className="w-3 h-3" /> {log.device}
-                            </span>
+                              {log.roleName && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-semibold">
+                                  <Layers className="w-3 h-3 text-[#2563EB]" />
+                                  {log.roleName}
+                                </span>
+                              )}
+
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Globe className="w-3 h-3" /> {log.ip}
+                              </span>
+
+                              <span className="inline-flex items-center gap-1">
+                                <MonitorSmartphone className="w-3 h-3" /> {log.device}
+                              </span>
+                            </div>
+
+                            {/* Action Buttons for Forensic Inspection & 1-Click Restore */}
+                            {hasSnapshot && (
+                              <div className="flex flex-wrap items-center gap-2 pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedAuditIds((prev) => ({
+                                      ...prev,
+                                      [log.id]: !prev[log.id],
+                                    }))
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF4FF] hover:bg-[#DCE9FF] border border-[#C8DCFF] text-[#1D4ED8] text-[11px] font-extrabold transition cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  {isSnapOpen ? 'Ẩn dữ liệu đã xóa' : 'Xem dữ liệu đã xóa'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isRestoring}
+                                  onClick={() => handleRestoreAuditSnapshot(log)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-55 text-white text-[11px] font-extrabold shadow-xs transition cursor-pointer"
+                                >
+                                  {isRestoring ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  )}
+                                  {log.restoredAt ? 'Khôi phục lần nữa' : 'Khôi phục lại ngay'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="sm:text-right shrink-0">
+                            <p className="text-[11px] font-bold text-[#334155] tabular-nums">
+                              {formatDateTimeVn(log.at)}
+                            </p>
+                            <p className="text-[10px] text-[#64748B] mt-0.5">
+                              {formatRelativeTime(log.at)}
+                            </p>
                           </div>
                         </div>
 
-                        <div className="sm:text-right shrink-0">
-                          <p className="text-[11px] font-bold text-[#334155] tabular-nums">
-                            {formatDateTimeVn(log.at)}
-                          </p>
-                          <p className="text-[10px] text-[#64748B] mt-0.5">
-                            {formatRelativeTime(log.at)}
-                          </p>
-                        </div>
+                        {/* Expandable Forensic Deleted-Data Viewer */}
+                        {hasSnapshot && isSnapOpen && snap && (
+                          <div className="rounded-2xl bg-white border border-[#DCE6F5] p-4 space-y-3 shadow-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#EAF0FA]">
+                              <span className="text-xs font-extrabold text-[#0F1B33] flex items-center gap-1.5">
+                                <Database className="w-3.5 h-3.5 text-[#2563EB]" />
+                                Bản sao dữ liệu gốc trước khi bị xóa
+                              </span>
+                              {log.restoredAt && (
+                                <span className="text-[11px] font-bold text-emerald-700">
+                                  Đã khôi phục lúc {formatDateTimeVn(log.restoredAt)}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Case 1: Scan / Day / Single Staff */}
+                            {(snap.kind === 'scan' || snap.kind === 'day' || snap.kind === 'staff') && (
+                              <div className="space-y-3">
+                                {snapOverview && (
+                                  <div className="flex flex-wrap gap-2 text-xs">
+                                    <span className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 font-bold tabular-nums">
+                                      Ca cứu: {Number(snapOverview.caCuu || 0).toLocaleString('vi-VN')}
+                                    </span>
+                                    <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold tabular-nums">
+                                      Ca băng: {Number(snapOverview.caBang || 0).toLocaleString('vi-VN')}
+                                    </span>
+                                    <span className="px-2.5 py-1 rounded-lg bg-[#EEF4FF] border border-[#C8DCFF] text-[#1D4ED8] font-bold tabular-nums">
+                                      Viện phí: ${Number(snapOverview.vienPhi || 0).toLocaleString('vi-VN')}
+                                    </span>
+                                    <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 font-bold tabular-nums">
+                                      Giờ trực: {Number(snapOverview.gioTruc || 0).toLocaleString('vi-VN')} giờ
+                                    </span>
+                                  </div>
+                                )}
+
+                                {snapStaffList.length > 0 ? (
+                                  <div className="overflow-x-auto rounded-xl border border-[#E5EDF8] max-h-72 overflow-y-auto">
+                                    <table className="w-full text-xs text-left">
+                                      <thead className="bg-[#F6F9FD] border-b border-[#E5EDF8] text-[11px] font-bold text-[#64748B] sticky top-0">
+                                        <tr>
+                                          <th className="px-2.5 py-2 text-center w-10">STT</th>
+                                          <th className="px-3 py-2">Họ tên</th>
+                                          <th className="px-2 py-2 text-center">Giờ</th>
+                                          <th className="px-2 py-2 text-center">Ca cứu</th>
+                                          <th className="px-2 py-2 text-center">Băng gạc</th>
+                                          <th className="px-3 py-2 text-right">Viện phí</th>
+                                          <th className="px-2 py-2 text-center">911</th>
+                                          <th className="px-2.5 py-2 text-center">Điểm</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-[#EDF2FA]">
+                                        {snapStaffList.map((st, idx) => (
+                                          <tr key={`${st.hoTen}-${idx}`} className="hover:bg-[#F8FBFF]">
+                                            <td className="px-2.5 py-1.5 text-center font-bold text-[#1D4ED8] tabular-nums">
+                                              {idx + 1}
+                                            </td>
+                                            <td className="px-3 py-1.5 font-bold text-[#0F1B33]">{st.hoTen}</td>
+                                            <td className="px-2 py-1.5 text-center tabular-nums">{st.gioCoLuong}</td>
+                                            <td className="px-2 py-1.5 text-center font-semibold text-rose-600 tabular-nums">
+                                              {st.caCuu}
+                                            </td>
+                                            <td className="px-2 py-1.5 text-center font-semibold text-emerald-700 tabular-nums">
+                                              {st.caBang}
+                                            </td>
+                                            <td className="px-3 py-1.5 text-right tabular-nums">
+                                              ${Number(st.vienPhi || 0).toLocaleString('vi-VN')}
+                                            </td>
+                                            <td className="px-2 py-1.5 text-center tabular-nums">{st.cuoc911}</td>
+                                            <td className="px-2.5 py-1.5 text-center font-extrabold text-[#1D4ED8] tabular-nums">
+                                              {st.diem}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                ) : (
+                                  <p className="text-xs text-[#64748B]">
+                                    Bản ghi này không có dòng nhân sự chi tiết (chỉ có thông tin tổng quan).
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Case 2: Deleted Duty Schedule (Hospital or Bar) */}
+                            {snap.kind === 'duty' && snap.schedule && (
+                              <div className="space-y-2 text-xs">
+                                <p className="font-bold text-[#0F1B33]">
+                                  Lịch trực {snap.dutyKind === 'bar' ? 'Trạm Quán Bar' : 'Bệnh viện'} ngày{' '}
+                                  {formatExpiryDate(snap.date || snap.schedule.date || null)}
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                  {Object.entries(snap.schedule.slots || {}).map(([shiftId, names]) => (
+                                    <div
+                                      key={shiftId}
+                                      className="rounded-xl bg-[#F8FBFF] border border-[#E5EDF8] px-3 py-1.5 flex items-center justify-between gap-2"
+                                    >
+                                      <span className="font-extrabold text-[#1D4ED8] uppercase">{shiftId}</span>
+                                      <span className="font-semibold text-[#0F1B33] text-right">
+                                        {Array.isArray(names) ? names.join(', ') : ''}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Case 3: Deleted Excel Roster */}
+                            {snap.kind === 'excel' && snap.excelFilter && (
+                              <div className="space-y-2 text-xs">
+                                <p className="font-bold text-[#0F1B33]">
+                                  Danh sách Excel cũ ({snap.excelFilter.names?.length || 0} tên):
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {(snap.excelFilter.names || []).map((n, i) => (
+                                    <span
+                                      key={`${n}-${i}`}
+                                      className="px-2 py-0.5 rounded-lg bg-[#F1F5FD] border border-[#DCE6F5] font-semibold text-[#0F1B33]"
+                                    >
+                                      {i + 1}. {n}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Case 4: Reset All Role Data */}
+                            {snap.kind === 'reset_all' && (
+                              <div className="space-y-2 text-xs">
+                                <p className="font-bold text-[#0F1B33]">
+                                  Đã sao lưu trước khi xóa trắng: {snap.daysCount || 0} ngày hiệu suất &amp;{' '}
+                                  {snap.scansCount || 0} bản ghi lịch sử AI.
+                                </p>
+                                {snap.days && Object.keys(snap.days).length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {Object.entries(snap.days).map(([dKey, dVal]) => (
+                                      <span
+                                        key={dKey}
+                                        className="px-2.5 py-1 rounded-lg bg-[#F1F5FD] border border-[#DCE6F5] font-bold text-[#1D4ED8]"
+                                      >
+                                        {formatExpiryDate(dKey)} ({dVal?.staff?.length || 0} nhân sự)
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

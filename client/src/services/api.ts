@@ -385,6 +385,16 @@ export async function adminClearAuditLogsApi(): Promise<{ ok: boolean }> {
   return handleResponse(res);
 }
 
+export async function adminRestoreAuditSnapshotApi(
+  id: string
+): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch(`${API_BASE}/admin/audit-logs/${encodeURIComponent(id)}/restore`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
 // ================= ADMIN KEY MANAGEMENT & TRACKING APIs =================
 export async function adminFetchKeysApi(refresh = false): Promise<{
   ok: boolean;

@@ -9,6 +9,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const AUDIT_PATH = path.join(__dirname, 'audit-logs.json');
 const MAX_AUDIT_ENTRIES = 500;
+const MAX_SNAPSHOT_ENTRIES = 80;
 
 let memoryStore = null;
 let loadedFromCloud = false;
@@ -107,6 +108,27 @@ export async function clearAuditLogsStore() {
   return memoryStore;
 }
 
+export async function markAuditEntryRestored(entryId) {
+  const store = await getAuditLogsStore(false);
+  const target = store.items.find((x) => x.id === entryId);
+  if (!target) return null;
+  target.restoredAt = new Date().toISOString();
+  store.updatedAt = target.restoredAt;
+  writeLocalStore(store);
+  scheduleCloudSync();
+  return target;
+}
+
+function sanitizeSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  try {
+    // Deep-clone plain JSON data cleanly without circular references
+    return JSON.parse(JSON.stringify(snapshot));
+  } catch {
+    return null;
+  }
+}
+
 function resolveActorFromReq(req) {
   if (req?.adminAuth?.type === 'master') {
     return {
@@ -158,6 +180,7 @@ export async function logAuditEvent({
   roleName = '',
   isDestructive = false,
   actorOverride = null,
+  snapshot = null,
 }) {
   try {
     const store = await getAuditLogsStore(false);
@@ -204,11 +227,23 @@ export async function logAuditEvent({
       ip: String(ip || '').slice(0, 64),
       device: String(device || '').slice(0, 80),
       path: req ? String(req.originalUrl || req.path || '').slice(0, 120) : '',
+      snapshot: sanitizeSnapshot(snapshot),
+      restoredAt: null,
     };
 
     store.items.unshift(entry);
     if (store.items.length > MAX_AUDIT_ENTRIES) {
       store.items = store.items.slice(0, MAX_AUDIT_ENTRIES);
+    }
+    // Keep forensic snapshots on the newest 80 destructive records so JSON stays fast on Supabase
+    let snapCount = 0;
+    for (const item of store.items) {
+      if (item.snapshot) {
+        snapCount++;
+        if (snapCount > MAX_SNAPSHOT_ENTRIES) {
+          item.snapshot = null;
+        }
+      }
     }
     store.updatedAt = entry.at;
     writeLocalStore(store);

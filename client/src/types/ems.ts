@@ -325,6 +325,22 @@ export interface AdminVideosResponse {
 export type AuditLogCategory = 'security' | 'data' | 'duty' | 'admin' | 'auth';
 export type AuditLogSeverity = 'info' | 'warning' | 'alert';
 
+export interface AuditSnapshot {
+  kind: 'scan' | 'day' | 'staff' | 'duty' | 'excel' | 'reset_all';
+  recordDate?: string;
+  date?: string;
+  dutyKind?: 'hospital' | 'bar';
+  scan?: ScanHistoryItem;
+  day?: DayData;
+  staff?: StaffRecord;
+  schedule?: DayDutySchedule;
+  excelFilter?: ExcelFilterConfig;
+  daysCount?: number;
+  scansCount?: number;
+  days?: Record<string, DayData>;
+  scanHistory?: ScanHistoryItem[];
+}
+
 export interface AuditLogItem {
   id: string;
   at: string;
@@ -340,6 +356,8 @@ export interface AuditLogItem {
   ip: string;
   device: string;
   path: string;
+  snapshot?: AuditSnapshot | null;
+  restoredAt?: string | null;
 }
 
 export interface AdminAuditLogsResponse {
