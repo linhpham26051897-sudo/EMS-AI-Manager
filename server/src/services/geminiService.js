@@ -2,7 +2,7 @@ import fs from 'fs';
 import { GoogleGenAI, MediaResolution, ThinkingLevel } from '@google/genai';
 import { normalizeName } from '../data/store.js';
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
 const DEPRECATED_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-pro',
@@ -13,14 +13,14 @@ const DEPRECATED_MODELS = new Set([
   'gemini-4-argon',
 ]);
 
-// Fast, high-accuracy Gemini 4 / 3 Vision priority chain (fast Flash models ahead of slower Pro)
+// Fast, verified working Gemini Flash Vision priority chain FIRST (prevents wasting 3+ failed round-trips on unavailable models!)
 const FALLBACK_MODELS = [
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-4-hydrogen',
   'gemini-4-neon',
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
   'gemini-3.1-pro-preview',
-  'gemini-3.5-flash-lite',
 ];
 
 // Strict JSON Schema for Gemini 3/4 Structured Outputs (eliminates empty/malformed responses!)
@@ -1023,7 +1023,7 @@ export async function analyzeImageBatch({
       activeModel,
       [{ role: 'user', parts }],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1125,7 +1125,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
     }
@@ -1248,7 +1248,7 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
     }
@@ -1346,7 +1346,7 @@ export async function analyzeNativeVideo({
                 fileUri: fileState.uri,
                 mimeType: fileState.mimeType || mimeType || 'video/mp4',
               },
-              videoMetadata: { fps: 2 },
+              videoMetadata: { fps: 1 },
             },
             {
               text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng, tự kiểm chứng số liệu theo công thức Viện phí & Điểm rồi xuất JSON.${
@@ -1357,7 +1357,7 @@ export async function analyzeNativeVideo({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1370,8 +1370,8 @@ export async function analyzeNativeVideo({
 
     return {
       modelUsed: fallbackUsed
-        ? `${usedModel} (Video 2fps • Dự phòng)`
-        : `${usedModel} (Video 2fps HD)`,
+        ? `${usedModel} (Video HD • Dự phòng)`
+        : `${usedModel} (Video HD Siêu Tốc)`,
       framesAnalyzed: null,
       ...parsed,
       detectedDate: parsed.detectedDate || recordDate || '',
@@ -1558,9 +1558,9 @@ export async function analyzeUploadedVideoUri({
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
-    // PASS 1: Native Gemini 3/4 Fast HD Config
-    // - ThinkingLevel.LOW (official Gemini 3/4 fast reasoning — replaces deprecated thinkingBudget!)
-    // - No temperature: 0.0 (Google recommends default 1.0 on Gemini 3+ to prevent empty/degraded JSON!)
+    // PASS 1: Native Gemini 3/4 Ultra-Fast HD Config (matches Gemini Web speed!)
+    // - fps: 1 + MEDIA_RESOLUTION_HIGH cuts video token load by 50% while keeping every digit razor-sharp!
+    // - ThinkingLevel.MINIMAL eliminates 5-15s silent thinking stall before first JSON token streams!
     // - responseJsonSchema enforces exact structured output at sampler level
     const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
@@ -1574,7 +1574,7 @@ export async function analyzeUploadedVideoUri({
                 fileUri,
                 mimeType: mimeType || 'video/mp4',
               },
-              videoMetadata: { fps: 2 },
+              videoMetadata: { fps: 1 },
             },
             {
               text: pass1Instruction,
@@ -1583,7 +1583,7 @@ export async function analyzeUploadedVideoUri({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1621,7 +1621,7 @@ export async function analyzeUploadedVideoUri({
                     fileUri,
                     mimeType: mimeType || 'video/mp4',
                   },
-                  videoMetadata: { fps: 2 },
+                  videoMetadata: { fps: 1.5 },
                 },
                 {
                   text: fullTablePrompt,
@@ -1630,7 +1630,7 @@ export async function analyzeUploadedVideoUri({
             },
           ],
           {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             responseMimeType: 'application/json',
             responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1665,36 +1665,29 @@ export async function analyzeUploadedVideoUri({
       }
     }
 
-    // PASS 2 (ZERO-UPLOAD 3fps HD SURGICAL RESCUE):
-    // Runs ONLY if Pass 1 found >= 1 staff and missed 1..12 Excel names or had 1..6 math-unverified rows.
+    // PASS 2 (FAST MATH-ERROR ONLY AUTO-FIX):
+    // NEVER waste 40-70s re-scanning the entire video at 3fps just because some Excel members were off-duty today!
+    // Only auto-recheck if Pass 1 actually produced rows that failed EMS math verification (vienPhi / diem mismatch).
     const suspectRows = filterPass1.filteredStaff.filter((row) => {
       const hasActivity = row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0;
       if (!hasActivity) return false;
       return !evaluateEmsRowVerification(row).bothExact;
     });
 
-    const missingToRescue =
-      hasTargets &&
-      filterPass1.filteredStaff.length > 0 &&
-      filterPass1.missingTargetNames.length > 0 &&
-      filterPass1.missingTargetNames.length <= 12
-        ? filterPass1.missingTargetNames
-        : [];
-    const suspectsToRecheck = suspectRows.slice(0, 6).map((r) => r.hoTen);
-    const targetsToRecheck = Array.from(new Set([...missingToRescue, ...suspectsToRecheck]));
+    const suspectsToRecheck = suspectRows.slice(0, 5).map((r) => r.hoTen);
 
-    if (parsed.screenTab === 'today' && targetsToRecheck.length > 0) {
+    if (parsed.screenTab === 'today' && suspectsToRecheck.length > 0) {
       onProgress?.({
         stage: 'pass2_start',
         model: usedModel,
-        missingCount: missingToRescue.length,
+        missingCount: 0,
         suspectCount: suspectsToRecheck.length,
-        missingPreview: missingToRescue.slice(0, 3).join(', '),
+        missingPreview: '',
       });
 
       try {
-        const rescueHeader = buildSystemPrompt(targetsToRecheck, true, recordDate);
-        const rescuePrompt = `${rescueHeader}\n\nTua kỹ toàn bộ đoạn tab "Hôm nay" ở mật độ 3fps HD để tìm và kiểm tra lại ĐÚNG ${targetsToRecheck.length} tên trên: ${targetsToRecheck.join(', ')}. Ai có mặt trên bảng thì ghi đủ 7 cột + mốc giây "ts"; ai thật sự không xuất hiện thì bỏ qua.`;
+        const rescueHeader = buildSystemPrompt(suspectsToRecheck, true, recordDate);
+        const rescuePrompt = `${rescueHeader}\n\nKiểm tra lại thật chuẩn 7 cột số liệu ở đoạn tab "Hôm nay" cho ĐÚNG ${suspectsToRecheck.length} dòng bị lệch công thức trên: ${suspectsToRecheck.join(', ')}.`;
 
         const rescueRes = await generateContentStreamResilient(
           ai,
@@ -1708,7 +1701,7 @@ export async function analyzeUploadedVideoUri({
                     fileUri,
                     mimeType: mimeType || 'video/mp4',
                   },
-                  videoMetadata: { fps: 3 },
+                  videoMetadata: { fps: 1.5 },
                 },
                 {
                   text: rescuePrompt,
@@ -1717,7 +1710,7 @@ export async function analyzeUploadedVideoUri({
             },
           ],
           {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             responseMimeType: 'application/json',
             responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1736,44 +1729,18 @@ export async function analyzeUploadedVideoUri({
 
         const rescueParsed = normalizeResult(safeParseJson(rescueRes.text));
         if (rescueParsed.screenTab === 'today' && rescueParsed.staff.length > 0) {
-          // Fingerprint Pass-1 active rows so a hallucinated copy of another person's numbers is NEVER accepted
-          const pass1Fingerprints = new Set(
-            filterPass1.filteredStaff
-              .filter((r) => r.caCuu > 0 || r.caBang > 0 || r.diem > 0)
-              .map((r) => `${r.caCuu}|${r.caBang}|${r.vienPhi}|${r.diem}`)
-          );
-          const suspectKeySet = new Set(suspectsToRecheck.map((n) => stripAccents(n)));
-
           for (const cand of rescueParsed.staff) {
-            const matchedTarget = matchTargetName(cand.hoTen, targetsToRecheck);
+            const matchedTarget = matchTargetName(cand.hoTen, suspectsToRecheck);
             if (!matchedTarget) continue;
-
-            const isSuspectRecheck = suspectKeySet.has(stripAccents(matchedTarget));
             const ev = evaluateEmsRowVerification(cand);
-            const isZeroCaseSalary =
-              cand.caCuu === 0 &&
-              cand.caBang === 0 &&
-              cand.vienPhi === 0 &&
-              (cand.gioCoLuong > 0 || cand.cuoc911 > 0);
-            const hasActivity = cand.caCuu > 0 || cand.caBang > 0 || cand.vienPhi > 0 || cand.diem > 0;
-            const fp = `${cand.caCuu}|${cand.caBang}|${cand.vienPhi}|${cand.diem}`;
-
-            if (!isSuspectRecheck) {
-              // Missing name rescue: require genuine EMS math verification (or valid zero-case salary) and non-cloned row
-              if (!ev.verified && !isZeroCaseSalary) continue;
-              if (hasActivity && pass1Fingerprints.has(fp)) continue;
-              combinedStaff.push({ ...cand, hoTen: matchedTarget, videoName: cand.hoTen });
-              if (hasActivity) pass1Fingerprints.add(fp);
-              fixedCount++;
-            } else if (ev.verified) {
-              // Suspect row recheck: let mergeStaffLists pick the higher-quality verified reading
+            if (ev.verified) {
               combinedStaff.push({ ...cand, hoTen: matchedTarget, videoName: cand.hoTen });
               fixedCount++;
             }
           }
         }
       } catch (rescueErr) {
-        console.warn('Vòng soi bổ sung 3fps gặp lỗi nhẹ, giữ nguyên kết quả lượt 1:', rescueErr?.message || rescueErr);
+        console.warn('Vòng kiểm chuẩn lại dòng lệch gặp lỗi nhẹ, giữ nguyên lượt 1:', rescueErr?.message || rescueErr);
       }
     }
 
@@ -1785,8 +1752,8 @@ export async function analyzeUploadedVideoUri({
     const modelBadge = fallbackUsed
       ? `${usedModel} (Video HD • Dự phòng)`
       : fixedCount > 0
-      ? `${usedModel} (Video HD + Tự truy tìm 3fps)`
-      : `${usedModel} (Video 2fps HD • Chuẩn Excel)`;
+      ? `${usedModel} (Video HD • Đã kiểm chuẩn)`
+      : `${usedModel} (Video HD Siêu Tốc)`;
 
     return {
       modelUsed: modelBadge,

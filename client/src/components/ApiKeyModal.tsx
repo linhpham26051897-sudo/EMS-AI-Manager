@@ -16,12 +16,12 @@ import { fetchAvailableModelsApi } from '../services/api';
 import type { AvailableModelInfo } from '../types/ems';
 
 const STATIC_MODEL_OPTIONS: { id: string; label: string }[] = [
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Khuyên dùng — AI thế hệ 4 nhanh & siêu nét)' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Cao cấp nhất — Độ chính xác tối đa cho bảng khó)' },
-  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro (Chuyên sâu OCR số liệu & phân tích kỹ)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Thế hệ 3 mới nhất — Nhanh & chuẩn)' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Ổn định, đọc bảng rõ)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Nhẹ, dự phòng khi cao tải)' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Khuyên dùng — Quét video siêu tốc & chuẩn xác)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Siêu nhẹ, tốc độ cao nhất khi cao tải)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Thế hệ 3 mới — nếu Key hỗ trợ)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Thế hệ 4 — dành cho Key đã mở quyền)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Cao cấp nhất — dành cho Key đã mở quyền)' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro (Chuyên sâu OCR — chạy chậm hơn Flash)' },
 ];
 
 export function ApiKeyModal() {

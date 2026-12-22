@@ -266,7 +266,7 @@ router.get('/health', (_req, res) => {
   res.json({
     ok: true,
     hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-    defaultModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
+    defaultModel: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
     todayDate: getTodayDateStr(),
     cloud: getPublicCloudBadge(),
   });
@@ -2009,7 +2009,7 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
             message:
               parsedTargets.length > 0
                 ? `AI (${ev.model}) đang rà video tìm đúng ${parsedTargets.length} tên Excel (tab Hôm nay)...`
-                : `AI (${ev.model}) đang xem toàn bộ nguyên file video (2fps HD chuẩn)...`,
+                : `AI (${ev.model}) đang xem toàn bộ nguyên file video (HD siêu tốc)...`,
           });
         } else if (ev.stage === 'retrying') {
           sendLine({
@@ -2046,14 +2046,14 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
           sendLine({
             type: 'progress',
             pct: 93,
-            message: `Tự truy tìm 3fps HD • Đang soi kỹ ${parts.join(' & ')}...`,
+            message: `Tự kiểm chuẩn HD • Đang soi lại ${parts.join(' & ')}...`,
           });
         } else if (ev.stage === 'pass2_streaming') {
           receivedFirstStaff = true;
           sendLine({
             type: 'progress',
             pct: Math.min(97, 94 + Math.min(3, ev.count)),
-            message: `Tìm bổ sung chuẩn 3fps: ${ev.latestName || `dòng #${ev.count}`}...`,
+            message: `Kiểm chuẩn lại: ${ev.latestName || `dòng #${ev.count}`}...`,
           });
         } else if (ev.stage === 'finalizing') {
           receivedFirstStaff = true;

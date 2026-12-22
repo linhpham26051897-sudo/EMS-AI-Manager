@@ -899,27 +899,62 @@ export async function analyzeNativeVideoApi(params: {
     throw new Error('Không nhận được thông tin video từ Google Gemini sau khi tải lên.');
   }
 
-  // Step 2 (45% -> 55%): Poll until Google finishes indexing the full native video
+  // Step 2 (45% -> 55%): Fast-poll until Google finishes indexing the video (Direct Browser -> Google every 900ms!)
   let currentFile = uploadedFile;
   let attempts = 0;
-  while ((currentFile.state || 'PROCESSING') === 'PROCESSING' && attempts < 75) {
-    const pct = Math.min(54, 46 + Math.round((attempts / 8) * 8));
+  const pollStart = Date.now();
+  while ((currentFile.state || 'PROCESSING') === 'PROCESSING' && attempts < 100) {
+    const elapsedPoll = Math.max(1, Math.round((Date.now() - pollStart) / 1000));
+    const pct = Math.min(54, 46 + Math.round((attempts / 10) * 8));
     params.onProgress?.(
       pct,
-      `Bước 2/3 • Google AI đang giải mã video (${totalMb} MB)... (${attempts * 2 + 2}s)`
+      `Bước 2/3 • Google AI đang giải mã video (${totalMb} MB)... (${elapsedPoll}s)`
     );
-    await new Promise((r) => setTimeout(r, 2000));
-    const stRes = await fetch(`${API_BASE}/analyze/video/status`, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: jsonHeaders,
-      body: JSON.stringify({ fileName: currentFile.name }),
-    });
-    const stData = await handleResponse<{
-      ok: boolean;
-      file: { name: string; uri: string; mimeType?: string; state: string };
-    }>(stRes);
-    currentFile = stData.file;
+    await new Promise((r) => setTimeout(r, attempts === 0 ? 500 : 900));
+
+    let polled: { name: string; uri: string; mimeType?: string; state: string } | null = null;
+    if (cleanApiKey) {
+      try {
+        const cleanName = String(currentFile.name || '').replace(/^\/+/, '');
+        const directRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/${cleanName}`,
+          {
+            method: 'GET',
+            headers: { 'x-goog-api-key': cleanApiKey },
+          }
+        );
+        if (directRes.ok) {
+          const directJson = await directRes.json();
+          const fObj = directJson.file || directJson;
+          if (fObj?.name && fObj?.uri) {
+            polled = {
+              name: fObj.name,
+              uri: fObj.uri,
+              mimeType: fObj.mimeType || currentFile.mimeType || 'video/mp4',
+              state: fObj.state || 'PROCESSING',
+            };
+          }
+        }
+      } catch {
+        polled = null;
+      }
+    }
+
+    if (!polled) {
+      const stRes = await fetch(`${API_BASE}/analyze/video/status`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: jsonHeaders,
+        body: JSON.stringify({ fileName: currentFile.name }),
+      });
+      const stData = await handleResponse<{
+        ok: boolean;
+        file: { name: string; uri: string; mimeType?: string; state: string };
+      }>(stRes);
+      polled = stData.file;
+    }
+
+    currentFile = polled;
     attempts++;
   }
 
@@ -930,7 +965,7 @@ export async function analyzeNativeVideoApi(params: {
   // Step 3 (55% -> 100%): Stream real-time AI reading progress (NDJSON) as Gemini reads every staff row!
   params.onProgress?.(
     56,
-    'Bước 3/3 • AI đang xem video (2fps HD • chỉ đọc tab Hôm nay)...'
+    'Bước 3/3 • AI đang xem video HD siêu tốc (chỉ đọc tab Hôm nay)...'
   );
   const analyzeRes = await fetch(`${API_BASE}/analyze/video/analyze-uri`, {
     method: 'POST',
