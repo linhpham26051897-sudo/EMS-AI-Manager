@@ -187,6 +187,61 @@
   animation: emsEdgeGlideY 5.4s ease-in-out infinite;
 }
 
+/* ==================== ACCESS KEY GATE (EXECUTIVE 3D PORTAL) ==================== */
+@keyframes emsEcgTrace {
+  0% { stroke-dashoffset: 480; opacity: 0.4; }
+  45% { opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0.4; }
+}
+
+@keyframes emsOrbFloat {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(24px, -18px, 0) scale(1.08); }
+}
+
+.ems-gate-card-frame {
+  position: relative;
+  border-radius: 1.75rem;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--ems-sparkle-angle),
+    #0ea5e9,
+    #2563eb,
+    #818cf8,
+    #e0f2fe,
+    #38bdf8,
+    #6366f1,
+    #0ea5e9
+  );
+  animation: emsRotateBorder 5.5s linear infinite;
+  box-shadow:
+    0 0 42px -8px rgba(56, 189, 248, 0.5),
+    0 24px 64px -16px rgba(2, 6, 23, 0.85);
+}
+
+.ems-gate-card-inner {
+  border-radius: calc(1.75rem - 2px);
+  background: linear-gradient(160deg, rgba(13, 25, 48, 0.94) 0%, rgba(8, 16, 33, 0.97) 100%);
+  backdrop-filter: blur(22px);
+}
+
+.ems-gate-grid {
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.07) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 45%, #000 35%, transparent 100%);
+}
+
+.ems-ecg-path {
+  stroke-dasharray: 480;
+  animation: emsEcgTrace 3.6s linear infinite;
+}
+
+.ems-orb-float {
+  animation: emsOrbFloat 9s ease-in-out infinite;
+}
+
 .ems-fx-badge-aurora,
 .ems-fx-topbar-aurora {
   background: linear-gradient(90deg, #06b6d4, #2563eb, #8b5cf6, #06b6d4);
