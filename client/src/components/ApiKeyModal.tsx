@@ -16,13 +16,13 @@ import { fetchAvailableModelsApi } from '../services/api';
 import type { AvailableModelInfo } from '../types/ems';
 
 const STATIC_MODEL_OPTIONS: { id: string; label: string }[] = [
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Mới nhất • Nhanh, tự chuyển dự phòng nếu Key chưa mở)' },
-  { id: 'gemini-helium', label: 'Gemini Helium (Mới nhất • Siêu nhanh cho ảnh & video đa phương tiện)' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Thế hệ 4 cao cấp • Độ chính xác rất cao)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Khuyên dùng — Mới nhất, đọc bảng HD chính xác & nhanh)' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Ổn định nhất trên Key miễn phí • Chính xác cao)' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Thế hệ 4 cao cấp • Độ chính xác tối đa)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Thế hệ 4 — dành cho Key đã mở quyền)' },
   { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Mạnh nhất • Suy luận sâu, chạy chậm hơn)' },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Thế hệ 3 mới nhất • Tốc độ cao)' },
-  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash (Ổn định nhất trên Key miễn phí • Rất nhanh)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Siêu nhẹ, dự phòng khi cao tải)' },
+  { id: 'gemini-helium', label: 'Gemini Helium (Bản nhẹ — chỉ dùng dự phòng khi cao tải)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite (Siêu nhẹ — dự phòng cuối)' },
 ];
 
 export function ApiKeyModal() {

@@ -266,7 +266,7 @@ router.get('/health', (_req, res) => {
   res.json({
     ok: true,
     hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
-    defaultModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
+    defaultModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
     todayDate: getTodayDateStr(),
     cloud: getPublicCloudBadge(),
   });
@@ -1924,6 +1924,7 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
     customPrompt = '',
     targetNames = [],
     recordDate = '',
+    videoDurationSec = 0,
   } = req.body || {};
 
   if (!fileUri) {
@@ -1944,6 +1945,7 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
         customPrompt: String(customPrompt),
         targetNames: parsedTargets,
         recordDate: normalizeDateStr(recordDate),
+        videoDurationSec: Number(videoDurationSec) || 0,
       });
 
       await recordKeyActivity(
@@ -2000,6 +2002,7 @@ router.post('/analyze/video/analyze-uri', requireUserOrAdmin, async (req, res) =
       customPrompt: String(customPrompt),
       targetNames: parsedTargets,
       recordDate: normalizeDateStr(recordDate),
+      videoDurationSec: Number(videoDurationSec) || 0,
       onProgress: (ev) => {
         if (ev.stage === 'model_start') {
           activeModelLabel = ev.model;

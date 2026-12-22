@@ -781,6 +781,26 @@ function uploadChunkWithXhr(
   });
 }
 
+function readVideoDurationSec(file: File): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const vid = document.createElement('video');
+      vid.preload = 'metadata';
+      const cleanup = (dur: number) => {
+        URL.revokeObjectURL(url);
+        resolve(Number.isFinite(dur) && dur > 0 ? Math.round(dur) : 0);
+      };
+      vid.onloadedmetadata = () => cleanup(vid.duration);
+      vid.onerror = () => cleanup(0);
+      setTimeout(() => cleanup(0), 2500);
+      vid.src = url;
+    } catch {
+      resolve(0);
+    }
+  });
+}
+
 export async function analyzeNativeVideoApi(params: {
   video: File;
   apiKey: string;
@@ -800,6 +820,7 @@ export async function analyzeNativeVideoApi(params: {
 
   const totalBytes = params.video.size;
   const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+  const videoDurationSec = await readVideoDurationSec(params.video);
   let uploadedFile: { name: string; uri: string; mimeType?: string; state?: string } | null = null;
 
   // FAST PATH (10x-30x faster!): Direct Browser -> Google Vietnam Edge via uploadType=media (0 bytes through Render!)
@@ -982,6 +1003,7 @@ export async function analyzeNativeVideoApi(params: {
       customPrompt: params.customPrompt,
       targetNames: params.targetNames || [],
       recordDate: params.recordDate,
+      videoDurationSec,
     }),
   });
 

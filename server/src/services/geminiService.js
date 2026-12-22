@@ -2,7 +2,7 @@ import fs from 'fs';
 import { GoogleGenAI, MediaResolution, ThinkingLevel } from '@google/genai';
 import { normalizeName } from '../data/store.js';
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 const DEPRECATED_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-pro',
@@ -13,16 +13,25 @@ const DEPRECATED_MODELS = new Set([
   'gemini-4-argon',
 ]);
 
-// Newest fast multimodal Gemini lineup first -> instant failover to stable Flash if a free key lacks Gemini 4 quota
+// High-accuracy full-strength Flash & Frontier Vision models FIRST!
+// Lightweight models (gemini-helium, gemini-3.5-flash-lite) are strictly LAST-RESORT fallbacks because they miss rows on dense OCR tables.
 const FALLBACK_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-helium',
   'gemini-3.8-flash',
   'gemini-3.6-flash',
   'gemini-4-neon',
+  'gemini-4-hydrogen',
   'gemini-4-carbon',
+  'gemini-helium',
   'gemini-3.5-flash-lite',
 ];
+
+function pickOptimalVideoFps(durationSec) {
+  const sec = Number(durationSec) || 0;
+  // Short/normal Bandicam scroll videos (<= 45s): 2fps catches every fast-scrolled row without bloating tokens (~56 frames for 28s!)
+  if (sec <= 0 || sec <= 45) return 2;
+  if (sec <= 90) return 1.5;
+  return 1;
+}
 
 // Strict JSON Schema for Gemini 3/4 Structured Outputs (eliminates empty/malformed responses!)
 const EMS_ANALYSIS_JSON_SCHEMA = {
@@ -184,15 +193,15 @@ export async function listAvailableVisionModels(userApiKey) {
     }
   }
   const rank = (id) => {
-    if (id === 'gemini-4-hydrogen') return 1;
-    if (id === 'gemini-helium') return 2;
+    if (id === 'gemini-3.8-flash') return 1;
+    if (id === 'gemini-3.6-flash') return 2;
     if (id === 'gemini-4-neon') return 3;
-    if (id === 'gemini-4-carbon') return 4;
-    if (id.includes('3.8-flash')) return 5;
-    if (id.includes('3.6-flash')) return 6;
-    if (id.includes('3.5-flash-lite')) return 7;
-    if (id.includes('flash') && !id.includes('lite')) return 8;
-    if (id.includes('pro')) return 9;
+    if (id === 'gemini-4-hydrogen') return 4;
+    if (id === 'gemini-4-carbon') return 5;
+    if (id.includes('flash') && !id.includes('lite')) return 6;
+    if (id.includes('pro')) return 7;
+    if (id === 'gemini-helium') return 8;
+    if (id.includes('lite')) return 9;
     return 10;
   };
   discovered.sort((a, b) => rank(a.id) - rank(b.id));
@@ -1034,11 +1043,12 @@ export async function analyzeImageBatch({
       activeModel,
       [{ role: 'user', parts }],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
-      }
+      },
+      resolvedKey
     );
     activeModel = generated.usedModel;
     if (generated.fallbackUsed) usedFallback = true;
@@ -1136,10 +1146,11 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
-    }
+    },
+    resolvedKey
   );
 
   const parsed = safeParseJson(response.text);
@@ -1259,10 +1270,11 @@ CHỈ TRẢ VỀ JSON HỢP LỆ (không thêm markdown \`\`\`json):
     requestedModel,
     [{ role: 'user', parts }],
     {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
-    }
+    },
+    resolvedKey
   );
 
   const parsed = safeParseJson(response.text);
@@ -1357,7 +1369,7 @@ export async function analyzeNativeVideo({
                 fileUri: fileState.uri,
                 mimeType: fileState.mimeType || mimeType || 'video/mp4',
               },
-              videoMetadata: { fps: 1 },
+              videoMetadata: { fps: 2 },
             },
             {
               text: `${promptHeader}\n\nHãy xem TOÀN BỘ video từ giây đầu đến giây cuối, đọc hết tất cả các dòng xuất hiện khi cuộn bảng, tự kiểm chứng số liệu theo công thức Viện phí & Điểm rồi xuất JSON.${
@@ -1368,11 +1380,12 @@ export async function analyzeNativeVideo({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
-      }
+      },
+      resolvedKey
     );
 
     const parsed = normalizeResult(safeParseJson(response.text));
@@ -1382,7 +1395,7 @@ export async function analyzeNativeVideo({
     return {
       modelUsed: fallbackUsed
         ? `${usedModel} (Video HD • Dự phòng)`
-        : `${usedModel} (Video HD Siêu Tốc)`,
+        : `${usedModel} (Video HD Chuẩn)`,
       framesAnalyzed: null,
       ...parsed,
       detectedDate: parsed.detectedDate || recordDate || '',
@@ -1552,12 +1565,14 @@ export async function analyzeUploadedVideoUri({
   customPrompt = '',
   targetNames = [],
   recordDate = '',
+  videoDurationSec = 0,
   onProgress,
 }) {
   const resolvedKey = resolveApiKey(apiKey);
   const resolvedModel = resolveModelName(model);
   const ai = new GoogleGenAI({ apiKey: resolvedKey });
   const promptHeader = buildSystemPrompt(targetNames, false, recordDate);
+  const optimalFps = pickOptimalVideoFps(videoDurationSec);
 
   try {
     const hasTargets = Array.isArray(targetNames) && targetNames.length > 0;
@@ -1569,10 +1584,8 @@ export async function analyzeUploadedVideoUri({
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
-    // PASS 1: Native Gemini 3/4 Ultra-Fast HD Config (matches Gemini Web speed!)
-    // - fps: 1 + MEDIA_RESOLUTION_HIGH cuts video token load by 50% while keeping every digit razor-sharp!
-    // - ThinkingLevel.MINIMAL eliminates 5-15s silent thinking stall before first JSON token streams!
-    // - responseJsonSchema enforces exact structured output at sampler level
+    // PASS 1: Adaptive FPS (2fps for <=45s fast-scroll videos, 1.5fps for 45-90s, 1fps for >90s)
+    // + MEDIA_RESOLUTION_HIGH + ThinkingLevel.LOW for razor-sharp 7-column OCR & math alignment!
     const { text, usedModel, fallbackUsed } = await generateContentStreamResilient(
       ai,
       resolvedModel,
@@ -1585,7 +1598,7 @@ export async function analyzeUploadedVideoUri({
                 fileUri,
                 mimeType: mimeType || 'video/mp4',
               },
-              videoMetadata: { fps: 1 },
+              videoMetadata: { fps: optimalFps },
             },
             {
               text: pass1Instruction,
@@ -1594,7 +1607,7 @@ export async function analyzeUploadedVideoUri({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1633,7 +1646,7 @@ export async function analyzeUploadedVideoUri({
                     fileUri,
                     mimeType: mimeType || 'video/mp4',
                   },
-                  videoMetadata: { fps: 1.5 },
+                  videoMetadata: { fps: 2 },
                 },
                 {
                   text: fullTablePrompt,
@@ -1642,7 +1655,7 @@ export async function analyzeUploadedVideoUri({
             },
           ],
           {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             responseMimeType: 'application/json',
             responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1656,7 +1669,8 @@ export async function analyzeUploadedVideoUri({
                 latestName: ev.latestName,
               });
             }
-          }
+          },
+          resolvedKey
         );
         const recParsed = normalizeResult(safeParseJson(recoveryRes.text));
         if (recParsed.staff.length > 0) {
@@ -1678,8 +1692,7 @@ export async function analyzeUploadedVideoUri({
     }
 
     // PASS 2 (FAST MATH-ERROR ONLY AUTO-FIX):
-    // NEVER waste 40-70s re-scanning the entire video at 3fps just because some Excel members were off-duty today!
-    // Only auto-recheck if Pass 1 actually produced rows that failed EMS math verification (vienPhi / diem mismatch).
+    // Only auto-recheck if Pass 1 produced rows that failed EMS math verification (vienPhi / diem mismatch).
     const suspectRows = filterPass1.filteredStaff.filter((row) => {
       const hasActivity = row.caCuu > 0 || row.caBang > 0 || row.vienPhi > 0 || row.diem > 0;
       if (!hasActivity) return false;
@@ -1713,7 +1726,7 @@ export async function analyzeUploadedVideoUri({
                     fileUri,
                     mimeType: mimeType || 'video/mp4',
                   },
-                  videoMetadata: { fps: 1.5 },
+                  videoMetadata: { fps: 2 },
                 },
                 {
                   text: rescuePrompt,
@@ -1722,7 +1735,7 @@ export async function analyzeUploadedVideoUri({
             },
           ],
           {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
             mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
             responseMimeType: 'application/json',
             responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1736,7 +1749,8 @@ export async function analyzeUploadedVideoUri({
                 latestName: ev.latestName,
               });
             }
-          }
+          },
+          resolvedKey
         );
 
         const rescueParsed = normalizeResult(safeParseJson(rescueRes.text));

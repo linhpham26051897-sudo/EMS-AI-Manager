@@ -85,13 +85,15 @@ const EmsDataContext = createContext<EmsContextValue | null>(null);
 const LS_API_KEY = 'ems_ai_gemini_api_key';
 const LS_MODEL = 'ems_ai_gemini_model';
 const LS_THEME = 'ems_theme';
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const UPGRADE_FROM_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-pro',
   'gemini-2.0-flash',
   'gemini-1.5-flash',
   'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-helium',
 ]);
 
 function readInitialModel(): string {
