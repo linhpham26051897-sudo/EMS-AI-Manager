@@ -2042,9 +2042,12 @@ export function HomePage() {
                               {item.row.gioOnduty && (
                                 <p
                                   className="text-[10px] font-bold text-sky-600 text-center tabular-nums leading-tight mt-0.5"
-                                  title="Giờ onduty chi tiết AI đọc được (tự điền sang Time Online)"
+                                  title="Tự tính từ cột Phút hôm nay (đã điền sang Time Online)"
                                 >
                                   {item.row.gioOnduty}
+                                  {typeof item.row.phutHomNay === 'number' && item.row.phutHomNay >= 0
+                                    ? ` (${item.row.phutHomNay}p)`
+                                    : ''}
                                 </p>
                               )}
                             </td>

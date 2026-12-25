@@ -17,14 +17,15 @@ export function parseOndutyTime(raw: unknown): { seconds: number; absent: boolea
     return { seconds: 0, absent: true, timeStr: 'x' };
   }
 
-  // Excel serial time fraction (e.g. 0.3236111 => 7:46:00)
+  // Excel serial time fraction (0 < x < 1 => e.g. 0.3236111 => 7:46:00)
+  // Plain number >= 1 => "Phút hôm nay" (e.g. 175 => 2:55:00, 304 => 5:04:00)
   if (typeof raw === 'number' && Number.isFinite(raw)) {
-    if (raw <= 0) return { seconds: 0, absent: false, timeStr: '0:00:00' };
-    if (raw > 0 && raw < 2) {
+    if (raw <= 0) return { seconds: 0, absent: true, timeStr: 'x' };
+    if (raw > 0 && raw < 1) {
       const sec = Math.round(raw * 86400);
       return { seconds: sec, absent: false, timeStr: formatSecondsHms(sec, false) };
     }
-    const sec = Math.round(raw * 3600);
+    const sec = Math.round(raw * 60);
     return { seconds: sec, absent: false, timeStr: formatSecondsHms(sec, false) };
   }
 
@@ -61,9 +62,10 @@ export function parseOndutyTime(raw: unknown): { seconds: number; absent: boolea
     return { seconds: sec, absent: false, timeStr: formatSecondsHms(sec, false) };
   }
 
+  // Plain number string => "Phút hôm nay" (e.g. "175" -> 2:55:00, "304" -> 5:04:00, "0" -> x)
   const num = Number(str.replace(',', '.'));
   if (Number.isFinite(num) && num >= 0) {
-    const sec = Math.round(num * 3600);
+    const sec = Math.round(num * 60);
     return { seconds: sec, absent: sec === 0, timeStr: formatSecondsHms(sec, sec === 0) };
   }
 
@@ -96,16 +98,21 @@ function isHeaderRow(cells: string[]): boolean {
     joined.includes('ma hieu') ||
     joined.includes('chuc vu') ||
     joined.includes('gio onduty') ||
+    joined.includes('phut hom nay') ||
     (joined.includes('stt') && joined.includes('ho ten'))
   );
 }
 
 function isTimeLikeCell(val: unknown): boolean {
-  if (typeof val === 'number' && val > 0 && val < 2) return true;
+  if (typeof val === 'number' && val >= 0) return true;
   const s = String(val ?? '').trim().toLowerCase();
   if (!s) return false;
   if (['x', '-', '--', 'off', 'nghỉ', 'nghi'].includes(s)) return true;
-  return /^\d{1,3}:\d{1,2}(:\d{1,2})?$/.test(s) || /\d+\s*(h|gio|giờ|p|m)/.test(s);
+  return (
+    /^\d{1,3}:\d{1,2}(:\d{1,2})?$/.test(s) ||
+    /\d+\s*(h|gio|giờ|p|phut|phút|m)/.test(s) ||
+    /^\d{1,4}$/.test(s)
+  );
 }
 
 function rowsToEntries(rawRows: unknown[][]): OndutyEntry[] {
@@ -132,7 +139,14 @@ function rowsToEntries(rawRows: unknown[][]): OndutyEntry[] {
         else if (nh.includes('ma hieu') || nh.includes('code') || nh === 'ma') colMaHieu = idx;
         else if (nh.includes('ten') || nh.includes('name') || nh.includes('nhan su')) colTen = idx;
         else if (nh.includes('chuc vu') || nh.includes('rank') || nh.includes('cap bac')) colChucVu = idx;
-        else if (nh.includes('onduty') || nh.includes('online') || nh.includes('gio') || nh.includes('time')) {
+        else if (
+          nh.includes('phut hom nay') ||
+          nh.includes('onduty') ||
+          nh.includes('online') ||
+          nh.includes('gio') ||
+          nh.includes('phut') ||
+          nh.includes('time')
+        ) {
           if (colTime === -1) colTime = idx;
         }
       });

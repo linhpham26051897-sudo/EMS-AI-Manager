@@ -2508,6 +2508,10 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         id: makeId('staff'),
         hoTen: String(s.hoTen || '').trim(),
         gioCoLuong: Number(s.gioCoLuong) || 0,
+        phutHomNay:
+          s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+            ? Math.round(Number(s.phutHomNay))
+            : null,
         gioOnduty: String(s.gioOnduty || '').trim(),
         caCuu: Number(s.caCuu) || 0,
         caBang: Number(s.caBang) || 0,
@@ -2525,11 +2529,16 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         if (!cleanName) continue;
         const key = normalizeName(cleanName);
         const prev = existingByName.get(key);
+        const nextPhut =
+          s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+            ? Math.round(Number(s.phutHomNay))
+            : prev?.phutHomNay ?? null;
         if (prev) {
           existingByName.set(key, {
             ...prev,
             hoTen: cleanName,
             gioCoLuong: Number(s.gioCoLuong) || 0,
+            phutHomNay: nextPhut,
             gioOnduty: String(s.gioOnduty || prev.gioOnduty || '').trim(),
             caCuu: Number(s.caCuu) || 0,
             caBang: Number(s.caBang) || 0,
@@ -2545,6 +2554,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
             id: makeId('staff'),
             hoTen: cleanName,
             gioCoLuong: Number(s.gioCoLuong) || 0,
+            phutHomNay: nextPhut,
             gioOnduty: String(s.gioOnduty || '').trim(),
             caCuu: Number(s.caCuu) || 0,
             caBang: Number(s.caBang) || 0,
@@ -2596,6 +2606,10 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
       staffSnapshot: incomingStaff.map((s) => ({
         hoTen: String(s.hoTen || '').trim(),
         gioCoLuong: Number(s.gioCoLuong) || 0,
+        phutHomNay:
+          s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+            ? Math.round(Number(s.phutHomNay))
+            : null,
         gioOnduty: String(s.gioOnduty || '').trim(),
         caCuu: Number(s.caCuu) || 0,
         caBang: Number(s.caBang) || 0,
@@ -2616,7 +2630,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         ? 'Admin (AI)'
         : 'AI Tự động';
 
-    await Promise.all([
+    const [, ondutySyncRes] = await Promise.all([
       persistDbMutation(roleId, db, async () => {
         await Promise.all([
           syncDayToSupabase(dayBucket),
@@ -2630,21 +2644,31 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         staffList: dayBucket.staff,
         excelNames: db.excelFilter?.names || [],
         actorLabel,
-      }).catch((e) => console.warn('Auto-sync Time Online failed:', e?.message || e)),
+      }).catch((e) => {
+        console.warn('Auto-sync Time Online failed:', e?.message || e);
+        return { synced: false, count: 0 };
+      }),
       recordKeyActivity(
         req,
-        `Lưu hiệu suất & Time Online Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
+        `Lưu hiệu suất Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
       ),
     ]);
+    const ondutySynced = Boolean(ondutySyncRes?.synced);
     logAuditEvent({
       req,
       category: 'data',
       severity: 'info',
       action: `Lưu kết quả AI Hiệu suất ngày ${formatDateVn(dateKey)}`,
-      details: `${incomingStaff.length} nhân sự (đã tự động đồng bộ Time Online) • Chế độ: ${mode === 'replace' ? 'Ghi đè ngày' : 'Gộp'} • Tệp: ${fileName}`,
+      details: `${incomingStaff.length} nhân sự${ondutySynced ? ' (đã tự tính Time Online từ Phút hôm nay)' : ''} • Chế độ: ${mode === 'replace' ? 'Ghi đè ngày' : 'Gộp'} • Tệp: ${fileName}`,
     });
 
-    res.json({ ok: true, db: buildClientDbResponse(req, db), scanEntry, recordDate: dateKey });
+    res.json({
+      ok: true,
+      db: buildClientDbResponse(req, db),
+      scanEntry,
+      recordDate: dateKey,
+      ondutySynced,
+    });
   } catch (err) {
     console.error('Lỗi /records/apply:', err);
     res.status(500).json({ error: 'Không thể lưu dữ liệu trích xuất.' });
@@ -3081,14 +3105,14 @@ router.post('/onduty/sync-from-performance', requireUserOrAdmin, async (req, res
     for (const d of allDates) {
       const staff = db.days?.[d]?.staff || [];
       if (!staff.length) continue;
-      await syncOndutyFromStaffList({
+      const syncRes = await syncOndutyFromStaffList({
         roleId,
         dateKey: d,
         staffList: staff,
         excelNames,
         actorLabel,
       });
-      syncedDays++;
+      if (syncRes?.synced) syncedDays++;
     }
 
     const store = await getOndutyStore(false, roleId);

@@ -49,6 +49,7 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
           hoTen: { type: 'string' },
           sourceTab: { type: 'string' },
           gioCoLuong: { type: 'integer' },
+          phutHomNay: { type: 'integer' },
           gioOnduty: { type: 'string' },
           caCuu: { type: 'integer' },
           caBang: { type: 'integer' },
@@ -658,7 +659,8 @@ QUY TẮC BẮT BUỘC:
 2. ĐỌC ĐÚNG 7 CỘT NGANG (chỉ đọc bảng danh sách phía dưới, KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
 - hoTen: Cột 1 (tên gốc trên màn hình — tuyệt đối không nhầm 2 người khác nhau như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
 - gioCoLuong: Cột 2 | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (số nguyên USD, VD "$172.000" -> 172000, KHÔNG đọc dòng nhỏ "thu $..." bên dưới) | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
-- gioOnduty (tùy chọn): nếu trong video/ảnh có hiển thị giờ onduty chi tiết dạng H:MM:SS (VD: "2:22:00", "7:46:00" ở tab Lương & ca trực hoặc bảng Excel) thì ghi chuẩn vào gioOnduty; nếu không thấy thì để "".
+- phutHomNay (QUAN TRỌNG — CHỈ ĐỌC KHI THẤY CỘT "Phút hôm nay"): nếu trong video/ảnh có quay tới tab "Lương & ca trực" hoặc bảng có cột "Phút hôm nay" (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0), hãy đọc ĐÚNG số nguyên ở cột "Phút hôm nay" ghi vào phutHomNay (CHỈ đọc cột "Phút hôm nay", CẤM đọc "Phút tuần này" hay tự nhân từ Giờ có lương). Nếu không thấy cột "Phút hôm nay" trong video/ảnh thì đặt phutHomNay = -1.
+- gioOnduty (tùy chọn): CHỈ ghi khi trên màn hình thực sự có cột thời gian định dạng H:MM:SS (VD: "2:22:00"); CẤM tự bịa hoặc tự đổi từ Giờ có lương. Nếu không thấy thì để "".
 - sourceTab: "today".
 - Tự dóng thẳng hàng ngang bằng mắt (Viện phí ≈ Ca cứu × 8000 + Ca băng × 4000; Điểm ≈ Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương). Nếu lệch mạnh hãy soi lại đúng hàng ngang.
 - CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video này.
@@ -881,13 +883,24 @@ export function mergeStaffLists(lists) {
       if (!hoTen) continue;
       const key = normalizeName(hoTen);
 
+      const rawPhut =
+        raw?.phutHomNay !== undefined && raw?.phutHomNay !== null && raw?.phutHomNay !== ''
+          ? parseNumber(raw.phutHomNay, -1)
+          : -1;
+      const phutHomNay = rawPhut >= 0 ? Math.round(rawPhut) : null;
+      const computedOnduty =
+        phutHomNay !== null
+          ? formatSecondsToHms(phutHomNay * 60, phutHomNay === 0)
+          : String(raw?.gioOnduty || '').trim();
+
       const candidate = {
         hoTen,
         videoName: String(raw?.videoName || hoTen).trim(),
         matchType: raw?.matchType === 'fuzzy' ? 'fuzzy' : 'exact',
         excelMatch: String(raw?.excelMatch || '').trim(),
         gioCoLuong: parseNumber(raw.gioCoLuong, 0),
-        gioOnduty: String(raw?.gioOnduty || '').trim(),
+        phutHomNay,
+        gioOnduty: computedOnduty,
         caCuu: parseNumber(raw.caCuu, 0),
         caBang: parseNumber(raw.caBang, 0),
         vienPhi: parseNumber(raw.vienPhi, 0),
@@ -909,19 +922,30 @@ export function mergeStaffLists(lists) {
       if (!existing) {
         map.set(key, enriched);
       } else {
+        const mergedPhut =
+          enriched.phutHomNay !== null
+            ? enriched.phutHomNay
+            : existing.phutHomNay !== null
+              ? existing.phutHomNay
+              : null;
+        const mergedOnduty =
+          mergedPhut !== null
+            ? formatSecondsToHms(mergedPhut * 60, mergedPhut === 0)
+            : enriched.gioOnduty || existing.gioOnduty || '';
+
         // Choose whichever reading passes EMS math verification / has higher quality score!
         if (enriched._quality > existing._quality) {
           map.set(key, {
             ...enriched,
             hoTen: existing.hoTen.length >= enriched.hoTen.length ? existing.hoTen : enriched.hoTen,
-            gioOnduty: enriched.gioOnduty || existing.gioOnduty || '',
+            phutHomNay: mergedPhut,
+            gioOnduty: mergedOnduty,
             excelMatch: existing.excelMatch || enriched.excelMatch,
             ghiChu: enriched.ghiChu || existing.ghiChu,
           });
         } else {
-          if (!existing.gioOnduty && enriched.gioOnduty) {
-            existing.gioOnduty = enriched.gioOnduty;
-          }
+          existing.phutHomNay = mergedPhut;
+          existing.gioOnduty = mergedOnduty;
         }
         if (enriched._quality === existing._quality) {
           // Tie-breaker: prefer non-zero cuoc911 or more complete fields
@@ -937,6 +961,8 @@ export function mergeStaffLists(lists) {
             map.set(key, {
               ...enriched,
               hoTen: existing.hoTen,
+              phutHomNay: mergedPhut,
+              gioOnduty: mergedOnduty,
               excelMatch: existing.excelMatch || enriched.excelMatch,
               ghiChu: enriched.ghiChu || existing.ghiChu,
             });
@@ -2106,6 +2132,7 @@ const ONDUTY_TABLE_JSON_SCHEMA = {
           maHieu: { type: 'string' },
           hoTen: { type: 'string' },
           chucVu: { type: 'string' },
+          phutHomNay: { type: 'integer' },
           timeStr: { type: 'string' },
           absent: { type: 'boolean' },
         },
@@ -2146,14 +2173,14 @@ export async function analyzeOndutyImages({
 
 NHIỆM VỤ:
 - Đọc ĐẦY ĐỦ từng dòng nhân sự theo ĐÚNG THỨ TỰ từ trên xuống dưới trong ảnh.
-- Với mỗi dòng, trích xuất chính xác 5 trường:
+- Với mỗi dòng, trích xuất chính xác các trường:
   1. "stt": Số thứ tự nguyên (1, 2, 3...).
   2. "maHieu": Mã hiệu nhân sự (VD: "EMS-0008", "EMS-0012"... Nếu ảnh không có cột Mã hiệu thì để "").
   3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Kin Khongbayyy", "Hair Doiii"...).
   4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Nếu ảnh không có thì để "").
-  5. "timeStr": Thời gian online / Giờ onduty CHÍNH XÁC từng chữ số theo định dạng "H:MM:SS" (VD: "2:22:00", "6:00:00", "7:46:00", "0:55:00").
-     - Nếu ô thời gian ghi dấu "x", "-", để trống hoặc ghi nghỉ -> đặt "timeStr": "x" và "absent": true.
-     - Nếu ảnh có nhiều cột ngày cạnh nhau, đọc cột ngày gần nhất / cột "Giờ onduty" đang hiển thị (hoặc đúng ngày ${recordDate || 'trong ảnh'}).
+  5. "phutHomNay": NẾU ảnh là bảng trong game có cột **"Phút hôm nay"** (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0), ghi ĐÚNG số nguyên cột "Phút hôm nay" vào đây (CHỈ đọc "Phút hôm nay", KHÔNG đọc "Phút tuần này" hay "Giờ có lương"). Nếu ảnh không có cột "Phút hôm nay" thì đặt -1.
+  6. "timeStr": NẾU ảnh là bảng Excel/Sheets có cột "Giờ onduty" dạng "H:MM:SS" (VD: "2:22:00", "6:00:00", "7:46:00", "0:55:00"), ghi chính xác vào đây. Nếu ảnh chỉ có cột "Phút hôm nay" thì để "" (hệ thống tự quy đổi Phút hôm nay ÷ 60 chính xác tuyệt đối).
+     - Nếu ô thời gian ghi dấu "x", "-", 0 phút hoặc ghi nghỉ -> đặt "timeStr": "x" và "absent": true.
 - KHÔNG bịa thêm người không có trong ảnh. KHÔNG cộng nhầm hay làm tròn thời gian.
 - "detectedDate": Nếu góc trên bảng có ghi ngày (VD 22/12/2026) thì chuyển thành "YYYY-MM-DD", không có thì để "".${rosterBlock}`;
 
@@ -2197,9 +2224,21 @@ NHIỆM VỤ:
     if (!key || seen.has(key)) continue;
     seen.add(key);
 
-    const parsedTime = parseTimeToSeconds(r.absent ? 'x' : r.timeStr);
-    const absent = Boolean(r.absent) || parsedTime.absent;
-    const seconds = absent ? 0 : parsedTime.seconds;
+    const rawPhut =
+      r.phutHomNay !== undefined && r.phutHomNay !== null && r.phutHomNay !== ''
+        ? parseNumber(r.phutHomNay, -1)
+        : -1;
+    let absent = false;
+    let seconds = 0;
+    if (rawPhut >= 0) {
+      const mins = Math.round(rawPhut);
+      seconds = mins * 60;
+      absent = mins === 0;
+    } else {
+      const parsedTime = parseTimeToSeconds(r.absent ? 'x' : r.timeStr);
+      absent = Boolean(r.absent) || parsedTime.absent;
+      seconds = absent ? 0 : parsedTime.seconds;
+    }
     const sttNum = parseNumber(r.stt, 0);
 
     entries.push({

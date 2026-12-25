@@ -286,12 +286,14 @@ export function TimeOnlinePage() {
         setActiveDate(keys[0]);
       }
       if (res.syncedDays > 0) {
-        setLastAiInfo(`Đã đồng bộ tự động ${res.syncedDays} ngày từ AI Hiệu suất`);
+        setLastAiInfo(`Đã đồng bộ ${res.syncedDays} ngày từ cột Phút hôm nay (AI)`);
         showToast(
-          `Đã đồng bộ ${res.syncedDays} ngày từ AI Hiệu suất sang Time Online & BXH (giữ nguyên giờ chi tiết phút:giây nếu có)!`
+          `Đã đồng bộ ${res.syncedDays} ngày có dữ liệu "Phút hôm nay" từ AI sang Time Online & BXH!`
         );
       } else {
-        showToast('Chưa có ngày nào trong mục Hiệu suất để đồng bộ.');
+        showToast(
+          'Các ngày trong Hiệu suất chưa có cột "Phút hôm nay" — hãy quay kèm tab có cột "Phút hôm nay" hoặc dán/quét ảnh trực tiếp tại đây!'
+        );
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể đồng bộ từ Hiệu suất.');
@@ -332,6 +334,28 @@ export function TimeOnlinePage() {
           seconds: parsed.seconds,
           absent: parsed.absent,
           timeStr: parsed.timeStr,
+        };
+      })
+    );
+  };
+
+  const updateRowMinutes = (idx: number, rawVal: string) => {
+    setDirty(true);
+    setEntries((prev) =>
+      prev.map((row, i) => {
+        if (i !== idx) return row;
+        const clean = rawVal.trim();
+        if (!clean || clean.toLowerCase() === 'x') {
+          return { ...row, seconds: 0, absent: true, timeStr: 'x' };
+        }
+        const mins = Math.max(0, Math.round(Number(clean) || 0));
+        const sec = mins * 60;
+        const absent = mins === 0;
+        return {
+          ...row,
+          seconds: sec,
+          absent,
+          timeStr: formatSecondsHms(sec, absent),
         };
       })
     );
@@ -585,7 +609,7 @@ export function TimeOnlinePage() {
                 Time Online &amp; Bảng Xếp Hạng
               </h2>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Tự động điền giờ mỗi lần quét Video/Ảnh AI ở Trang chủ • Hoặc quét ảnh / nhập Excel bảng Giờ onduty chi tiết (giờ:phút:giây) để tự xếp hạng Cao → Thấp
+                Tự quy đổi chuẩn từ cột <strong>Phút hôm nay</strong> (VD: <code className="font-mono font-bold">175</code> phút → <code className="font-mono font-bold text-[#1D4ED8]">2:55:00</code>, <code className="font-mono font-bold">304</code> → <code className="font-mono font-bold text-[#1D4ED8]">5:04:00</code>) • Quét ảnh AI (Ctrl+V), quay kèm trong video AI Trang chủ hoặc nhập trực tiếp
               </p>
             </div>
           </div>
@@ -868,7 +892,7 @@ export function TimeOnlinePage() {
                 Bảng Đọc Time Online • Ngày {formatDateVn(activeDate)} ({entries.length} nhân sự)
               </h3>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Đúng 5 cột chuẩn: STT • Mã hiệu • Tên Ingame • Chức vụ • Giờ onduty (nhập <code className="font-mono font-bold">H:MM:SS</code> hoặc <code className="font-mono font-bold text-rose-600">x</code>)
+                Nhập số ở cột <strong>Phút hôm nay</strong> (VD: <code className="font-mono font-bold">175</code> → tự tính <code className="font-mono font-bold text-[#1D4ED8]">2:55:00</code>) hoặc nhập trực tiếp <code className="font-mono font-bold">H:MM:SS</code> / <code className="font-mono font-bold text-rose-600">x</code>
               </p>
             </div>
 
@@ -945,7 +969,8 @@ export function TimeOnlinePage() {
                     <th className="px-3 py-3 w-36">MÃ HIỆU</th>
                     <th className="px-3 py-3 min-w-44">TÊN INGAME</th>
                     <th className="px-3 py-3 w-40">CHỨC VỤ</th>
-                    <th className="px-3 py-3 text-center w-40">Giờ onduty</th>
+                    <th className="px-3 py-3 text-center w-28">Phút hôm nay</th>
+                    <th className="px-3 py-3 text-center w-36">Giờ onduty</th>
                     <th className="px-3 py-3 text-right w-14">Xóa</th>
                   </tr>
                 </thead>
@@ -953,6 +978,7 @@ export function TimeOnlinePage() {
                   {filteredEntries.map((row) => {
                     const realIdx = entries.findIndex((x) => x.id === row.id);
                     const isAbsent = row.seconds === 0 && (row.absent || row.timeStr.trim().toLowerCase() === 'x');
+                    const totalMinutes = row.seconds > 0 ? Math.round(row.seconds / 60) : 0;
                     return (
                       <tr key={row.id} className="hover:bg-[#F8FBFF] transition">
                         <td className="px-3 py-2 text-center">
@@ -988,6 +1014,17 @@ export function TimeOnlinePage() {
                             onChange={(e) => updateRow(realIdx, 'chucVu', e.target.value)}
                             placeholder="Bác Sĩ..."
                             className="w-full px-2 py-1 rounded-lg bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#2563EB] outline-none text-xs font-semibold text-[#475569]"
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <input
+                            type="number"
+                            min={0}
+                            value={isAbsent ? '' : totalMinutes}
+                            onChange={(e) => updateRowMinutes(realIdx, e.target.value)}
+                            placeholder="0"
+                            title="Nhập số phút hôm nay (VD: 175 -> tự đổi thành 2:55:00)"
+                            className="w-20 text-center px-2 py-1 rounded-lg bg-[#F4F8FE] border border-[#DCE6F5] focus:border-[#2563EB] outline-none text-xs font-mono font-extrabold text-[#1D4ED8] tabular-nums"
                           />
                         </td>
                         <td className="px-3 py-2 text-center">

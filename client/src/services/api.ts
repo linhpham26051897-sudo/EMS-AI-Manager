@@ -1225,15 +1225,24 @@ export async function applyAnalysisResultApi(params: {
   mediaType: 'image' | 'video';
   scanId?: string | null;
   result: AIAnalysisResult;
-}): Promise<{ db: EmsDatabase; scanId: string | null }> {
+}): Promise<{ db: EmsDatabase; scanId: string | null; ondutySynced: boolean }> {
   const res = await fetch(`${API_BASE}/records/apply`, {
     method: 'POST',
     credentials: 'same-origin',
     headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(params),
   });
-  const data = await handleResponse<{ ok: boolean; db: EmsDatabase; scanEntry?: { id?: string } }>(res);
-  return { db: data.db, scanId: data.scanEntry?.id || null };
+  const data = await handleResponse<{
+    ok: boolean;
+    db: EmsDatabase;
+    scanEntry?: { id?: string };
+    ondutySynced?: boolean;
+  }>(res);
+  return {
+    db: data.db,
+    scanId: data.scanEntry?.id || null,
+    ondutySynced: Boolean(data.ondutySynced),
+  };
 }
 
 export async function addStaffApi(

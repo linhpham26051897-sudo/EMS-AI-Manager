@@ -220,13 +220,14 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
       scanId?: string | null;
       result: AIAnalysisResult;
     }) => {
-      const { db: updated, scanId } = await applyAnalysisResultApi(params);
+      const { db: updated, scanId, ondutySynced } = await applyAnalysisResultApi(params);
       setDb(updated);
       setSelectedDate(params.recordDate);
+      const scopeLabel = ondutySynced ? 'Hiệu suất + Time Online' : 'Hiệu suất';
       showToast(
         params.scanId
-          ? `Đã cập nhật ${params.result.staff.length} nhân sự (Hiệu suất + Time Online) cho Ngày ${formatDateVn(params.recordDate)}!`
-          : `Đã lưu ${params.result.staff.length} nhân sự (Hiệu suất + Time Online) cho Ngày ${formatDateVn(params.recordDate)}!`
+          ? `Đã cập nhật ${params.result.staff.length} nhân sự (${scopeLabel}) cho Ngày ${formatDateVn(params.recordDate)}!`
+          : `Đã lưu ${params.result.staff.length} nhân sự (${scopeLabel}) cho Ngày ${formatDateVn(params.recordDate)}!`
       );
       return scanId;
     },

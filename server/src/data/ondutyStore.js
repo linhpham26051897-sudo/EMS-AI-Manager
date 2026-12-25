@@ -31,12 +31,13 @@ function getCloudSettingKey(roleId) {
 export function parseTimeToSeconds(raw) {
   if (raw === null || raw === undefined) return { seconds: 0, absent: true };
   if (typeof raw === 'number' && Number.isFinite(raw)) {
-    if (raw <= 0) return { seconds: 0, absent: false };
+    if (raw <= 0) return { seconds: 0, absent: true };
     // Excel serial time fraction (0 < x < 1 => fraction of 24h)
     if (raw > 0 && raw < 1) {
       return { seconds: Math.round(raw * 86400), absent: false };
     }
-    return { seconds: Math.round(raw), absent: false };
+    // Plain number >= 1 => "Phút hôm nay" (total minutes online today, e.g. 175 -> 2:55:00)
+    return { seconds: Math.round(raw * 60), absent: false };
   }
   const str = String(raw).trim();
   if (!str) return { seconds: 0, absent: true };
@@ -62,7 +63,7 @@ export function parseTimeToSeconds(raw) {
     return { seconds: h * 3600 + m * 60, absent: false };
   }
 
-  // Vietnamese / English shorthand e.g. "2h 22m 10s", "3 giờ 15 phút", "45p"
+  // Vietnamese / English shorthand e.g. "2h 22m 10s", "3 giờ 15 phút", "175p", "175 phút"
   const hMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*(?:h|gio|giờ|hr)/);
   const mMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*(?:m|p|phut|phút|min)/);
   const sMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*(?:s|giay|giây|sec)/);
@@ -73,10 +74,11 @@ export function parseTimeToSeconds(raw) {
     return { seconds: Math.round(h * 3600 + m * 60 + s), absent: false };
   }
 
-  // Plain decimal hours e.g. "2.5"
+  // Plain number string => "Phút hôm nay" (e.g. "175" -> 2:55:00, "304" -> 5:04:00, "0" -> x)
   const num = Number(str.replace(',', '.'));
   if (Number.isFinite(num) && num >= 0) {
-    return { seconds: Math.round(num * 3600), absent: num === 0 };
+    const sec = Math.round(num * 60);
+    return { seconds: sec, absent: sec === 0 };
   }
 
   return { seconds: 0, absent: true };
@@ -222,11 +224,9 @@ function normNameKey(name) {
 }
 
 /**
- * Automatically populates / updates a date's Time Online table whenever the main AI scans
- * Hiệu suất / Ca cứu / Băng gạc (or when user clicks "Đồng bộ từ Hiệu suất").
- * - Carries over saved Mã hiệu & Chức vụ from any previously recorded day.
- * - Uses exact `gioOnduty` (H:MM:SS) if AI spotted it, otherwise converts `gioCoLuong` -> H:00:00 (or `x` if 0).
- * - Never overwrites an existing precise H:MM:SS reading (with minutes/seconds) with a coarser integer hour!
+ * Automatically populates / updates a date's Time Online table ONLY when the AI actually read
+ * real "Phút hôm nay" (e.g. 175 -> 2:55:00, 304 -> 5:04:00, 0 -> x) or explicit "Giờ onduty" (H:MM:SS).
+ * STRICTLY NEVER guesses or fabricates Time Online from rounded whole-hour `gioCoLuong`!
  */
 export async function syncOndutyFromStaffList({
   roleId = DEFAULT_ROLE_ID,
@@ -235,7 +235,25 @@ export async function syncOndutyFromStaffList({
   excelNames = [],
   actorLabel = 'AI Tự động',
 }) {
-  if (!dateKey || !Array.isArray(staffList) || staffList.length === 0) return null;
+  if (!dateKey || !Array.isArray(staffList) || staffList.length === 0) {
+    return { synced: false, count: 0, store: null };
+  }
+
+  // Check if at least 1 staff row has REAL time data (phutHomNay >= 0 OR explicit gioOnduty)
+  const hasRealTimeData = staffList.some((s) => {
+    const hasMins =
+      s?.phutHomNay !== undefined &&
+      s?.phutHomNay !== null &&
+      Number.isFinite(Number(s.phutHomNay)) &&
+      Number(s.phutHomNay) >= 0;
+    const hasHms = Boolean(String(s?.gioOnduty || '').trim());
+    return hasMins || hasHms;
+  });
+
+  if (!hasRealTimeData) {
+    // Video/image only had Hiệu suất (no "Phút hôm nay" column shown) — DO NOT fabricate!
+    return { synced: false, count: 0, store: null };
+  }
 
   const store = await getOndutyStore(false, roleId);
   if (!store.days || typeof store.days !== 'object') store.days = {};
@@ -254,7 +272,6 @@ export async function syncOndutyFromStaffList({
     }
   }
 
-  // Existing entries on this exact date (to preserve exact minutes/seconds if already imported)
   const existingDayMap = new Map();
   for (const e of store.days[dateKey]?.entries || []) {
     const nk = normNameKey(e.hoTen);
@@ -287,34 +304,33 @@ export async function syncOndutyFromStaffList({
     orderedNames.push(clean);
   }
 
+  let updatedCount = 0;
   const entries = orderedNames.map((hoTen, idx) => {
     const nk = normNameKey(hoTen);
     const staffRow = incomingByName.get(nk);
     const meta = metaByName.get(nk) || { maHieu: '', chucVu: '' };
     const prev = existingDayMap.get(nk);
 
-    let seconds = 0;
-    let absent = true;
-    const rawOnduty = String(staffRow?.gioOnduty || '').trim();
-    const hoursInt = Math.max(0, Number(staffRow?.gioCoLuong) || 0);
+    let seconds = prev ? prev.seconds : 0;
+    let absent = prev ? prev.absent : true;
 
-    if (rawOnduty) {
+    const hasMins =
+      staffRow?.phutHomNay !== undefined &&
+      staffRow?.phutHomNay !== null &&
+      Number.isFinite(Number(staffRow.phutHomNay)) &&
+      Number(staffRow.phutHomNay) >= 0;
+    const rawOnduty = String(staffRow?.gioOnduty || '').trim();
+
+    if (hasMins) {
+      const mins = Math.max(0, Math.round(Number(staffRow.phutHomNay)));
+      seconds = mins * 60;
+      absent = mins === 0;
+      updatedCount++;
+    } else if (rawOnduty) {
       const parsed = parseTimeToSeconds(rawOnduty);
       seconds = parsed.seconds;
       absent = parsed.absent;
-    } else if (prev && prev.seconds > 0 && prev.seconds % 3600 !== 0) {
-      // Existing entry already has precise minutes/seconds (e.g. 2:22:00) — keep it!
-      seconds = prev.seconds;
-      absent = false;
-    } else if (hoursInt > 0) {
-      seconds = Math.round(hoursInt * 3600);
-      absent = false;
-    } else if (prev && prev.seconds > 0) {
-      seconds = prev.seconds;
-      absent = false;
-    } else {
-      seconds = 0;
-      absent = true;
+      updatedCount++;
     }
 
     return {
@@ -332,10 +348,11 @@ export async function syncOndutyFromStaffList({
   store.days[dateKey] = {
     date: dateKey,
     entries,
-    note: store.days[dateKey]?.note || 'Tự động đồng bộ từ AI Hiệu suất',
+    note: store.days[dateKey]?.note || 'Tự động tính từ cột Phút hôm nay (AI)',
     updatedBy: actorLabel,
     updatedAt: new Date().toISOString(),
   };
 
-  return saveOndutyStore(store, roleId);
+  const saved = await saveOndutyStore(store, roleId);
+  return { synced: true, count: updatedCount, store: saved };
 }
