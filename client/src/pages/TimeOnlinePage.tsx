@@ -28,6 +28,7 @@ import { useEmsData } from '../context/EmsDataContext';
 import type { OndutyDayRecord, OndutyEntry } from '../types/ems';
 import {
   analyzeOndutyImagesApi,
+  analyzeOndutyVideoApi,
   deleteOndutyDayApi,
   fetchOndutyApi,
   saveOndutyDayApi,
@@ -74,6 +75,7 @@ export function TimeOnlinePage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanStatusText, setScanStatusText] = useState<string>('');
   const [syncingPerf, setSyncingPerf] = useState(false);
   const [sendingDiscord, setSendingDiscord] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -119,23 +121,41 @@ export function TimeOnlinePage() {
     setDirty(false);
   }, [activeDate, daysMap]);
 
-  // Global Ctrl+V paste image handler when on this page
-  const handleScanImages = useCallback(
+  // Global Ctrl+V paste image handler + supports BOTH Images & Videos (MP4/WebM/MOV)!
+  const handleScanMedia = useCallback(
     async (fileList: File[]) => {
+      const videos = fileList.filter(
+        (f) => f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(f.name)
+      );
       const imgs = fileList.filter((f) => f.type.startsWith('image/'));
-      if (!imgs.length) {
-        setErrorMsg('Vui lòng chọn hoặc dán (Ctrl+V) ảnh chụp bảng Giờ onduty (PNG, JPG, WebP).');
+      if (!videos.length && !imgs.length) {
+        setErrorMsg(
+          'Vui lòng chọn Ảnh (PNG, JPG, WebP hoặc bấm Ctrl+V) hoặc Video (MP4, WebM, MOV) quay cột Phút hôm nay / Giờ onduty.'
+        );
         return;
       }
       setErrorMsg(null);
       setScanning(true);
+      setScanStatusText(
+        videos.length
+          ? 'Đang tải video cột "Phút hôm nay" lên AI...'
+          : 'AI đang đọc ảnh cột "Phút hôm nay" / Giờ onduty...'
+      );
       try {
-        const res = await analyzeOndutyImagesApi({
-          files: imgs.slice(0, 6),
-          recordDate: activeDate,
-          apiKey,
-          model,
-        });
+        const res = videos.length
+          ? await analyzeOndutyVideoApi({
+              video: videos[0],
+              recordDate: activeDate,
+              apiKey,
+              model,
+              onProgress: (_pct, msg) => setScanStatusText(msg),
+            })
+          : await analyzeOndutyImagesApi({
+              files: imgs.slice(0, 6),
+              recordDate: activeDate,
+              apiKey,
+              model,
+            });
         const targetDate = res.detectedDate || activeDate;
         if (res.detectedDate && res.detectedDate !== activeDate) {
           setActiveDate(res.detectedDate);
@@ -150,17 +170,18 @@ export function TimeOnlinePage() {
           setDaysMap(saved.days || {});
           setDirty(false);
           showToast(
-            `AI đã đọc & lưu ${res.entries.length} nhân sự Giờ onduty cho ngày ${formatDateVn(targetDate)}!`
+            `AI đã đọc & quy đổi chuẩn ${res.entries.length} nhân sự (Phút hôm nay → Giờ onduty) cho ngày ${formatDateVn(targetDate)}!`
           );
         } else {
-          showToast('AI không thấy dòng dữ liệu nào trong ảnh — hãy thử ảnh rõ hơn!');
+          showToast('AI không thấy dòng dữ liệu nào — hãy thử ảnh/video rõ tên & cột Phút hôm nay!');
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Lỗi khi AI đọc ảnh bảng giờ onduty.';
+        const msg = err instanceof Error ? err.message : 'Lỗi khi AI đọc bảng Phút hôm nay / Giờ onduty.';
         setErrorMsg(msg);
         if (msg.includes('API Key')) setSettingsOpen(true);
       } finally {
         setScanning(false);
+        setScanStatusText('');
         if (imgInputRef.current) imgInputRef.current.value = '';
       }
     },
@@ -181,12 +202,12 @@ export function TimeOnlinePage() {
       }
       if (imgFiles.length > 0) {
         e.preventDefault();
-        handleScanImages(imgFiles);
+        handleScanMedia(imgFiles);
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [handleScanImages]);
+  }, [handleScanMedia]);
 
   const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -669,11 +690,11 @@ export function TimeOnlinePage() {
             <input
               ref={imgInputRef}
               type="file"
-              accept="image/*"
+              accept="image/*,video/*"
               multiple
               className="hidden"
               onChange={(e) => {
-                if (e.target.files?.length) handleScanImages(Array.from(e.target.files));
+                if (e.target.files?.length) handleScanMedia(Array.from(e.target.files));
               }}
             />
             <button
@@ -684,11 +705,11 @@ export function TimeOnlinePage() {
             >
               {scanning ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> AI đang đọc ảnh giờ onduty...
+                  <Loader2 className="w-4 h-4 animate-spin" /> {scanStatusText || 'AI đang đọc Phút hôm nay...'}
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-4 h-4" /> Quét ảnh bằng AI (hoặc bấm Ctrl + V)
+                  <Sparkles className="w-4 h-4" /> Quét Video / Ảnh bằng AI (hoặc Ctrl + V)
                 </>
               )}
             </button>

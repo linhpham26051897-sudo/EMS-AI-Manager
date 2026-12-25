@@ -1474,3 +1474,111 @@ export async function syncOndutyFromPerformanceApi(
   });
   return handleResponse(res);
 }
+
+export async function analyzeOndutyVideoApi(params: {
+  video: File;
+  recordDate: string;
+  apiKey: string;
+  model: string;
+  onProgress?: (pct: number, message: string) => void;
+}): Promise<OndutyAnalyzeResult> {
+  const cleanApiKey = params.apiKey.trim();
+  const totalBytes = params.video.size;
+  const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+  const videoDurationSec = await readVideoDurationSec(params.video);
+  let uploadedFile: { name: string; uri: string; mimeType?: string; state?: string } | null = null;
+
+  const jsonHeaders: Record<string, string> = withRoleHeaders({
+    'Content-Type': 'application/json',
+  });
+  if (cleanApiKey) {
+    jsonHeaders['x-gemini-api-key'] = cleanApiKey;
+  }
+
+  if (cleanApiKey) {
+    params.onProgress?.(5, `Bước 1/3 • Tải trực tiếp video Phút hôm nay lên Google AI (${totalMb} MB)...`);
+    try {
+      uploadedFile = await uploadVideoDirectToGoogle(params.video, cleanApiKey, params.onProgress);
+    } catch (directErr) {
+      const msg = directErr instanceof Error ? directErr.message : '';
+      if (msg.includes('API Key')) throw directErr;
+      uploadedFile = null;
+    }
+  }
+
+  if (!uploadedFile) {
+    params.onProgress?.(5, `Bước 1/3 • Đang tải video lên máy chủ (${totalMb} MB)...`);
+    const startRes = await fetch(`${API_BASE}/analyze/video/start-upload`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        fileName: params.video.name || 'onduty-video.mp4',
+        mimeType: params.video.type || 'video/mp4',
+        fileSize: totalBytes,
+      }),
+    });
+    const startData = await handleResponse<{ ok: boolean; sessionId: string; chunkSize: number }>(
+      startRes
+    );
+    const chunkSize = Math.max(1024 * 1024, Number(startData.chunkSize) || 8 * 1024 * 1024);
+    let offset = 0;
+    while (offset < totalBytes) {
+      const end = Math.min(offset + chunkSize, totalBytes);
+      const isFinal = end >= totalBytes;
+      const chunkRes = await uploadChunkWithXhr(
+        params.video.slice(offset, end),
+        {
+          'Content-Type': 'application/octet-stream',
+          'x-upload-session-id': startData.sessionId,
+          'x-upload-offset': String(offset),
+          'x-upload-final': isFinal ? '1' : '0',
+        },
+        (loaded) => {
+          const pct = Math.min(44, Math.round(5 + ((offset + loaded) / Math.max(1, totalBytes)) * 39));
+          params.onProgress?.(pct, `Bước 1/3 • Đang tải video: ${Math.round(((offset + loaded) / Math.max(1, totalBytes)) * 100)}%`);
+        }
+      );
+      offset = end;
+      if (chunkRes.done && chunkRes.file) uploadedFile = chunkRes.file;
+    }
+  }
+
+  if (!uploadedFile?.uri) {
+    throw new Error('Không thể tải video lên Google AI.');
+  }
+
+  // Wait until Google finishes indexing the video (ACTIVE)
+  params.onProgress?.(50, 'Bước 2/3 • Google AI đang chuẩn bị khung hình HD...');
+  let state = uploadedFile.state || 'PROCESSING';
+  for (let i = 0; i < 45 && state !== 'ACTIVE'; i++) {
+    await new Promise((r) => setTimeout(r, 1200));
+    const stRes = await fetch(
+      `${API_BASE}/analyze/video/file-status?name=${encodeURIComponent(uploadedFile.name)}`,
+      { credentials: 'same-origin', headers: jsonHeaders }
+    );
+    if (stRes.ok) {
+      const stData = await stRes.json().catch(() => ({}));
+      state = stData?.file?.state || state;
+      if (state === 'FAILED') throw new Error('Google AI không thể xử lý tệp video này.');
+    }
+  }
+
+  params.onProgress?.(68, 'Bước 3/3 • AI đang đọc cột "Phút hôm nay" và tự quy đổi H:MM:00...');
+  const analyzeRes = await fetch(`${API_BASE}/onduty/analyze-video-uri`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: jsonHeaders,
+    body: JSON.stringify({
+      fileUri: uploadedFile.uri,
+      fileName: uploadedFile.name,
+      mimeType: uploadedFile.mimeType || params.video.type || 'video/mp4',
+      model: params.model,
+      recordDate: params.recordDate,
+      videoDurationSec,
+    }),
+  });
+  const data = await handleResponse<{ ok: boolean; result: OndutyAnalyzeResult }>(analyzeRes);
+  params.onProgress?.(100, 'Hoàn tất!');
+  return data.result;
+}

@@ -112,6 +112,7 @@ import {
   analyzeImageBatch,
   analyzeNativeVideo,
   analyzeOndutyImages,
+  analyzeOndutyVideoUri,
   analyzeUploadedVideoUri,
   chatVerifyMedia,
   deepHuntVideoUri,
@@ -2503,7 +2504,45 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
     const incomingStaff = Array.isArray(result.staff) ? result.staff : [];
     const sourceLabel = `AI Ngày ${formatDateVn(dateKey)} (${mediaType === 'video' ? 'Video' : 'Ảnh'}: ${fileName})`;
 
-    if (mode === 'replace') {
+    // Guard: if the user uploaded a video/image of ONLY tab "Lương & ca trực" (Phút hôm nay),
+    // every incoming row has caCuu/caBang/vienPhi/diem === 0 while phutHomNay >= 0.
+    // NEVER wipe existing Hiệu suất (Ca cứu & Băng gạc) for that day with zeros — only merge phutHomNay/gioOnduty!
+    const hasAnyPerfNumbers = incomingStaff.some(
+      (s) =>
+        (Number(s.caCuu) || 0) > 0 ||
+        (Number(s.caBang) || 0) > 0 ||
+        (Number(s.vienPhi) || 0) > 0 ||
+        (Number(s.diem) || 0) > 0
+    );
+    const hasAnyOndutyNumbers = incomingStaff.some(
+      (s) =>
+        (s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0) ||
+        Boolean(String(s.gioOnduty || '').trim())
+    );
+    const isOndutyOnlyScan = !hasAnyPerfNumbers && hasAnyOndutyNumbers && dayBucket.staff.length > 0;
+
+    if (isOndutyOnlyScan) {
+      const existingByName = new Map(dayBucket.staff.map((s) => [normalizeName(s.hoTen), s]));
+      for (const s of incomingStaff) {
+        const cleanName = String(s.hoTen || '').trim();
+        if (!cleanName) continue;
+        const key = normalizeName(cleanName);
+        const prev = existingByName.get(key);
+        const nextPhut =
+          s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+            ? Math.round(Number(s.phutHomNay))
+            : prev?.phutHomNay ?? null;
+        if (prev) {
+          existingByName.set(key, {
+            ...prev,
+            phutHomNay: nextPhut,
+            gioOnduty: String(s.gioOnduty || prev.gioOnduty || '').trim(),
+            updatedAt: now,
+          });
+        }
+      }
+      dayBucket.staff = Array.from(existingByName.values());
+    } else if (mode === 'replace') {
       dayBucket.staff = incomingStaff.map((s) => ({
         id: makeId('staff'),
         hoTen: String(s.hoTen || '').trim(),
@@ -2641,7 +2680,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
       syncOndutyFromStaffList({
         roleId,
         dateKey,
-        staffList: dayBucket.staff,
+        staffList: isOndutyOnlyScan ? incomingStaff : dayBucket.staff,
         excelNames: db.excelFilter?.names || [],
         actorLabel,
       }).catch((e) => {
@@ -3018,6 +3057,43 @@ router.post('/onduty/analyze', requireUserOrAdmin, memoryUpload.array('files', 8
   }
 });
 
+router.post('/onduty/analyze-video-uri', requireUserOrAdmin, async (req, res) => {
+  try {
+    const { fileUri, fileName, mimeType = 'video/mp4', model = '', recordDate = '', videoDurationSec = 0 } =
+      req.body || {};
+    if (!fileUri) {
+      return res.status(400).json({ error: 'Thiếu fileUri video để AI đọc cột Phút hôm nay.' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const dateKey = normalizeDateStr(recordDate);
+    const db = await readDbForRoleAsync(req.effectiveRoleId);
+    const rosterHint = db?.excelFilter?.names || [];
+
+    const result = await analyzeOndutyVideoUri({
+      fileUri: String(fileUri),
+      fileName: String(fileName || ''),
+      mimeType: String(mimeType || 'video/mp4'),
+      apiKey: String(apiKey),
+      model: String(model),
+      recordDate: dateKey,
+      rosterHint,
+      videoDurationSec: Number(videoDurationSec) || 0,
+    });
+
+    await recordKeyActivity(
+      req,
+      `Quét Video AI bảng Time Online (${result.entries.length} nhân sự • Ngày ${formatDateVn(dateKey)})`,
+      { incrementAiScan: true, pathName: '/time-online' }
+    ).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /onduty/analyze-video-uri:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({ error: formatFriendlyError(err) });
+  }
+});
+
 router.put('/onduty/:date', requireUserOrAdmin, async (req, res) => {
   const dateKey = normalizeDateStr(req.params.date);
   const { entries = [], note = '' } = req.body || {};
@@ -3034,9 +3110,30 @@ router.put('/onduty/:date', requireUserOrAdmin, async (req, res) => {
   if (cleanEntries.length === 0) {
     delete store.days[dateKey];
   } else {
+    // Auto-fill empty Mã hiệu / Chức vụ from previously saved days so in-game "Phút hôm nay" scans keep EMS-xxxx & Chức vụ!
+    const metaByName = new Map();
+    for (const d of Object.keys(store.days).sort().reverse()) {
+      for (const prev of store.days[d]?.entries || []) {
+        const k = normalizeName(prev.hoTen);
+        if (!k) continue;
+        const cur = metaByName.get(k) || { maHieu: '', chucVu: '' };
+        if (!cur.maHieu && prev.maHieu) cur.maHieu = prev.maHieu;
+        if (!cur.chucVu && prev.chucVu) cur.chucVu = prev.chucVu;
+        metaByName.set(k, cur);
+      }
+    }
+    const enrichedEntries = cleanEntries.map((e) => {
+      const m = metaByName.get(normalizeName(e.hoTen));
+      if (!m) return e;
+      return {
+        ...e,
+        maHieu: e.maHieu || m.maHieu || '',
+        chucVu: e.chucVu || m.chucVu || '',
+      };
+    });
     store.days[dateKey] = {
       date: dateKey,
-      entries: cleanEntries,
+      entries: enrichedEntries,
       note: String(note || '').trim().slice(0, 300),
       updatedBy: actorLabel,
       updatedAt: new Date().toISOString(),

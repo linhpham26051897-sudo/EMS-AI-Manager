@@ -30,7 +30,7 @@ const FALLBACK_MODELS = [
 const EMS_ANALYSIS_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    screenTab: { type: 'string', enum: ['today', 'week', 'month', 'unknown'] },
+    screenTab: { type: 'string', enum: ['today', 'salary_duty', 'week', 'month', 'unknown'] },
     detectedDate: { type: 'string' },
     overview: {
       type: 'object',
@@ -57,7 +57,16 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
           cuoc911: { type: 'integer' },
           diem: { type: 'integer' },
         },
-        required: ['hoTen', 'gioCoLuong', 'caCuu', 'caBang', 'vienPhi', 'cuoc911', 'diem'],
+        required: [
+          'hoTen',
+          'gioCoLuong',
+          'phutHomNay',
+          'caCuu',
+          'caBang',
+          'vienPhi',
+          'cuoc911',
+          'diem',
+        ],
       },
     },
   },
@@ -649,21 +658,28 @@ ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
 ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
     : 'Trích xuất TẤT CẢ các dòng nhân sự xuất hiện trong bảng 7 cột ở đoạn tab Hôm nay từ khung đầu đến khung cuối.';
 
-  return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc bảng "Hiệu suất ngành • EMS" (Ngày ${dateDisplay}).
+  return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc bảng máy tính bảng "Quản lý ngành • EMS" (Ngày ${dateDisplay}).
 
-QUY TẮC BẮT BUỘC:
-1. CHỈ ĐỌC TAB "HÔM NAY":
-- Góc trên phải bảng có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG.
-- Bỏ qua các đoạn mở "Tuần này"/"Tháng này". Trả "screenTab": "today" nếu có tab Hôm nay (hoặc ảnh cắt cận bảng); chỉ trả "week"/"month" nếu toàn bộ đoạn chỉ mở Tuần này/Tháng này.
+QUY TẮC BẮT BUỘC — VIDEO/ẢNH CÓ THỂ QUAY 1 HOẶC CẢ 2 TAB SAU:
 
-2. ĐỌC ĐÚNG 7 CỘT NGANG (chỉ đọc bảng danh sách phía dưới, KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
-- hoTen: Cột 1 (tên gốc trên màn hình — tuyệt đối không nhầm 2 người khác nhau như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
-- gioCoLuong: Cột 2 | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (số nguyên USD, VD "$172.000" -> 172000, KHÔNG đọc dòng nhỏ "thu $..." bên dưới) | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
-- phutHomNay (QUAN TRỌNG — CHỈ ĐỌC KHI THẤY CỘT "Phút hôm nay"): nếu trong video/ảnh có quay tới tab "Lương & ca trực" hoặc bảng có cột "Phút hôm nay" (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0), hãy đọc ĐÚNG số nguyên ở cột "Phút hôm nay" ghi vào phutHomNay (CHỈ đọc cột "Phút hôm nay", CẤM đọc "Phút tuần này" hay tự nhân từ Giờ có lương). Nếu không thấy cột "Phút hôm nay" trong video/ảnh thì đặt phutHomNay = -1.
-- gioOnduty (tùy chọn): CHỈ ghi khi trên màn hình thực sự có cột thời gian định dạng H:MM:SS (VD: "2:22:00"); CẤM tự bịa hoặc tự đổi từ Giờ có lương. Nếu không thấy thì để "".
+1. TAB A — "HIỆU SUẤT" (CHỈ ĐỌC TAB "HÔM NAY"):
+- Góc trên phải bảng Hiệu suất có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG.
+- Bỏ qua các đoạn mở "Tuần này"/"Tháng này".
+- Đọc đúng 7 cột ngang phía dưới (KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
+  + hoTen: Cột 1 (tên gốc trên màn hình — tuyệt đối không nhầm 2 người khác nhau như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
+  + gioCoLuong: Cột 2 | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (số nguyên USD, VD "$172.000" -> 172000, KHÔNG đọc dòng nhỏ "thu $..." bên dưới) | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
+- Tự dóng thẳng hàng ngang bằng mắt (Viện phí ≈ Ca cứu × 8000 + Ca băng × 4000; Điểm ≈ Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương).
+
+2. TAB B — "LƯƠNG & CA TRỰC" / BẢNG CÓ CỘT "Phút hôm nay" (RẤT QUAN TRỌNG!):
+- Nếu trong video/ảnh có quay tới tab "Lương & ca trực" hoặc bảng có cột **"Phút hôm nay"** (các số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0):
+  + PHẢI đọc ĐÚNG số nguyên ở cột **"Phút hôm nay"** tương ứng đúng hàng ngang với từng hoTen và ghi vào trường \`phutHomNay\` (VD: 175, 304, 283, 148, 0).
+  + CHỈ đọc đúng cột "Phút hôm nay" — CẤM đọc cột "Phút tuần này" / "Phút tháng này" và CẤM tự nhân từ "Giờ có lương"!
+  + Nếu đoạn video/ảnh CHỈ có tab "Lương & ca trực" (không có bảng Hiệu suất 7 cột), vẫn PHẢI xuất đủ mọi dòng nhân sự với \`hoTen\` + \`phutHomNay\` chuẩn xác (các cột caCuu, caBang, vienPhi, cuoc911, diem, gioCoLuong để 0) và đặt \`screenTab: "salary_duty"\`.
+  + Nếu nhân sự chỉ xuất hiện ở tab Hiệu suất và KHÔNG thấy cột "Phút hôm nay" thì đặt \`phutHomNay: -1\`.
+- gioOnduty: CHỈ ghi nếu trên màn hình thực sự có cột giờ dạng H:MM:SS (VD: "2:22:00"); nếu không thấy thì để "".
+- screenTab: trả "today" nếu có tab Hiệu suất Hôm nay (kể cả có kèm Lương & ca trực), trả "salary_duty" nếu đoạn này chỉ quay tab Lương & ca trực / cột Phút hôm nay; CHỈ trả "week"/"month" nếu toàn bộ đoạn chỉ mở tab Tuần này/Tháng này của Hiệu suất.
 - sourceTab: "today".
-- Tự dóng thẳng hàng ngang bằng mắt (Viện phí ≈ Ca cứu × 8000 + Ca băng × 4000; Điểm ≈ Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương). Nếu lệch mạnh hãy soi lại đúng hàng ngang.
-- CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video này.
+- CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video/ảnh này.
 
 3. PHẠM VI:
 ${targetBlock}`;
@@ -923,11 +939,13 @@ export function mergeStaffLists(lists) {
         map.set(key, enriched);
       } else {
         const mergedPhut =
-          enriched.phutHomNay !== null
-            ? enriched.phutHomNay
-            : existing.phutHomNay !== null
-              ? existing.phutHomNay
-              : null;
+          enriched.phutHomNay !== null && existing.phutHomNay !== null
+            ? Math.max(enriched.phutHomNay, existing.phutHomNay)
+            : enriched.phutHomNay !== null
+              ? enriched.phutHomNay
+              : existing.phutHomNay !== null
+                ? existing.phutHomNay
+                : null;
         const mergedOnduty =
           mergedPhut !== null
             ? formatSecondsToHms(mergedPhut * 60, mergedPhut === 0)
@@ -1067,7 +1085,7 @@ export function applyExcelNameFilter(staffList, targetNames) {
 function normalizeResult(parsed) {
   const overviewRaw = parsed?.overview || {};
   const rawTab = parsed?.screenTab || parsed?.timeframeDetected;
-  const screenTab = ['today', 'week', 'month'].includes(rawTab) ? rawTab : 'today';
+  const screenTab = ['today', 'salary_duty', 'week', 'month'].includes(rawTab) ? rawTab : 'today';
   const detectedDateRaw = String(parsed?.detectedDate || '').trim();
   const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : '';
   const isWrongTabOnly = screenTab === 'week' || screenTab === 'month';
@@ -1721,10 +1739,10 @@ export async function analyzeUploadedVideoUri({
     }
 
     const segPrompt = hasTargets
-      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này — kể cả các dòng lướt nhanh hoặc nằm sát mép cuối đoạn. Cấm bịa tên không thấy.${
+      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — đọc CẢ bảng Hiệu suất (tab "Hôm nay") LẪN tab "Lương & ca trực" (cột "Phút hôm nay" nếu có xuất hiện) cho TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Cấm bịa tên hoặc bịa số không thấy.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`
-      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này (chỉ lấy tab "Hôm nay") và xuất đủ mọi dòng nhân sự nhìn thấy trong bảng 7 cột.${
+      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — đọc đủ mọi dòng nhân sự ở bảng Hiệu suất (tab "Hôm nay") VÀ cột "Phút hôm nay" (nếu video có mở tab Lương & ca trực).${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
@@ -1809,10 +1827,14 @@ export async function analyzeUploadedVideoUri({
     throw firstErr || new Error('Không thể phân tích video. Vui lòng thử lại.');
   }
 
-  const todaySegs = segmentResults.filter((r) => r.screenTab === 'today');
-  const activeSegs = todaySegs.length > 0 ? todaySegs : segmentResults;
+  // Keep BOTH "today" (Hiệu suất Hôm nay) AND "salary_duty" (Lương & ca trực / Phút hôm nay)!
+  // Only filter out pure "week" / "month" segments.
+  const validSegs = segmentResults.filter(
+    (r) => r.screenTab !== 'week' && r.screenTab !== 'month'
+  );
+  const activeSegs = validSegs.length > 0 ? validSegs : segmentResults;
   const resolvedScreenTab =
-    todaySegs.length > 0
+    validSegs.length > 0
       ? 'today'
       : segmentResults.find((r) => r.screenTab && r.screenTab !== 'unknown')?.screenTab || 'today';
 
@@ -2136,16 +2158,127 @@ const ONDUTY_TABLE_JSON_SCHEMA = {
           timeStr: { type: 'string' },
           absent: { type: 'boolean' },
         },
-        required: ['hoTen', 'timeStr'],
+        required: ['hoTen', 'phutHomNay', 'timeStr'],
       },
     },
   },
   required: ['entries'],
 };
 
+function buildOndutyPrompt({ recordDate = '', rosterHint = [], isVideo = false }) {
+  const rosterBlock =
+    Array.isArray(rosterHint) && rosterHint.length > 0
+      ? `\nDANH SÁCH TÊN EXCEL CẦN ƯU TIÊN ĐỐI CHIẾU CHÍNH TẢ (${rosterHint.length} tên):\n${rosterHint
+          .slice(0, 60)
+          .map((n, i) => `${i + 1}. ${n}`)
+          .join('\n')}`
+      : '';
+
+  return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc bảng **Phút hôm nay / Giờ onduty** của nhân sự ngành EMS từ ${
+    isVideo ? 'video quay màn hình' : 'ảnh chụp màn hình'
+  } (bảng "Lương & ca trực" trong game EMS, hoặc bảng Excel / Google Sheets).
+
+NHIỆM VỤ:
+- Đọc ĐẦY ĐỦ từng dòng nhân sự xuất hiện ${isVideo ? 'từ đầu đến cuối đoạn video' : 'từ trên xuống dưới trong ảnh'}.
+- Với mỗi dòng, trích xuất chính xác:
+  1. "stt": Số thứ tự nguyên (1, 2, 3...; nếu trong game không có cột STT thì đánh số 1, 2, 3...).
+  2. "maHieu": Mã hiệu nhân sự (VD: "EMS-0008"... Không có thì để "").
+  3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Master Luann"...).
+  4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Không có thì để "").
+  5. "phutHomNay" (BẮT BUỘC):
+     - NẾU màn hình là bảng trong game EMS có cột **"Phút hôm nay"** (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0): ghi ĐÚNG số nguyên cột **"Phút hôm nay"** vào \`phutHomNay\` (CHỈ đọc "Phút hôm nay", CẤM đọc "Phút tuần này" hay "Giờ có lương").
+     - NẾU màn hình là bảng Excel có cột "Giờ onduty" dạng H:MM:SS (VD: "2:22:00", "7:46:00"): đặt \`phutHomNay: -1\`.
+  6. "timeStr" (BẮT BUỘC):
+     - Nếu đọc từ cột "Phút hôm nay" (VD 175 phút): ghi chuỗi số phút đó vào \`timeStr\` (VD: "175", hoặc "0" nếu 0 phút) — hệ thống sẽ tự chia 60 thành 2:55:00 chuẩn từng phút!
+     - Nếu đọc từ bảng Excel "Giờ onduty": ghi nguyên chuỗi "H:MM:SS" (VD: "2:22:00", "7:46:00") hoặc "x" nếu nghỉ.
+     - Nếu ô thời gian là "x", "-", 0 phút hoặc nghỉ -> đặt "absent": true.
+- KHÔNG bịa thêm người không xuất hiện. KHÔNG làm tròn thời gian.
+- "detectedDate": Nếu màn hình có ghi ngày (VD 22/12/2026) thì chuyển thành "YYYY-MM-DD", không có thì để "${recordDate || ''}".${rosterBlock}`;
+}
+
+function normalizeOndutyEntriesFromRaw(rawLists = [], rosterHint = []) {
+  const byKey = new Map();
+  let seq = 0;
+
+  for (const list of rawLists) {
+    if (!Array.isArray(list)) continue;
+    for (const r of list) {
+      const rawName = String(r?.hoTen || '').trim();
+      if (!rawName) continue;
+      const canonicalName =
+        Array.isArray(rosterHint) && rosterHint.length > 0
+          ? matchTargetName(rawName, rosterHint) || rawName
+          : rawName;
+      const key = stripAccents(canonicalName);
+      if (!key) continue;
+
+      const rawPhut =
+        r?.phutHomNay !== undefined && r?.phutHomNay !== null && r?.phutHomNay !== ''
+          ? parseNumber(r.phutHomNay, -1)
+          : -1;
+      let absent = false;
+      let seconds = 0;
+      if (rawPhut >= 0) {
+        const mins = Math.round(rawPhut);
+        seconds = mins * 60;
+        absent = mins === 0;
+      } else {
+        const parsedTime = parseTimeToSeconds(r?.absent ? 'x' : r?.timeStr);
+        absent = Boolean(r?.absent) || parsedTime.absent;
+        seconds = absent ? 0 : parsedTime.seconds;
+      }
+
+      const sttNum = parseNumber(r?.stt, 0);
+      const maHieu = String(r?.maHieu || '').trim();
+      const chucVu = String(r?.chucVu || '').trim();
+      const prev = byKey.get(key);
+      if (!prev) {
+        seq++;
+        byKey.set(key, {
+          id: `od-${Date.now().toString(36)}-${seq}`,
+          stt: sttNum > 0 ? sttNum : seq,
+          maHieu,
+          hoTen: canonicalName,
+          chucVu,
+          seconds,
+          absent,
+          timeStr: formatSecondsToHms(seconds, absent),
+        });
+      } else {
+        // Prefer non-zero time reading when merging overlapping video segments
+        const nextSeconds = seconds > 0 ? seconds : prev.seconds;
+        const nextAbsent = nextSeconds > 0 ? false : prev.absent && absent;
+        byKey.set(key, {
+          ...prev,
+          maHieu: prev.maHieu || maHieu,
+          chucVu: prev.chucVu || chucVu,
+          seconds: nextSeconds,
+          absent: nextAbsent,
+          timeStr: formatSecondsToHms(nextSeconds, nextAbsent),
+        });
+      }
+    }
+  }
+
+  let result = Array.from(byKey.values());
+  // If Excel rosterHint is available and matches entries, sort by Excel STT order cleanly!
+  if (Array.isArray(rosterHint) && rosterHint.length > 0) {
+    const orderMap = new Map(rosterHint.map((n, idx) => [stripAccents(n), idx]));
+    const matchedCount = result.filter((e) => orderMap.has(stripAccents(e.hoTen))).length;
+    if (matchedCount >= 2) {
+      result.sort((a, b) => {
+        const ia = orderMap.has(stripAccents(a.hoTen)) ? orderMap.get(stripAccents(a.hoTen)) : 9999;
+        const ib = orderMap.has(stripAccents(b.hoTen)) ? orderMap.get(stripAccents(b.hoTen)) : 9999;
+        return ia - ib;
+      });
+      result = result.map((e, i) => ({ ...e, stt: i + 1 }));
+    }
+  }
+  return result;
+}
+
 /**
- * High-precision AI Vision OCR for reading Onduty / Time Online tables from screenshots
- * (Excel / Google Sheets / Discord bot / GTA5VN tablet), preserving exact STT, Mã hiệu, Tên Ingame, Chức vụ & Giờ onduty (H:MM:SS or "x").
+ * High-precision AI Vision OCR for reading Onduty / Time Online / Phút hôm nay tables from screenshots.
  */
 export async function analyzeOndutyImages({
   files = [],
@@ -2155,34 +2288,12 @@ export async function analyzeOndutyImages({
   rosterHint = [],
 }) {
   if (!Array.isArray(files) || files.length === 0) {
-    throw new Error('Vui lòng tải lên ít nhất 1 hình ảnh chụp bảng Giờ onduty / Time online.');
+    throw new Error('Vui lòng tải lên ít nhất 1 hình ảnh chụp bảng Phút hôm nay / Giờ onduty.');
   }
   const resolvedKey = resolveApiKey(apiKey);
   const resolvedModel = resolveModelName(model);
   const ai = new GoogleGenAI({ apiKey: resolvedKey });
-
-  const rosterBlock =
-    Array.isArray(rosterHint) && rosterHint.length > 0
-      ? `\nDANH SÁCH TÊN THAM KHẢO TRONG EXCEL (dùng để kiểm chuẩn chính tả tên nếu giống nhau, nhưng vẫn đọc đủ mọi dòng trong ảnh):\n${rosterHint
-          .slice(0, 60)
-          .map((n, i) => `${i + 1}. ${n}`)
-          .join('\n')}`
-      : '';
-
-  const prompt = `Bạn là chuyên gia OCR siêu chính xác đọc bảng **Giờ onduty / Thời gian online** của nhân sự ngành EMS từ ảnh chụp màn hình (Excel, Google Sheets, Discord hoặc bảng trong game).
-
-NHIỆM VỤ:
-- Đọc ĐẦY ĐỦ từng dòng nhân sự theo ĐÚNG THỨ TỰ từ trên xuống dưới trong ảnh.
-- Với mỗi dòng, trích xuất chính xác các trường:
-  1. "stt": Số thứ tự nguyên (1, 2, 3...).
-  2. "maHieu": Mã hiệu nhân sự (VD: "EMS-0008", "EMS-0012"... Nếu ảnh không có cột Mã hiệu thì để "").
-  3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Kin Khongbayyy", "Hair Doiii"...).
-  4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Nếu ảnh không có thì để "").
-  5. "phutHomNay": NẾU ảnh là bảng trong game có cột **"Phút hôm nay"** (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0), ghi ĐÚNG số nguyên cột "Phút hôm nay" vào đây (CHỈ đọc "Phút hôm nay", KHÔNG đọc "Phút tuần này" hay "Giờ có lương"). Nếu ảnh không có cột "Phút hôm nay" thì đặt -1.
-  6. "timeStr": NẾU ảnh là bảng Excel/Sheets có cột "Giờ onduty" dạng "H:MM:SS" (VD: "2:22:00", "6:00:00", "7:46:00", "0:55:00"), ghi chính xác vào đây. Nếu ảnh chỉ có cột "Phút hôm nay" thì để "" (hệ thống tự quy đổi Phút hôm nay ÷ 60 chính xác tuyệt đối).
-     - Nếu ô thời gian ghi dấu "x", "-", 0 phút hoặc ghi nghỉ -> đặt "timeStr": "x" và "absent": true.
-- KHÔNG bịa thêm người không có trong ảnh. KHÔNG cộng nhầm hay làm tròn thời gian.
-- "detectedDate": Nếu góc trên bảng có ghi ngày (VD 22/12/2026) thì chuyển thành "YYYY-MM-DD", không có thì để "".${rosterBlock}`;
+  const prompt = buildOndutyPrompt({ recordDate, rosterHint, isVideo: false });
 
   const parts = [
     { text: prompt },
@@ -2208,58 +2319,117 @@ NHIỆM VỤ:
   );
 
   const parsed = safeParseJson(response.text);
-  const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
-  const entries = [];
-  const seen = new Set();
-
-  for (let i = 0; i < rawEntries.length; i++) {
-    const r = rawEntries[i] || {};
-    const rawName = String(r.hoTen || '').trim();
-    if (!rawName) continue;
-    const canonicalName =
-      Array.isArray(rosterHint) && rosterHint.length > 0
-        ? matchTargetName(rawName, rosterHint) || rawName
-        : rawName;
-    const key = stripAccents(canonicalName);
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-
-    const rawPhut =
-      r.phutHomNay !== undefined && r.phutHomNay !== null && r.phutHomNay !== ''
-        ? parseNumber(r.phutHomNay, -1)
-        : -1;
-    let absent = false;
-    let seconds = 0;
-    if (rawPhut >= 0) {
-      const mins = Math.round(rawPhut);
-      seconds = mins * 60;
-      absent = mins === 0;
-    } else {
-      const parsedTime = parseTimeToSeconds(r.absent ? 'x' : r.timeStr);
-      absent = Boolean(r.absent) || parsedTime.absent;
-      seconds = absent ? 0 : parsedTime.seconds;
-    }
-    const sttNum = parseNumber(r.stt, 0);
-
-    entries.push({
-      id: `od-${Date.now().toString(36)}-${i}`,
-      stt: sttNum > 0 ? sttNum : entries.length + 1,
-      maHieu: String(r.maHieu || '').trim(),
-      hoTen: canonicalName,
-      chucVu: String(r.chucVu || '').trim(),
-      seconds,
-      absent,
-      timeStr: formatSecondsToHms(seconds, absent),
-    });
-  }
-
+  const entries = normalizeOndutyEntriesFromRaw([parsed?.entries || []], rosterHint);
   const detectedDateRaw = String(parsed?.detectedDate || '').trim();
   const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : '';
 
   return {
     modelUsed: fallbackUsed ? `${usedModel} (HD • Dự phòng)` : `${usedModel} (HD)`,
     detectedDate,
-    notes: String(parsed?.notes || `Đã đọc chuẩn ${entries.length} nhân sự từ ảnh bảng Giờ onduty.`),
+    notes: String(parsed?.notes || `Đã đọc chuẩn ${entries.length} nhân sự từ ảnh bảng Phút hôm nay / Giờ onduty.`),
+    entries,
+  };
+}
+
+/**
+ * High-precision parallel 3fps HD video scanner for "Phút hôm nay" (tab Lương & ca trực) / Giờ onduty videos.
+ */
+export async function analyzeOndutyVideoUri({
+  fileUri,
+  fileName,
+  mimeType = 'video/mp4',
+  apiKey,
+  model,
+  recordDate = '',
+  rosterHint = [],
+  videoDurationSec = 0,
+}) {
+  const resolvedKey = resolveApiKey(apiKey);
+  const resolvedModel = resolveModelName(model);
+  const ai = new GoogleGenAI({ apiKey: resolvedKey });
+  const promptHeader = buildOndutyPrompt({ recordDate, rosterHint, isVideo: true });
+  const segments = buildParallelVideoSegments(videoDurationSec);
+
+  if (fileName) {
+    scheduleGeminiFileCleanup(fileName, resolvedKey, 5 * 60 * 1000);
+  }
+
+  let usedModel = resolvedModel;
+  let fallbackUsed = false;
+  let detectedDate = '';
+
+  const runSeg = async (seg, stagger = true) => {
+    if (stagger && seg.index > 0) await sleep(seg.index * 220);
+    const videoMeta = { fps: seg.fps };
+    if (seg.startSec !== null) videoMeta.startOffset = `${seg.startSec}s`;
+    if (seg.endSec !== null) videoMeta.endOffset = `${seg.endSec}s`;
+
+    const { response, usedModel: m, fallbackUsed: fb } = await generateContentResilient(
+      ai,
+      resolvedModel,
+      [
+        {
+          role: 'user',
+          parts: [
+            {
+              fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
+              videoMetadata: videoMeta,
+            },
+            {
+              text: `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): đọc ĐẦY ĐỦ tất cả nhân sự cùng cột "Phút hôm nay" (hoặc "Giờ onduty") xuất hiện trong đoạn này từ khung đầu đến khung cuối.`,
+            },
+          ],
+        },
+      ],
+      {
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+        responseMimeType: 'application/json',
+        responseJsonSchema: ONDUTY_TABLE_JSON_SCHEMA,
+      },
+      resolvedKey
+    );
+
+    usedModel = m;
+    if (fb) fallbackUsed = true;
+    return safeParseJson(response.text);
+  };
+
+  const settled = await Promise.allSettled(segments.map((s) => runSeg(s, true)));
+  const rawLists = [];
+  const failedSegs = [];
+  let firstErr = null;
+  for (let i = 0; i < settled.length; i++) {
+    const s = settled[i];
+    if (s.status === 'fulfilled' && s.value) {
+      rawLists.push(s.value.entries || []);
+      if (!detectedDate && /^\d{4}-\d{2}-\d{2}$/.test(String(s.value.detectedDate || '').trim())) {
+        detectedDate = String(s.value.detectedDate).trim();
+      }
+    } else {
+      failedSegs.push(segments[i]);
+      if (s.status === 'rejected' && !firstErr) firstErr = s.reason;
+    }
+  }
+  for (const fsSeg of failedSegs) {
+    try {
+      await sleep(900);
+      const retryParsed = await runSeg(fsSeg, false);
+      if (retryParsed) rawLists.push(retryParsed.entries || []);
+    } catch (e) {
+      if (!firstErr) firstErr = e;
+    }
+  }
+
+  if (rawLists.length === 0) {
+    throw firstErr || new Error('Không thể đọc video bảng Phút hôm nay.');
+  }
+
+  const entries = normalizeOndutyEntriesFromRaw(rawLists, rosterHint);
+  return {
+    modelUsed: fallbackUsed ? `${usedModel} (Video HD • Dự phòng)` : `${usedModel} (Video HD)`,
+    detectedDate,
+    notes: `AI đã đọc xong video bảng Phút hôm nay (${entries.length} nhân sự) và tự quy đổi chuẩn sang H:MM:00.`,
     entries,
   };
 }
