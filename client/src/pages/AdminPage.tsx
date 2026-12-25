@@ -123,6 +123,8 @@ type AuditFilter = 'all' | 'alerts' | 'warnings' | 'data' | 'duty' | 'auth' | 'a
 const PATH_LABELS: Record<string, string> = {
   '/': 'AI Xem Video & Ảnh',
   '/hieu-suat': 'Hiệu suất',
+  '/tong-ket': 'Tổng kết & KPI',
+  '/time-online': 'Time Online & BXH',
   '/ca-cuu': 'Ca cứu',
   '/bang-gac': 'Băng gạc',
   '/lich-su': 'Lịch sử',

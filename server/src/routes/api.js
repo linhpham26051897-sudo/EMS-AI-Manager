@@ -103,8 +103,14 @@ import {
   markAuditEntryRestored,
 } from '../data/auditLogs.js';
 import {
+  getOndutyStore,
+  sanitizeOndutyEntries,
+  saveOndutyStore,
+} from '../data/ondutyStore.js';
+import {
   analyzeImageBatch,
   analyzeNativeVideo,
+  analyzeOndutyImages,
   analyzeUploadedVideoUri,
   chatVerifyMedia,
   deepHuntVideoUri,
@@ -2923,6 +2929,118 @@ router.put('/staff-profile-note', requireUserOrAdmin, async (req, res) => {
   }
   await persistRoleMeta(roleId, db);
   res.json({ ok: true, db: buildClientDbResponse(req, db) });
+});
+
+// ================= ONDUTY / TIME ONLINE TRACKING & RANKING (PER ROLE) =================
+router.get('/onduty', requireUserOrAdmin, async (req, res) => {
+  const store = await getOndutyStore(req.query.refresh === '1', req.effectiveRoleId);
+  res.json({
+    ok: true,
+    roleId: req.effectiveRoleId,
+    days: store.days || {},
+    updatedAt: store.updatedAt,
+  });
+});
+
+router.post('/onduty/analyze', requireUserOrAdmin, memoryUpload.array('files', 8), async (req, res) => {
+  try {
+    const files = req.files || [];
+    if (!files.length) {
+      return res.status(400).json({ error: 'Vui lòng tải lên ít nhất 1 ảnh chụp bảng Giờ onduty.' });
+    }
+    const apiKey = req.headers['x-gemini-api-key'] || req.body?.apiKey || '';
+    const model = req.body?.model || '';
+    const recordDate = normalizeDateStr(req.body?.recordDate);
+    const db = await readDbForRoleAsync(req.effectiveRoleId);
+    const rosterHint = db?.excelFilter?.names || [];
+
+    const result = await analyzeOndutyImages({
+      files,
+      apiKey: String(apiKey),
+      model: String(model),
+      recordDate,
+      rosterHint,
+    });
+
+    await recordKeyActivity(
+      req,
+      `Quét AI bảng Time Online (${result.entries.length} nhân sự • Ngày ${formatDateVn(recordDate)})`,
+      { incrementAiScan: true, pathName: '/time-online' }
+    ).catch(() => {});
+
+    res.json({ ok: true, result });
+  } catch (err) {
+    console.error('Lỗi /onduty/analyze:', err);
+    const status = err.code === 'MISSING_API_KEY' ? 401 : 500;
+    res.status(status).json({ error: formatFriendlyError(err) });
+  }
+});
+
+router.put('/onduty/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const { entries = [], note = '' } = req.body || {};
+  const cleanEntries = sanitizeOndutyEntries(entries);
+  const store = await getOndutyStore(false, req.effectiveRoleId);
+  if (!store.days || typeof store.days !== 'object') store.days = {};
+
+  const actorLabel = req.accessKeyInfo?.label
+    ? req.accessKeyInfo.label
+    : verifyAdminSessionFromReq(req)
+      ? 'Admin'
+      : 'Người dùng';
+
+  if (cleanEntries.length === 0) {
+    delete store.days[dateKey];
+  } else {
+    store.days[dateKey] = {
+      date: dateKey,
+      entries: cleanEntries,
+      note: String(note || '').trim().slice(0, 300),
+      updatedBy: actorLabel,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const saved = await saveOndutyStore(store, req.effectiveRoleId);
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'info',
+    action: `Lưu bảng Time Online ngày ${formatDateVn(dateKey)}`,
+    details: `${cleanEntries.length} nhân sự (${cleanEntries.filter((e) => e.seconds > 0).length} có giờ onduty).`,
+  });
+
+  res.json({
+    ok: true,
+    roleId: req.effectiveRoleId,
+    days: saved.days,
+    updatedAt: saved.updatedAt,
+  });
+});
+
+router.delete('/onduty/:date', requireUserOrAdmin, async (req, res) => {
+  const dateKey = normalizeDateStr(req.params.date);
+  const store = await getOndutyStore(false, req.effectiveRoleId);
+  const prevDay = store.days?.[dateKey] ? JSON.parse(JSON.stringify(store.days[dateKey])) : null;
+  if (store.days && store.days[dateKey]) {
+    delete store.days[dateKey];
+  }
+  const saved = await saveOndutyStore(store, req.effectiveRoleId);
+  logAuditEvent({
+    req,
+    category: 'data',
+    severity: 'warning',
+    action: `Xóa bảng Time Online ngày ${formatDateVn(dateKey)}`,
+    details: `Đã xóa ${prevDay?.entries?.length || 0} dòng giờ onduty ngày ${formatDateVn(dateKey)}.`,
+    isDestructive: true,
+  });
+
+  res.json({
+    ok: true,
+    roleId: req.effectiveRoleId,
+    days: saved.days,
+    updatedAt: saved.updatedAt,
+  });
 });
 
 // ================= DISCORD WEBHOOK REPORT SENDER (PER ROLE) =================

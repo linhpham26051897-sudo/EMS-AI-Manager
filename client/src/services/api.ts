@@ -16,6 +16,9 @@ import type {
   KeyVisualEffect,
   KpiTargets,
   NotificationPriority,
+  OndutyAnalyzeResult,
+  OndutyEntry,
+  OndutyStoreResponse,
   OverviewMetrics,
   StaffRecord,
   UserAccessStatus,
@@ -1387,6 +1390,66 @@ export async function adminRestoreBackupApi(
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(backupJson),
+  });
+  return handleResponse(res);
+}
+
+// ================= ONDUTY / TIME ONLINE TRACKING & RANKING =================
+export async function fetchOndutyApi(refresh = false): Promise<OndutyStoreResponse> {
+  const res = await fetch(`${API_BASE}/onduty${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export async function analyzeOndutyImagesApi(params: {
+  files: File[];
+  recordDate: string;
+  apiKey: string;
+  model: string;
+}): Promise<OndutyAnalyzeResult> {
+  const form = new FormData();
+  for (const f of params.files) {
+    form.append('files', f);
+  }
+  form.append('recordDate', params.recordDate);
+  form.append('model', params.model);
+
+  const headers: Record<string, string> = withRoleHeaders();
+  if (params.apiKey.trim()) {
+    headers['x-gemini-api-key'] = params.apiKey.trim();
+  }
+
+  const res = await fetch(`${API_BASE}/onduty/analyze`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: form,
+  });
+  const data = await handleResponse<{ ok: boolean; result: OndutyAnalyzeResult }>(res);
+  return data.result;
+}
+
+export async function saveOndutyDayApi(
+  date: string,
+  entries: OndutyEntry[],
+  note = ''
+): Promise<OndutyStoreResponse> {
+  const res = await fetch(`${API_BASE}/onduty/${encodeURIComponent(date)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({ entries, note }),
+  });
+  return handleResponse(res);
+}
+
+export async function deleteOndutyDayApi(date: string): Promise<OndutyStoreResponse> {
+  const res = await fetch(`${API_BASE}/onduty/${encodeURIComponent(date)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+    headers: withRoleHeaders(),
   });
   return handleResponse(res);
 }

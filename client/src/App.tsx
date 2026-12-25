@@ -5,6 +5,7 @@ import { AccessKeyGate } from './components/AccessKeyGate';
 import { HomePage } from './pages/HomePage';
 import { HieuSuatPage } from './pages/HieuSuatPage';
 import { TongKetPage } from './pages/TongKetPage';
+import { TimeOnlinePage } from './pages/TimeOnlinePage';
 import { CaCuuPage } from './pages/CaCuuPage';
 import { BangGacPage } from './pages/BangGacPage';
 import { LichSuPage } from './pages/LichSuPage';
@@ -35,6 +36,9 @@ function MainAppRoutes() {
         <Route path="/tong-ket" element={<TongKetPage />} />
         <Route path="/tổng-kết" element={<Navigate to="/tong-ket" replace />} />
         <Route path="/tổng%20kết" element={<Navigate to="/tong-ket" replace />} />
+
+        <Route path="/time-online" element={<TimeOnlinePage />} />
+        <Route path="/onduty" element={<Navigate to="/time-online" replace />} />
 
         <Route path="/ca-cuu" element={<CaCuuPage />} />
         <Route path="/ca-cứu" element={<Navigate to="/ca-cuu" replace />} />

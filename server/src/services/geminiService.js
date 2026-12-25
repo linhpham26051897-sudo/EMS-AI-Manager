@@ -1,6 +1,7 @@
 import fs from 'fs';
 import { GoogleGenAI, MediaResolution, ThinkingLevel } from '@google/genai';
 import { normalizeName } from '../data/store.js';
+import { formatSecondsToHms, parseTimeToSeconds } from '../data/ondutyStore.js';
 
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
 const DEPRECATED_MODELS = new Set([
@@ -2079,6 +2080,139 @@ export async function deepHuntVideoUri({
     modelUsed: `${usedModel} (Soi sâu 3fps HD)`,
     screenTab: 'today',
     staff: verifiedStaff,
+  };
+}
+
+const ONDUTY_TABLE_JSON_SCHEMA = {
+  type: 'object',
+  properties: {
+    detectedDate: { type: 'string' },
+    notes: { type: 'string' },
+    entries: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          stt: { type: 'integer' },
+          maHieu: { type: 'string' },
+          hoTen: { type: 'string' },
+          chucVu: { type: 'string' },
+          timeStr: { type: 'string' },
+          absent: { type: 'boolean' },
+        },
+        required: ['hoTen', 'timeStr'],
+      },
+    },
+  },
+  required: ['entries'],
+};
+
+/**
+ * High-precision AI Vision OCR for reading Onduty / Time Online tables from screenshots
+ * (Excel / Google Sheets / Discord bot / GTA5VN tablet), preserving exact STT, Mã hiệu, Tên Ingame, Chức vụ & Giờ onduty (H:MM:SS or "x").
+ */
+export async function analyzeOndutyImages({
+  files = [],
+  apiKey,
+  model,
+  recordDate = '',
+  rosterHint = [],
+}) {
+  if (!Array.isArray(files) || files.length === 0) {
+    throw new Error('Vui lòng tải lên ít nhất 1 hình ảnh chụp bảng Giờ onduty / Time online.');
+  }
+  const resolvedKey = resolveApiKey(apiKey);
+  const resolvedModel = resolveModelName(model);
+  const ai = new GoogleGenAI({ apiKey: resolvedKey });
+
+  const rosterBlock =
+    Array.isArray(rosterHint) && rosterHint.length > 0
+      ? `\nDANH SÁCH TÊN THAM KHẢO TRONG EXCEL (dùng để kiểm chuẩn chính tả tên nếu giống nhau, nhưng vẫn đọc đủ mọi dòng trong ảnh):\n${rosterHint
+          .slice(0, 60)
+          .map((n, i) => `${i + 1}. ${n}`)
+          .join('\n')}`
+      : '';
+
+  const prompt = `Bạn là chuyên gia OCR siêu chính xác đọc bảng **Giờ onduty / Thời gian online** của nhân sự ngành EMS từ ảnh chụp màn hình (Excel, Google Sheets, Discord hoặc bảng trong game).
+
+NHIỆM VỤ:
+- Đọc ĐẦY ĐỦ từng dòng nhân sự theo ĐÚNG THỨ TỰ từ trên xuống dưới trong ảnh.
+- Với mỗi dòng, trích xuất chính xác 5 trường:
+  1. "stt": Số thứ tự nguyên (1, 2, 3...).
+  2. "maHieu": Mã hiệu nhân sự (VD: "EMS-0008", "EMS-0012"... Nếu ảnh không có cột Mã hiệu thì để "").
+  3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Kin Khongbayyy", "Hair Doiii"...).
+  4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Nếu ảnh không có thì để "").
+  5. "timeStr": Thời gian online / Giờ onduty CHÍNH XÁC từng chữ số theo định dạng "H:MM:SS" (VD: "2:22:00", "6:00:00", "7:46:00", "0:55:00").
+     - Nếu ô thời gian ghi dấu "x", "-", để trống hoặc ghi nghỉ -> đặt "timeStr": "x" và "absent": true.
+     - Nếu ảnh có nhiều cột ngày cạnh nhau, đọc cột ngày gần nhất / cột "Giờ onduty" đang hiển thị (hoặc đúng ngày ${recordDate || 'trong ảnh'}).
+- KHÔNG bịa thêm người không có trong ảnh. KHÔNG cộng nhầm hay làm tròn thời gian.
+- "detectedDate": Nếu góc trên bảng có ghi ngày (VD 22/12/2026) thì chuyển thành "YYYY-MM-DD", không có thì để "".${rosterBlock}`;
+
+  const parts = [
+    { text: prompt },
+    ...files.map((file) => ({
+      inlineData: {
+        mimeType: file.mimetype || 'image/jpeg',
+        data: file.buffer.toString('base64'),
+      },
+    })),
+  ];
+
+  const { response, usedModel, fallbackUsed } = await generateContentResilient(
+    ai,
+    resolvedModel,
+    [{ role: 'user', parts }],
+    {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+      responseMimeType: 'application/json',
+      responseJsonSchema: ONDUTY_TABLE_JSON_SCHEMA,
+    },
+    resolvedKey
+  );
+
+  const parsed = safeParseJson(response.text);
+  const rawEntries = Array.isArray(parsed?.entries) ? parsed.entries : [];
+  const entries = [];
+  const seen = new Set();
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const r = rawEntries[i] || {};
+    const rawName = String(r.hoTen || '').trim();
+    if (!rawName) continue;
+    const canonicalName =
+      Array.isArray(rosterHint) && rosterHint.length > 0
+        ? matchTargetName(rawName, rosterHint) || rawName
+        : rawName;
+    const key = stripAccents(canonicalName);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    const parsedTime = parseTimeToSeconds(r.absent ? 'x' : r.timeStr);
+    const absent = Boolean(r.absent) || parsedTime.absent;
+    const seconds = absent ? 0 : parsedTime.seconds;
+    const sttNum = parseNumber(r.stt, 0);
+
+    entries.push({
+      id: `od-${Date.now().toString(36)}-${i}`,
+      stt: sttNum > 0 ? sttNum : entries.length + 1,
+      maHieu: String(r.maHieu || '').trim(),
+      hoTen: canonicalName,
+      chucVu: String(r.chucVu || '').trim(),
+      seconds,
+      absent,
+      timeStr: formatSecondsToHms(seconds, absent),
+    });
+  }
+
+  const detectedDateRaw = String(parsed?.detectedDate || '').trim();
+  const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : '';
+
+  return {
+    modelUsed: fallbackUsed ? `${usedModel} (HD • Dự phòng)` : `${usedModel} (HD)`,
+    detectedDate,
+    notes: String(parsed?.notes || `Đã đọc chuẩn ${entries.length} nhân sự từ ảnh bảng Giờ onduty.`),
+    entries,
   };
 }
 

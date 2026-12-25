@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Layers,
   Trophy,
+  Clock,
   Sun,
   Moon,
 } from 'lucide-react';
@@ -66,6 +67,12 @@ function getPageMeta(pathname: string) {
     return {
       title: 'Tổng kết & KPI',
       subtitle: 'Cộng dồn nhiều ngày theo STT Excel, xếp hạng Top 3 & chấm điểm KPI tự động',
+    };
+  }
+  if (pathname === '/time-online') {
+    return {
+      title: 'Time Online & BXH',
+      subtitle: 'Đọc bảng Giờ onduty từ ảnh AI / Excel & tính bảng xếp hạng từ cao xuống thấp',
     };
   }
   if (pathname === '/ca-cuu') {
@@ -301,6 +308,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <span className="flex items-center gap-3">
               <Trophy className="w-4 h-4 shrink-0 text-amber-400 group-[.active]:text-white" />
               <span>Tổng kết &amp; KPI</span>
+            </span>
+          </NavLink>
+
+          <NavLink to="/time-online" className={navLinkClass} onClick={() => setMobileMenuOpen(false)}>
+            <span className="flex items-center gap-3">
+              <Clock className="w-4 h-4 shrink-0 text-sky-400 group-[.active]:text-white" />
+              <span>Time Online &amp; BXH</span>
             </span>
           </NavLink>
 

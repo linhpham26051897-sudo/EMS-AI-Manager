@@ -372,3 +372,36 @@ export interface AdminAuditLogsResponse {
   };
   roles: WorkspaceRoleItem[];
 }
+
+export interface OndutyEntry {
+  id: string;
+  stt: number;
+  maHieu: string;
+  hoTen: string;
+  chucVu: string;
+  seconds: number;
+  absent: boolean;
+  timeStr: string;
+}
+
+export interface OndutyDayRecord {
+  date: string; // YYYY-MM-DD
+  entries: OndutyEntry[];
+  note?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+export interface OndutyStoreResponse {
+  ok: boolean;
+  roleId: string;
+  days: Record<string, OndutyDayRecord>;
+  updatedAt: string;
+}
+
+export interface OndutyAnalyzeResult {
+  modelUsed: string;
+  detectedDate: string;
+  notes: string;
+  entries: OndutyEntry[];
+}
