@@ -49,6 +49,7 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
           hoTen: { type: 'string' },
           sourceTab: { type: 'string' },
           gioCoLuong: { type: 'integer' },
+          gioOnduty: { type: 'string' },
           caCuu: { type: 'integer' },
           caBang: { type: 'integer' },
           vienPhi: { type: 'integer' },
@@ -657,6 +658,7 @@ QUY TẮC BẮT BUỘC:
 2. ĐỌC ĐÚNG 7 CỘT NGANG (chỉ đọc bảng danh sách phía dưới, KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
 - hoTen: Cột 1 (tên gốc trên màn hình — tuyệt đối không nhầm 2 người khác nhau như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
 - gioCoLuong: Cột 2 | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (số nguyên USD, VD "$172.000" -> 172000, KHÔNG đọc dòng nhỏ "thu $..." bên dưới) | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
+- gioOnduty (tùy chọn): nếu trong video/ảnh có hiển thị giờ onduty chi tiết dạng H:MM:SS (VD: "2:22:00", "7:46:00" ở tab Lương & ca trực hoặc bảng Excel) thì ghi chuẩn vào gioOnduty; nếu không thấy thì để "".
 - sourceTab: "today".
 - Tự dóng thẳng hàng ngang bằng mắt (Viện phí ≈ Ca cứu × 8000 + Ca băng × 4000; Điểm ≈ Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương). Nếu lệch mạnh hãy soi lại đúng hàng ngang.
 - CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video này.
@@ -885,6 +887,7 @@ export function mergeStaffLists(lists) {
         matchType: raw?.matchType === 'fuzzy' ? 'fuzzy' : 'exact',
         excelMatch: String(raw?.excelMatch || '').trim(),
         gioCoLuong: parseNumber(raw.gioCoLuong, 0),
+        gioOnduty: String(raw?.gioOnduty || '').trim(),
         caCuu: parseNumber(raw.caCuu, 0),
         caBang: parseNumber(raw.caBang, 0),
         vienPhi: parseNumber(raw.vienPhi, 0),
@@ -911,10 +914,16 @@ export function mergeStaffLists(lists) {
           map.set(key, {
             ...enriched,
             hoTen: existing.hoTen.length >= enriched.hoTen.length ? existing.hoTen : enriched.hoTen,
+            gioOnduty: enriched.gioOnduty || existing.gioOnduty || '',
             excelMatch: existing.excelMatch || enriched.excelMatch,
             ghiChu: enriched.ghiChu || existing.ghiChu,
           });
-        } else if (enriched._quality === existing._quality) {
+        } else {
+          if (!existing.gioOnduty && enriched.gioOnduty) {
+            existing.gioOnduty = enriched.gioOnduty;
+          }
+        }
+        if (enriched._quality === existing._quality) {
           // Tie-breaker: prefer non-zero cuoc911 or more complete fields
           const candNonZero =
             (enriched.cuoc911 > 0 ? 1 : 0) +

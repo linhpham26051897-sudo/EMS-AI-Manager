@@ -225,8 +225,8 @@ export function EmsDataProvider({ children }: { children: React.ReactNode }) {
       setSelectedDate(params.recordDate);
       showToast(
         params.scanId
-          ? `Đã cập nhật lại bản lưu ${params.result.staff.length} nhân sự cho Ngày ${formatDateVn(params.recordDate)}!`
-          : `Đã lưu ${params.result.staff.length} nhân sự cho Ngày ${formatDateVn(params.recordDate)}!`
+          ? `Đã cập nhật ${params.result.staff.length} nhân sự (Hiệu suất + Time Online) cho Ngày ${formatDateVn(params.recordDate)}!`
+          : `Đã lưu ${params.result.staff.length} nhân sự (Hiệu suất + Time Online) cho Ngày ${formatDateVn(params.recordDate)}!`
       );
       return scanId;
     },

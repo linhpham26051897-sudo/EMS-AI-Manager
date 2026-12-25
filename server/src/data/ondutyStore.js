@@ -209,3 +209,133 @@ export async function saveOndutyStore(store, roleId = DEFAULT_ROLE_ID) {
   await syncSettingToSupabase(getCloudSettingKey(rk), next).catch(() => {});
   return next;
 }
+
+function normNameKey(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Automatically populates / updates a date's Time Online table whenever the main AI scans
+ * Hiệu suất / Ca cứu / Băng gạc (or when user clicks "Đồng bộ từ Hiệu suất").
+ * - Carries over saved Mã hiệu & Chức vụ from any previously recorded day.
+ * - Uses exact `gioOnduty` (H:MM:SS) if AI spotted it, otherwise converts `gioCoLuong` -> H:00:00 (or `x` if 0).
+ * - Never overwrites an existing precise H:MM:SS reading (with minutes/seconds) with a coarser integer hour!
+ */
+export async function syncOndutyFromStaffList({
+  roleId = DEFAULT_ROLE_ID,
+  dateKey,
+  staffList = [],
+  excelNames = [],
+  actorLabel = 'AI Tự động',
+}) {
+  if (!dateKey || !Array.isArray(staffList) || staffList.length === 0) return null;
+
+  const store = await getOndutyStore(false, roleId);
+  if (!store.days || typeof store.days !== 'object') store.days = {};
+
+  // Build metadata lookup (Mã hiệu, Chức vụ) from all saved days (newest first)
+  const metaByName = new Map();
+  const sortedDates = Object.keys(store.days).sort().reverse();
+  for (const d of sortedDates) {
+    for (const e of store.days[d]?.entries || []) {
+      const nk = normNameKey(e.hoTen);
+      if (!nk) continue;
+      const cur = metaByName.get(nk) || { maHieu: '', chucVu: '' };
+      if (!cur.maHieu && e.maHieu) cur.maHieu = e.maHieu;
+      if (!cur.chucVu && e.chucVu) cur.chucVu = e.chucVu;
+      metaByName.set(nk, cur);
+    }
+  }
+
+  // Existing entries on this exact date (to preserve exact minutes/seconds if already imported)
+  const existingDayMap = new Map();
+  for (const e of store.days[dateKey]?.entries || []) {
+    const nk = normNameKey(e.hoTen);
+    if (nk) existingDayMap.set(nk, e);
+  }
+
+  const incomingByName = new Map();
+  for (const s of staffList) {
+    const cleanName = String(s?.hoTen || '').trim();
+    if (!cleanName) continue;
+    incomingByName.set(normNameKey(cleanName), s);
+  }
+
+  const orderedNames = [];
+  const usedKeys = new Set();
+  if (Array.isArray(excelNames) && excelNames.length > 0) {
+    for (const n of excelNames) {
+      const clean = String(n || '').trim();
+      const nk = normNameKey(clean);
+      if (!nk || usedKeys.has(nk)) continue;
+      usedKeys.add(nk);
+      orderedNames.push(clean);
+    }
+  }
+  for (const s of staffList) {
+    const clean = String(s?.hoTen || '').trim();
+    const nk = normNameKey(clean);
+    if (!nk || usedKeys.has(nk)) continue;
+    usedKeys.add(nk);
+    orderedNames.push(clean);
+  }
+
+  const entries = orderedNames.map((hoTen, idx) => {
+    const nk = normNameKey(hoTen);
+    const staffRow = incomingByName.get(nk);
+    const meta = metaByName.get(nk) || { maHieu: '', chucVu: '' };
+    const prev = existingDayMap.get(nk);
+
+    let seconds = 0;
+    let absent = true;
+    const rawOnduty = String(staffRow?.gioOnduty || '').trim();
+    const hoursInt = Math.max(0, Number(staffRow?.gioCoLuong) || 0);
+
+    if (rawOnduty) {
+      const parsed = parseTimeToSeconds(rawOnduty);
+      seconds = parsed.seconds;
+      absent = parsed.absent;
+    } else if (prev && prev.seconds > 0 && prev.seconds % 3600 !== 0) {
+      // Existing entry already has precise minutes/seconds (e.g. 2:22:00) — keep it!
+      seconds = prev.seconds;
+      absent = false;
+    } else if (hoursInt > 0) {
+      seconds = Math.round(hoursInt * 3600);
+      absent = false;
+    } else if (prev && prev.seconds > 0) {
+      seconds = prev.seconds;
+      absent = false;
+    } else {
+      seconds = 0;
+      absent = true;
+    }
+
+    return {
+      id: prev?.id || `od-${Date.now().toString(36)}-${idx}`,
+      stt: idx + 1,
+      maHieu: prev?.maHieu || meta.maHieu || '',
+      hoTen,
+      chucVu: prev?.chucVu || meta.chucVu || '',
+      seconds,
+      absent,
+      timeStr: formatSecondsToHms(seconds, absent),
+    };
+  });
+
+  store.days[dateKey] = {
+    date: dateKey,
+    entries,
+    note: store.days[dateKey]?.note || 'Tự động đồng bộ từ AI Hiệu suất',
+    updatedBy: actorLabel,
+    updatedAt: new Date().toISOString(),
+  };
+
+  return saveOndutyStore(store, roleId);
+}

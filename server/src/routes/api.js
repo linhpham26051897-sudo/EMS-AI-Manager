@@ -106,6 +106,7 @@ import {
   getOndutyStore,
   sanitizeOndutyEntries,
   saveOndutyStore,
+  syncOndutyFromStaffList,
 } from '../data/ondutyStore.js';
 import {
   analyzeImageBatch,
@@ -2507,6 +2508,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
         id: makeId('staff'),
         hoTen: String(s.hoTen || '').trim(),
         gioCoLuong: Number(s.gioCoLuong) || 0,
+        gioOnduty: String(s.gioOnduty || '').trim(),
         caCuu: Number(s.caCuu) || 0,
         caBang: Number(s.caBang) || 0,
         vienPhi: Number(s.vienPhi) || 0,
@@ -2528,6 +2530,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
             ...prev,
             hoTen: cleanName,
             gioCoLuong: Number(s.gioCoLuong) || 0,
+            gioOnduty: String(s.gioOnduty || prev.gioOnduty || '').trim(),
             caCuu: Number(s.caCuu) || 0,
             caBang: Number(s.caBang) || 0,
             vienPhi: Number(s.vienPhi) || 0,
@@ -2542,6 +2545,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
             id: makeId('staff'),
             hoTen: cleanName,
             gioCoLuong: Number(s.gioCoLuong) || 0,
+            gioOnduty: String(s.gioOnduty || '').trim(),
             caCuu: Number(s.caCuu) || 0,
             caBang: Number(s.caBang) || 0,
             vienPhi: Number(s.vienPhi) || 0,
@@ -2592,6 +2596,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
       staffSnapshot: incomingStaff.map((s) => ({
         hoTen: String(s.hoTen || '').trim(),
         gioCoLuong: Number(s.gioCoLuong) || 0,
+        gioOnduty: String(s.gioOnduty || '').trim(),
         caCuu: Number(s.caCuu) || 0,
         caBang: Number(s.caBang) || 0,
         vienPhi: Number(s.vienPhi) || 0,
@@ -2605,6 +2610,12 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
     const remainingHistory = existingHistory.filter((item) => item.id !== scanEntry.id);
     db.scanHistory = [scanEntry, ...remainingHistory].slice(0, 100);
 
+    const actorLabel = req.accessKeyInfo?.label
+      ? `${req.accessKeyInfo.label} (AI)`
+      : verifyAdminSessionFromReq(req)
+        ? 'Admin (AI)'
+        : 'AI Tự động';
+
     await Promise.all([
       persistDbMutation(roleId, db, async () => {
         await Promise.all([
@@ -2613,9 +2624,16 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
           syncSettingToSupabase('organization', db.organization),
         ]);
       }),
+      syncOndutyFromStaffList({
+        roleId,
+        dateKey,
+        staffList: dayBucket.staff,
+        excelNames: db.excelFilter?.names || [],
+        actorLabel,
+      }).catch((e) => console.warn('Auto-sync Time Online failed:', e?.message || e)),
       recordKeyActivity(
         req,
-        `Lưu hiệu suất Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
+        `Lưu hiệu suất & Time Online Ngày ${formatDateVn(dateKey)} (${incomingStaff.length} nhân sự)`
       ),
     ]);
     logAuditEvent({
@@ -2623,7 +2641,7 @@ router.post('/records/apply', requireUserOrAdmin, async (req, res) => {
       category: 'data',
       severity: 'info',
       action: `Lưu kết quả AI Hiệu suất ngày ${formatDateVn(dateKey)}`,
-      details: `${incomingStaff.length} nhân sự • Chế độ: ${mode === 'replace' ? 'Ghi đè ngày' : 'Gộp'} • Tệp: ${fileName}`,
+      details: `${incomingStaff.length} nhân sự (đã tự động đồng bộ Time Online) • Chế độ: ${mode === 'replace' ? 'Ghi đè ngày' : 'Gộp'} • Tệp: ${fileName}`,
     });
 
     res.json({ ok: true, db: buildClientDbResponse(req, db), scanEntry, recordDate: dateKey });
@@ -3041,6 +3059,62 @@ router.delete('/onduty/:date', requireUserOrAdmin, async (req, res) => {
     days: saved.days,
     updatedAt: saved.updatedAt,
   });
+});
+
+router.post('/onduty/sync-from-performance', requireUserOrAdmin, async (req, res) => {
+  try {
+    const roleId = req.effectiveRoleId;
+    const db = await readDbForRoleAsync(roleId);
+    const excelNames = db.excelFilter?.names || [];
+    const targetDate = req.body?.date ? normalizeDateStr(req.body.date) : null;
+    const actorLabel = req.accessKeyInfo?.label
+      ? req.accessKeyInfo.label
+      : verifyAdminSessionFromReq(req)
+        ? 'Admin'
+        : 'Người dùng';
+
+    const allDates = targetDate
+      ? [targetDate]
+      : Object.keys(db.days || {}).sort();
+
+    let syncedDays = 0;
+    for (const d of allDates) {
+      const staff = db.days?.[d]?.staff || [];
+      if (!staff.length) continue;
+      await syncOndutyFromStaffList({
+        roleId,
+        dateKey: d,
+        staffList: staff,
+        excelNames,
+        actorLabel,
+      });
+      syncedDays++;
+    }
+
+    const store = await getOndutyStore(false, roleId);
+    if (syncedDays > 0) {
+      logAuditEvent({
+        req,
+        category: 'data',
+        severity: 'info',
+        action: `Đồng bộ Time Online từ Hiệu suất (${syncedDays} ngày)`,
+        details: targetDate
+          ? `Đồng bộ ngày ${formatDateVn(targetDate)} từ bảng Hiệu suất AI.`
+          : `Đồng bộ toàn bộ ${syncedDays} ngày đã quét AI Hiệu suất sang bảng Time Online & BXH.`,
+      });
+    }
+
+    res.json({
+      ok: true,
+      roleId,
+      syncedDays,
+      days: store.days || {},
+      updatedAt: store.updatedAt,
+    });
+  } catch (err) {
+    console.error('Lỗi /onduty/sync-from-performance:', err);
+    res.status(500).json({ error: 'Không thể đồng bộ Time Online từ dữ liệu Hiệu suất.' });
+  }
 });
 
 // ================= DISCORD WEBHOOK REPORT SENDER (PER ROLE) =================

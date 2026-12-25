@@ -32,6 +32,7 @@ import {
   fetchOndutyApi,
   saveOndutyDayApi,
   sendDiscordReportApi,
+  syncOndutyFromPerformanceApi,
 } from '../services/api';
 import {
   buildOndutyRankingDiscordText,
@@ -73,6 +74,7 @@ export function TimeOnlinePage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [syncingPerf, setSyncingPerf] = useState(false);
   const [sendingDiscord, setSendingDiscord] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastAiInfo, setLastAiInfo] = useState<string | null>(null);
@@ -270,6 +272,31 @@ export function TimeOnlinePage() {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa ngày này.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncFromPerformance = async () => {
+    setSyncingPerf(true);
+    setErrorMsg(null);
+    try {
+      const res = await syncOndutyFromPerformanceApi();
+      setDaysMap(res.days || {});
+      const keys = Object.keys(res.days || {}).sort().reverse();
+      if (keys.length > 0 && !(res.days || {})[activeDate]) {
+        setActiveDate(keys[0]);
+      }
+      if (res.syncedDays > 0) {
+        setLastAiInfo(`Đã đồng bộ tự động ${res.syncedDays} ngày từ AI Hiệu suất`);
+        showToast(
+          `Đã đồng bộ ${res.syncedDays} ngày từ AI Hiệu suất sang Time Online & BXH (giữ nguyên giờ chi tiết phút:giây nếu có)!`
+        );
+      } else {
+        showToast('Chưa có ngày nào trong mục Hiệu suất để đồng bộ.');
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể đồng bộ từ Hiệu suất.');
+    } finally {
+      setSyncingPerf(false);
     }
   };
 
@@ -558,7 +585,7 @@ export function TimeOnlinePage() {
                 Time Online &amp; Bảng Xếp Hạng
               </h2>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Đọc tự động bảng Giờ onduty từ ảnh AI (Ctrl+V) hoặc Excel • Tự xếp hạng từ cao xuống thấp theo ngày / tuần / tháng
+                Tự động điền giờ mỗi lần quét Video/Ảnh AI ở Trang chủ • Hoặc quét ảnh / nhập Excel bảng Giờ onduty chi tiết (giờ:phút:giây) để tự xếp hạng Cao → Thấp
               </p>
             </div>
           </div>
@@ -663,6 +690,21 @@ export function TimeOnlinePage() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#EEF4FF] border border-[#CBD8EC] text-[#1E293B] text-xs font-bold transition cursor-pointer"
             >
               <ClipboardPaste className="w-4 h-4 text-[#2563EB]" /> Dán từ Excel / Sheets
+            </button>
+
+            <button
+              type="button"
+              disabled={syncingPerf}
+              onClick={handleSyncFromPerformance}
+              title="Lấy giờ từ tất cả các ngày đã quét AI Ca cứu & Băng gạc đổ sang Time Online & BXH (không ghi đè giờ chi tiết phút:giây đã nhập)"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-violet-50 hover:bg-violet-100 disabled:opacity-60 border border-violet-200 text-violet-700 text-xs font-bold transition cursor-pointer"
+            >
+              {syncingPerf ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <RefreshCw className="w-4 h-4" />
+              )}
+              Lấy giờ từ AI Hiệu suất
             </button>
           </div>
 

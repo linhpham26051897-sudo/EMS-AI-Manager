@@ -2,6 +2,7 @@ export interface StaffRecord {
   id: string;
   hoTen: string;
   gioCoLuong: number;
+  gioOnduty?: string;
   caCuu: number;
   caBang: number;
   vienPhi: number;
@@ -116,6 +117,7 @@ export interface AIExtractedStaff {
   videoName?: string;
   matchType?: 'exact' | 'fuzzy';
   gioCoLuong: number;
+  gioOnduty?: string;
   caCuu: number;
   caBang: number;
   vienPhi: number;

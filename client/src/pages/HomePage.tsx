@@ -1601,7 +1601,7 @@ export function HomePage() {
                   onChange={(e) => setAutoSaveAfterScan(e.target.checked)}
                   className="accent-[#2563EB] rounded"
                 />
-                <span>Tự động lưu sang Hiệu suất &amp; Lịch sử</span>
+                <span>Tự động lưu sang Hiệu suất, Time Online &amp; Lịch sử</span>
               </label>
             </div>
 
@@ -2039,6 +2039,14 @@ export function HomePage() {
                                 onChange={(e) => handleEditSttCell(item, 'gioCoLuong', e.target.value)}
                                 className="w-14 mx-auto block text-center px-1.5 py-1 rounded-lg border border-transparent hover:border-[#CBD8EC] focus:border-[#2563EB] bg-transparent tabular-nums outline-none"
                               />
+                              {item.row.gioOnduty && (
+                                <p
+                                  className="text-[10px] font-bold text-sky-600 text-center tabular-nums leading-tight mt-0.5"
+                                  title="Giờ onduty chi tiết AI đọc được (tự điền sang Time Online)"
+                                >
+                                  {item.row.gioOnduty}
+                                </p>
+                              )}
                             </td>
                             <td className="px-1.5 py-2">
                               <input

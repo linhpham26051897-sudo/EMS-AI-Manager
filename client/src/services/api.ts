@@ -1453,3 +1453,15 @@ export async function deleteOndutyDayApi(date: string): Promise<OndutyStoreRespo
   });
   return handleResponse(res);
 }
+
+export async function syncOndutyFromPerformanceApi(
+  date?: string
+): Promise<OndutyStoreResponse & { syncedDays: number }> {
+  const res = await fetch(`${API_BASE}/onduty/sync-from-performance`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: withRoleHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(date ? { date } : {}),
+  });
+  return handleResponse(res);
+}
