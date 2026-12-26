@@ -58,6 +58,20 @@ import {
 type ViewMode = 'both' | 'table' | 'ranking';
 type RankRange = 'day' | '7d' | 'month' | 'all' | 'custom';
 
+const PRESET_EMS_RANKS = [
+  'Giám Đốc',
+  'Phó Giám Đốc',
+  'Trưởng Khoa',
+  'Phó Khoa',
+  'Đội Trưởng',
+  'Đội Phó',
+  'Bác Sĩ',
+  'Y Tá',
+  'Thực Tập',
+] as const;
+
+const CUSTOM_RANK_SENTINEL = '__custom_rank__';
+
 export function TimeOnlinePage() {
   const { activeRole, apiKey, model, setSettingsOpen, showToast } = useEmsData();
 
@@ -85,6 +99,7 @@ export function TimeOnlinePage() {
   // Paste modal/panel
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [customRankRowId, setCustomRankRowId] = useState<string | null>(null);
 
   const imgInputRef = useRef<HTMLInputElement | null>(null);
   const excelInputRef = useRef<HTMLInputElement | null>(null);
@@ -410,6 +425,26 @@ export function TimeOnlinePage() {
       .sort()
       .reverse();
   }, [daysMap]);
+
+  // Preset EMS ranks + any custom rank already entered across saved days or current table
+  const rankOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const pushUnique = (raw: string) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const key = normOndutyName(clean);
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    PRESET_EMS_RANKS.forEach(pushUnique);
+    Object.values(daysMap).forEach((day) => {
+      (day?.entries || []).forEach((e) => pushUnique(e.chucVu));
+    });
+    entries.forEach((e) => pushUnique(e.chucVu));
+    return list;
+  }, [daysMap, entries]);
 
   // Effective daysMap including any unsaved edits on activeDate so Ranking updates LIVE as you edit!
   const effectiveDaysMap = useMemo(() => {
@@ -1029,13 +1064,47 @@ export function TimeOnlinePage() {
                           />
                         </td>
                         <td className="px-3 py-2">
-                          <input
-                            type="text"
-                            value={row.chucVu}
-                            onChange={(e) => updateRow(realIdx, 'chucVu', e.target.value)}
-                            placeholder="Bác Sĩ..."
-                            className="w-full px-2 py-1 rounded-lg bg-transparent hover:bg-white focus:bg-white border border-transparent focus:border-[#2563EB] outline-none text-xs font-semibold text-[#475569]"
-                          />
+                          {customRankRowId === row.id ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={row.chucVu}
+                              onChange={(e) => updateRow(realIdx, 'chucVu', e.target.value)}
+                              onBlur={() => setCustomRankRowId(null)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === 'Escape') {
+                                  setCustomRankRowId(null);
+                                }
+                              }}
+                              placeholder="Nhập chức vụ rồi Enter..."
+                              className="w-full px-2 py-1 rounded-lg bg-white border border-[#2563EB] outline-none text-xs font-semibold text-[#0F1B33]"
+                            />
+                          ) : (
+                            <select
+                              value={
+                                rankOptions.find(
+                                  (opt) => normOndutyName(opt) === normOndutyName(row.chucVu)
+                                ) || ''
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === CUSTOM_RANK_SENTINEL) {
+                                  setCustomRankRowId(row.id);
+                                  return;
+                                }
+                                updateRow(realIdx, 'chucVu', val);
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg bg-[#F8FBFF] hover:bg-white focus:bg-white border border-[#DCE6F5] focus:border-[#2563EB] outline-none text-xs font-bold text-[#1E293B] cursor-pointer transition"
+                            >
+                              <option value="">— Chọn chức vụ —</option>
+                              {rankOptions.map((rank) => (
+                                <option key={rank} value={rank}>
+                                  {rank}
+                                </option>
+                              ))}
+                              <option value={CUSTOM_RANK_SENTINEL}>+ Tự nhập chức vụ khác...</option>
+                            </select>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-center">
                           <input
