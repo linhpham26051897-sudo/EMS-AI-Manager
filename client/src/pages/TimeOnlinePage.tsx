@@ -292,7 +292,9 @@ export function TimeOnlinePage() {
       const saved = await saveOndutyDayApi(activeDate, normalized);
       setDaysMap(saved.days || {});
       setDirty(false);
-      showToast(`Đã lưu bảng Time Online ngày ${formatDateVn(activeDate)} (${normalized.length} nhân sự)!`);
+      showToast(
+        `Đã lưu ngày ${formatDateVn(activeDate)} (${normalized.length} nhân sự) & tự đồng bộ Mã hiệu / Chức vụ sang tất cả các ngày khác!`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Không thể lưu bảng Time Online.');
     } finally {
@@ -451,9 +453,34 @@ export function TimeOnlinePage() {
     return list;
   }, [daysMap, entries]);
 
-  // Effective daysMap including any unsaved edits on activeDate so Ranking updates LIVE as you edit!
+  // Effective daysMap including any unsaved edits on activeDate AND live Mã hiệu / Chức vụ sync across ALL days!
   const effectiveDaysMap = useMemo(() => {
-    const next = { ...daysMap };
+    const next: Record<string, OndutyDayRecord> = {};
+    const liveMeta = new Map<string, { maHieu: string; chucVu: string }>();
+    for (const e of entries) {
+      const k = normOndutyName(e.hoTen);
+      if (!k) continue;
+      liveMeta.set(k, { maHieu: e.maHieu, chucVu: e.chucVu });
+    }
+    for (const [d, rec] of Object.entries(daysMap)) {
+      if (d === activeDate) continue;
+      if (!rec?.entries?.length || liveMeta.size === 0) {
+        next[d] = rec;
+        continue;
+      }
+      next[d] = {
+        ...rec,
+        entries: rec.entries.map((row) => {
+          const override = liveMeta.get(normOndutyName(row.hoTen));
+          if (!override) return row;
+          return {
+            ...row,
+            maHieu: override.maHieu,
+            chucVu: override.chucVu,
+          };
+        }),
+      };
+    }
     if (entries.length > 0) {
       next[activeDate] = {
         date: activeDate,

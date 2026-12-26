@@ -132,6 +132,7 @@ export function sanitizeOndutyEntries(entries = []) {
 function defaultStore() {
   return {
     days: {},
+    profiles: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -145,6 +146,7 @@ function readLocalStore(roleId) {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
     return {
       days: parsed?.days && typeof parsed.days === 'object' ? parsed.days : {},
+      profiles: parsed?.profiles && typeof parsed.profiles === 'object' ? parsed.profiles : {},
       updatedAt: parsed?.updatedAt || new Date().toISOString(),
     };
   } catch {
@@ -184,6 +186,7 @@ export async function getOndutyStore(forceCloud = false, roleId = DEFAULT_ROLE_I
         ) {
           entry.store = {
             days: cloudVal.days && typeof cloudVal.days === 'object' ? cloudVal.days : {},
+            profiles: cloudVal.profiles && typeof cloudVal.profiles === 'object' ? cloudVal.profiles : {},
             updatedAt: cloudVal.updatedAt || new Date().toISOString(),
           };
           writeLocalStore(rk, entry.store);
@@ -204,6 +207,7 @@ export async function saveOndutyStore(store, roleId = DEFAULT_ROLE_ID) {
   const rk = safeRoleKey(roleId);
   const next = {
     days: store?.days && typeof store.days === 'object' ? store.days : {},
+    profiles: store?.profiles && typeof store.profiles === 'object' ? store.profiles : {},
     updatedAt: new Date().toISOString(),
   };
   memoryCacheByRole.set(rk, { store: next, loadedFromCloud: true });
@@ -221,6 +225,132 @@ function normNameKey(name) {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Keeps Mã hiệu & Chức vụ synchronized across ALL saved days in `store.days` + canonical `store.profiles`.
+ * - Backfills empty Mã hiệu / Chức vụ on `incomingEntries` from `store.profiles` / previously saved days.
+ * - Whenever a person's Mã hiệu or Chức vụ is set or changed on `sourceDateKey`, updates `store.profiles`
+ *   AND propagates the updated Mã hiệu & Chức vụ to EVERY OTHER saved day in `store.days`!
+ */
+export function applyAndPropagateOndutyProfiles(store, sourceDateKey, incomingEntries = []) {
+  if (!store.days || typeof store.days !== 'object') store.days = {};
+  if (!store.profiles || typeof store.profiles !== 'object') store.profiles = {};
+
+  const nowIso = new Date().toISOString();
+
+  // Seed canonical profiles from existing days (newest first) for any person not yet in store.profiles
+  const sortedDates = Object.keys(store.days).sort().reverse();
+  for (const d of sortedDates) {
+    for (const prev of store.days[d]?.entries || []) {
+      const k = normNameKey(prev.hoTen);
+      if (!k) continue;
+      if (!store.profiles[k]) {
+        store.profiles[k] = {
+          maHieu: String(prev.maHieu || '').trim(),
+          chucVu: String(prev.chucVu || '').trim(),
+          updatedAt: prev.updatedAt || nowIso,
+        };
+      } else {
+        if (!store.profiles[k].maHieu && prev.maHieu) {
+          store.profiles[k].maHieu = String(prev.maHieu).trim();
+        }
+        if (!store.profiles[k].chucVu && prev.chucVu) {
+          store.profiles[k].chucVu = String(prev.chucVu).trim();
+        }
+      }
+    }
+  }
+
+  // Track previous values on sourceDateKey so we know if the user explicitly cleared/changed a field
+  const prevSourceByKey = new Map();
+  for (const prev of store.days[sourceDateKey]?.entries || []) {
+    const k = normNameKey(prev.hoTen);
+    if (k) prevSourceByKey.set(k, prev);
+  }
+
+  const changedProfiles = new Map(); // nameKey -> { maHieu?: string, chucVu?: string }
+
+  const enrichedEntries = incomingEntries.map((e) => {
+    const k = normNameKey(e.hoTen);
+    if (!k) return e;
+    const existingProf = store.profiles[k] || { maHieu: '', chucVu: '', updatedAt: nowIso };
+    const prevOnDay = prevSourceByKey.get(k);
+
+    const incomingMa = String(e.maHieu || '').trim();
+    const incomingChuc = String(e.chucVu || '').trim();
+
+    // If user explicitly edited on this already-existing day, honor their edit; otherwise backfill blanks from profile
+    const finalMa =
+      incomingMa !== ''
+        ? incomingMa
+        : prevOnDay && String(prevOnDay.maHieu || '').trim() !== ''
+          ? '' // User explicitly cleared Mã hiệu on this day
+          : existingProf.maHieu || '';
+    const finalChuc =
+      incomingChuc !== ''
+        ? incomingChuc
+        : prevOnDay && String(prevOnDay.chucVu || '').trim() !== ''
+          ? '' // User explicitly cleared Chức vụ on this day
+          : existingProf.chucVu || '';
+
+    const maChanged = finalMa !== existingProf.maHieu && (finalMa !== '' || Boolean(prevOnDay));
+    const chucChanged = finalChuc !== existingProf.chucVu && (finalChuc !== '' || Boolean(prevOnDay));
+
+    store.profiles[k] = {
+      maHieu: finalMa || existingProf.maHieu || '',
+      chucVu: finalChuc || existingProf.chucVu || '',
+      updatedAt: nowIso,
+    };
+    if (prevOnDay && incomingMa === '' && String(prevOnDay.maHieu || '').trim() !== '') {
+      store.profiles[k].maHieu = '';
+    }
+    if (prevOnDay && incomingChuc === '' && String(prevOnDay.chucVu || '').trim() !== '') {
+      store.profiles[k].chucVu = '';
+    }
+
+    if (maChanged || chucChanged || finalMa || finalChuc) {
+      changedProfiles.set(k, {
+        maHieu: store.profiles[k].maHieu,
+        chucVu: store.profiles[k].chucVu,
+      });
+    }
+
+    return {
+      ...e,
+      maHieu: finalMa,
+      chucVu: finalChuc,
+    };
+  });
+
+  // Propagate canonical Mã hiệu & Chức vụ across ALL other saved days immediately!
+  for (const d of Object.keys(store.days)) {
+    if (d === sourceDateKey) continue;
+    const dayObj = store.days[d];
+    if (!dayObj || !Array.isArray(dayObj.entries)) continue;
+    let dayModified = false;
+    const nextEntries = dayObj.entries.map((row) => {
+      const k = normNameKey(row.hoTen);
+      const prof = changedProfiles.get(k) || store.profiles[k];
+      if (!prof) return row;
+      const nextMa = changedProfiles.has(k)
+        ? prof.maHieu
+        : row.maHieu || prof.maHieu || '';
+      const nextChuc = changedProfiles.has(k)
+        ? prof.chucVu
+        : row.chucVu || prof.chucVu || '';
+      if (nextMa !== row.maHieu || nextChuc !== row.chucVu) {
+        dayModified = true;
+        return { ...row, maHieu: nextMa, chucVu: nextChuc };
+      }
+      return row;
+    });
+    if (dayModified) {
+      store.days[d] = { ...dayObj, entries: nextEntries };
+    }
+  }
+
+  return enrichedEntries;
 }
 
 /**
@@ -258,8 +388,17 @@ export async function syncOndutyFromStaffList({
   const store = await getOndutyStore(false, roleId);
   if (!store.days || typeof store.days !== 'object') store.days = {};
 
-  // Build metadata lookup (Mã hiệu, Chức vụ) from all saved days (newest first)
+  // Build metadata lookup (Mã hiệu, Chức vụ) from canonical profiles first, then saved days (newest first)
   const metaByName = new Map();
+  if (store.profiles && typeof store.profiles === 'object') {
+    for (const [nk, prof] of Object.entries(store.profiles)) {
+      if (!nk || !prof) continue;
+      metaByName.set(nk, {
+        maHieu: String(prof.maHieu || '').trim(),
+        chucVu: String(prof.chucVu || '').trim(),
+      });
+    }
+  }
   const sortedDates = Object.keys(store.days).sort().reverse();
   for (const d of sortedDates) {
     for (const e of store.days[d]?.entries || []) {

@@ -103,6 +103,7 @@ import {
   markAuditEntryRestored,
 } from '../data/auditLogs.js';
 import {
+  applyAndPropagateOndutyProfiles,
   getOndutyStore,
   sanitizeOndutyEntries,
   saveOndutyStore,
@@ -3110,27 +3111,8 @@ router.put('/onduty/:date', requireUserOrAdmin, async (req, res) => {
   if (cleanEntries.length === 0) {
     delete store.days[dateKey];
   } else {
-    // Auto-fill empty Mã hiệu / Chức vụ from previously saved days so in-game "Phút hôm nay" scans keep EMS-xxxx & Chức vụ!
-    const metaByName = new Map();
-    for (const d of Object.keys(store.days).sort().reverse()) {
-      for (const prev of store.days[d]?.entries || []) {
-        const k = normalizeName(prev.hoTen);
-        if (!k) continue;
-        const cur = metaByName.get(k) || { maHieu: '', chucVu: '' };
-        if (!cur.maHieu && prev.maHieu) cur.maHieu = prev.maHieu;
-        if (!cur.chucVu && prev.chucVu) cur.chucVu = prev.chucVu;
-        metaByName.set(k, cur);
-      }
-    }
-    const enrichedEntries = cleanEntries.map((e) => {
-      const m = metaByName.get(normalizeName(e.hoTen));
-      if (!m) return e;
-      return {
-        ...e,
-        maHieu: e.maHieu || m.maHieu || '',
-        chucVu: e.chucVu || m.chucVu || '',
-      };
-    });
+    // Auto-fill blanks AND propagate updated Mã hiệu / Chức vụ across ALL saved days & future days!
+    const enrichedEntries = applyAndPropagateOndutyProfiles(store, dateKey, cleanEntries);
     store.days[dateKey] = {
       date: dateKey,
       entries: enrichedEntries,
