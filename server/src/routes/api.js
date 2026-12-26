@@ -62,6 +62,7 @@ import {
   getKeyEffectiveStatus,
   normalizeKeyEffect,
   normalizeKeyRole,
+  normalizeKeyWallpaper,
   recordKeyActivity,
   saveAccessKeyStore,
   setAccessKeyCookie,
@@ -1250,6 +1251,8 @@ router.get('/admin/keys', requireAdmin, async (req, res) => {
       ...k,
       role: normalizeKeyRole(k.role),
       effect: normalizeKeyEffect(k.effect),
+      // Strictly ONLY Master /admin sees wallpaper assignments (Key Admins cannot see or assign wallpapers)
+      wallpaper: isMaster ? normalizeKeyWallpaper(k.wallpaper) : 'none',
       workspaceRoleId: wsRole.id,
       workspaceRole: { id: wsRole.id, name: wsRole.name, color: wsRole.color },
       effectiveStatus,
@@ -1307,6 +1310,7 @@ router.put('/admin/keys/settings', requireAdmin, async (req, res) => {
 });
 
 router.post('/admin/keys', requireAdmin, async (req, res) => {
+  const isMaster = req.adminAuth?.type === 'master';
   const {
     label = '',
     customCode = '',
@@ -1315,6 +1319,7 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     maxDevices = 1,
     role = 'user',
     effect = 'none',
+    wallpaper = 'none',
     workspaceRoleId = DEFAULT_ROLE_ID,
   } = req.body || {};
   const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
@@ -1339,6 +1344,8 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
     label: String(label || 'Người dùng EMS').trim(),
     role: normalizeKeyRole(role),
     effect: normalizeKeyEffect(effect),
+    // Strictly Master /admin-only: non-master Key Admins cannot assign 3D wallpapers
+    wallpaper: isMaster ? normalizeKeyWallpaper(wallpaper) : 'none',
     workspaceRoleId: wsRole.id,
     status: 'active',
     expiresAt: /^\d{4}-\d{2}-\d{2}$/.test(String(expiresAt || '').trim())
@@ -1379,9 +1386,31 @@ router.post('/admin/keys', requireAdmin, async (req, res) => {
 });
 
 router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
+  const isMaster = req.adminAuth?.type === 'master';
   const { id } = req.params;
-  const { label, status, role, effect, workspaceRoleId, expiresAt, maxDevices, resetDevices } =
-    req.body || {};
+  const {
+    label,
+    status,
+    role,
+    effect,
+    wallpaper,
+    workspaceRoleId,
+    expiresAt,
+    maxDevices,
+    resetDevices,
+  } = req.body || {};
+  if (wallpaper !== undefined && !isMaster) {
+    logAuditEvent({
+      req,
+      category: 'security',
+      severity: 'alert',
+      action: 'Chặn Key Admin cố cấp Hình nền 3D cho Key',
+      details: `Key Admin đã cố gọi API gắn wallpaper="${String(wallpaper)}" (đã chặn 403 — chỉ /admin gốc được phép).`,
+    });
+    return res.status(403).json({
+      error: 'Chỉ Admin gốc (/admin) mới được xem và cấp Hình nền 3D cho Key.',
+    });
+  }
   const [store, rolesStore] = await Promise.all([getAccessKeyStore(), getRolesStore()]);
   const idx = store.keys.findIndex((k) => k.id === id);
   if (idx === -1) {
@@ -1391,9 +1420,11 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   const target = store.keys[idx];
   const prevRole = normalizeKeyRole(target.role);
   const prevWsRoleId = normalizeWorkspaceRoleId(target.workspaceRoleId || DEFAULT_ROLE_ID, rolesStore);
+  const prevWallpaper = normalizeKeyWallpaper(target.wallpaper);
   if (label !== undefined) target.label = String(label).trim() || target.label;
   if (status === 'active' || status === 'revoked') target.status = status;
   if (effect !== undefined) target.effect = normalizeKeyEffect(effect);
+  if (wallpaper !== undefined && isMaster) target.wallpaper = normalizeKeyWallpaper(wallpaper);
   if (role === 'admin' || role === 'user') {
     target.role = role;
     if (role !== prevRole) {
@@ -1435,6 +1466,9 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
   if (role && role !== prevRole) changes.push(role === 'admin' ? 'Nâng lên Admin' : 'Hạ xuống User');
   if (status) changes.push(status === 'revoked' ? 'Khóa Key' : 'Mở khóa Key');
   if (workspaceRoleId && finalWsRole.id !== prevWsRoleId) changes.push(`Đổi Role → ${finalWsRole.name}`);
+  if (wallpaper !== undefined && normalizeKeyWallpaper(target.wallpaper) !== prevWallpaper) {
+    changes.push(`Hình nền 3D → ${normalizeKeyWallpaper(target.wallpaper)}`);
+  }
   if (resetDevices) changes.push('Reset thiết bị');
   if (changes.length > 0) {
     logAuditEvent({
@@ -1453,6 +1487,7 @@ router.put('/admin/keys/:id', requireAdmin, async (req, res) => {
       ...target,
       role: normalizeKeyRole(target.role),
       effect: normalizeKeyEffect(target.effect),
+      wallpaper: isMaster ? normalizeKeyWallpaper(target.wallpaper) : 'none',
       workspaceRoleId: finalWsRole.id,
       workspaceRole: { id: finalWsRole.id, name: finalWsRole.name, color: finalWsRole.color },
       effectiveStatus: getKeyEffectiveStatus(target),

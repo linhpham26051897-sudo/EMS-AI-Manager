@@ -14,6 +14,7 @@ import type {
   ExcelFilterConfig,
   HealthStatus,
   KeyVisualEffect,
+  KeyWallpaperId,
   KpiTargets,
   NotificationPriority,
   OndutyAnalyzeResult,
@@ -430,6 +431,7 @@ export async function adminCreateKeyApi(params: {
   label: string;
   role?: 'user' | 'admin';
   effect?: KeyVisualEffect;
+  wallpaper?: KeyWallpaperId;
   workspaceRoleId?: string;
   customCode?: string;
   prefix?: string;
@@ -451,6 +453,7 @@ export async function adminUpdateKeyApi(
     label?: string;
     role?: 'user' | 'admin';
     effect?: KeyVisualEffect;
+    wallpaper?: KeyWallpaperId;
     workspaceRoleId?: string;
     status?: 'active' | 'revoked';
     expiresAt?: string | null;

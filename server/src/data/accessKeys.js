@@ -146,6 +146,23 @@ export function normalizeKeyEffect(effect) {
   return KEY_EFFECTS.includes(clean) ? clean : 'none';
 }
 
+export const KEY_WALLPAPERS = [
+  'none',
+  'cyber-horizon',
+  'deep-galaxy',
+  'diamond-prism',
+  'quantum-ocean',
+  'sakura-moon',
+  'royal-armillary',
+  'arctic-aurora',
+  'crimson-helix',
+];
+
+export function normalizeKeyWallpaper(wallpaper) {
+  const clean = String(wallpaper || '').trim().toLowerCase();
+  return KEY_WALLPAPERS.includes(clean) ? clean : 'none';
+}
+
 export function getKeyEffectiveStatus(keyObj) {
   if (!keyObj) return 'invalid';
   if (keyObj.status === 'revoked') return 'revoked';
@@ -251,6 +268,7 @@ export async function validateAndUseKey({ code, deviceId, req, action = 'Truy cá
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
       effect: normalizeKeyEffect(keyObj.effect),
+      wallpaper: normalizeKeyWallpaper(keyObj.wallpaper),
       workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },
@@ -333,6 +351,7 @@ export async function verifyUserAccessFromReq(req) {
       label: keyObj.label,
       role: normalizeKeyRole(keyObj.role),
       effect: normalizeKeyEffect(keyObj.effect),
+      wallpaper: normalizeKeyWallpaper(keyObj.wallpaper),
       workspaceRoleId: keyObj.workspaceRoleId || 'default',
       expiresAt: keyObj.expiresAt,
     },

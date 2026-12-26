@@ -54,6 +54,7 @@ import {
   HardDrive,
   ScrollText,
   AlertTriangle,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type {
@@ -64,6 +65,7 @@ import type {
   AuditLogItem,
   CloudStatus,
   KeyVisualEffect,
+  KeyWallpaperId,
   NotificationPriority,
   VideoBucketStatus,
   WorkspaceRoleColor,
@@ -106,12 +108,15 @@ import {
 } from '../services/api';
 import { getRoleSparkleStyle, getRoleTheme, ROLE_COLOR_LIST } from '../utils/roleColors';
 import { getKeyEffectTheme, KEY_EFFECT_LIST } from '../utils/keyEffects';
+import { getKeyWallpaperTheme, KEY_WALLPAPER_LIST } from '../utils/keyWallpapers';
 import { KeyEffectOverlay } from '../components/KeyEffectOverlay';
+import { KeyWallpaperLayer } from '../components/KeyWallpaperLayer';
 
 type AdminTab =
   | 'roles'
   | 'videos'
   | 'create-keys'
+  | 'wallpapers'
   | 'track-keys'
   | 'audit-logs'
   | 'notifications'
@@ -250,6 +255,7 @@ export function AdminPage() {
   const [newKeyLabel, setNewKeyLabel] = useState('');
   const [newKeyRole, setNewKeyRole] = useState<'user' | 'admin'>('user');
   const [newKeyEffect, setNewKeyEffect] = useState<KeyVisualEffect>('none');
+  const [newKeyWallpaper, setNewKeyWallpaper] = useState<KeyWallpaperId>('none');
   const [newKeyWorkspaceRoleId, setNewKeyWorkspaceRoleId] = useState<string>('default');
   const [newKeyCustomCode, setNewKeyCustomCode] = useState('');
   const [newKeyExpiresDate, setNewKeyExpiresDate] = useState(''); // YYYY-MM-DD or '' for forever
@@ -257,6 +263,9 @@ export function AdminPage() {
   const [creatingKey, setCreatingKey] = useState(false);
   const [justCreatedKey, setJustCreatedKey] = useState<AccessKeyItem | null>(null);
   const [previewEffect, setPreviewEffect] = useState<KeyVisualEffect | null>(null);
+  const [previewWallpaper, setPreviewWallpaper] = useState<KeyWallpaperId | null>(null);
+  const [studioSelectedWallpaper, setStudioSelectedWallpaper] =
+    useState<KeyWallpaperId>('cyber-horizon');
 
   // Workspace Roles states
   const [rolesList, setRolesList] = useState<WorkspaceRoleItem[]>([]);
@@ -851,6 +860,26 @@ export function AdminPage() {
     }
   };
 
+  const handleChangeKeyWallpaper = async (item: AccessKeyItem, nextWallpaper: KeyWallpaperId) => {
+    if (authType !== 'master') return;
+    setBusyKeyId(item.id);
+    setKeyError(null);
+    try {
+      await adminUpdateKeyApi(item.id, { wallpaper: nextWallpaper });
+      const wp = getKeyWallpaperTheme(nextWallpaper);
+      showToast(
+        nextWallpaper === 'none'
+          ? `Đã gỡ hình nền 3D khỏi Key "${item.label}".`
+          : `Đã cấp hình nền 3D "${wp.shortLabel}" cho Key "${item.label}"!`
+      );
+      await loadKeys(false);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Không thể cấp hình nền 3D cho Key.');
+    } finally {
+      setBusyKeyId(null);
+    }
+  };
+
   // ==================== NOTIFICATION HANDLERS ====================
   const handleToggleNotifTargetKey = (id: string) => {
     setNotifSelectedKeyIds((prev) =>
@@ -930,6 +959,7 @@ export function AdminPage() {
         label: newKeyLabel.trim(),
         role: newKeyRole,
         effect: newKeyEffect,
+        ...(authType === 'master' ? { wallpaper: newKeyWallpaper } : {}),
         workspaceRoleId: newKeyWorkspaceRoleId || 'default',
         customCode: newKeyCustomCode.trim() || undefined,
         expiresAt: newKeyExpiresDate.trim() || undefined,
@@ -939,6 +969,7 @@ export function AdminPage() {
       setNewKeyLabel('');
       setNewKeyRole('user');
       setNewKeyEffect('none');
+      setNewKeyWallpaper('none');
       setNewKeyCustomCode('');
       showToast(`Đã tạo Key "${res.key.code}" cho ${res.key.label}!`);
       await Promise.all([loadKeys(false), loadRoles(false)]);
@@ -1295,7 +1326,32 @@ export function AdminPage() {
     rolesList.find((r) => r.id === newKeyWorkspaceRoleId) || activeRole || rolesList[0] || null;
 
   return (
-    <div className="min-h-screen bg-[#EEF3FA] p-4 sm:p-6 lg:p-8">
+    <div
+      className={`min-h-screen p-4 sm:p-6 lg:p-8 relative ${
+        previewWallpaper ? 'ems-wallpaper-active' : 'bg-[#EEF3FA]'
+      }`}
+    >
+      {authType === 'master' && previewWallpaper && (
+        <>
+          <KeyWallpaperLayer wallpaper={previewWallpaper} />
+          <div className="fixed bottom-5 right-5 z-[75] flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-[#0B1528]/95 text-white border border-sky-400/35 shadow-2xl text-xs font-bold backdrop-blur-md">
+            <ImageIcon className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>
+              Đang xem thử Hình nền 3D:{' '}
+              <strong className="text-sky-300">
+                {getKeyWallpaperTheme(previewWallpaper).shortLabel}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setPreviewWallpaper(null)}
+              className="ml-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold cursor-pointer"
+            >
+              Tắt xem thử
+            </button>
+          </div>
+        </>
+      )}
       {previewEffect && (
         <>
           <KeyEffectOverlay
@@ -1319,7 +1375,7 @@ export function AdminPage() {
           </div>
         </>
       )}
-      <div className="max-w-6xl mx-auto space-y-6">
+      <div className="relative z-10 max-w-6xl mx-auto space-y-6">
         {/* Admin Banner */}
         <section className="rounded-3xl bg-[#0B1528] text-white p-6 flex flex-wrap items-center justify-between gap-4 shadow-md">
           <div className="flex items-center gap-3.5">
@@ -1424,6 +1480,31 @@ export function AdminPage() {
               {keyStats.total}
             </span>
           </button>
+
+          {authType === 'master' && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('wallpapers');
+                loadKeys(false);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'wallpapers'
+                  ? 'bg-gradient-to-r from-[#0EA5E9] via-[#2563EB] to-[#6366F1] text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <ImageIcon className="w-4 h-4" />
+              Hình nền 3D
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                  activeTab === 'wallpapers' ? 'bg-white/20 text-white' : 'bg-indigo-50 text-indigo-700'
+                }`}
+              >
+                {KEY_WALLPAPER_LIST.length - 1}
+              </span>
+            </button>
+          )}
 
           {authType === 'master' && (
             <button
@@ -2725,6 +2806,68 @@ export function AdminPage() {
                   </div>
                 </div>
 
+                {/* Master-Only 3D Wallpaper Selector inside Create Key form */}
+                {authType === 'master' && (
+                  <div className="rounded-2xl bg-[#F8FBFF] border border-[#DCE6F5] p-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-extrabold text-[#1E293B] flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-sky-600" />
+                        Hình nền 3D Cao Cấp cấp riêng cho Key (Chỉ /admin gốc thấy)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (previewWallpaper) {
+                            setPreviewWallpaper(null);
+                          } else {
+                            const target =
+                              newKeyWallpaper !== 'none' ? newKeyWallpaper : 'cyber-horizon';
+                            setNewKeyWallpaper(target);
+                            setPreviewWallpaper(target);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                          previewWallpaper
+                            ? 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                            : 'bg-sky-50 border-sky-200 text-sky-700 hover:bg-sky-100'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        {previewWallpaper ? 'Tắt xem thử nền 3D' : 'Xem thử nền 3D'}
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {KEY_WALLPAPER_LIST.map((wp) => {
+                        const active = newKeyWallpaper === wp.id;
+                        return (
+                          <button
+                            key={wp.id}
+                            type="button"
+                            onClick={() => {
+                              setNewKeyWallpaper(wp.id);
+                              if (previewWallpaper) {
+                                setPreviewWallpaper(wp.id === 'none' ? null : wp.id);
+                              }
+                            }}
+                            title={wp.subtitle}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                              active
+                                ? 'bg-[#0B1528] text-white border-[#0B1528] ring-2 ring-offset-1 ring-sky-400'
+                                : 'bg-white text-[#334155] border-[#CBD8EC] hover:border-sky-400'
+                            }`}
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: wp.accentHex }}
+                            />
+                            <span>{wp.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {keyError && (
                   <div className="flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
                     <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2829,6 +2972,7 @@ export function AdminPage() {
                         <th className="py-3 px-3">Mã Key</th>
                         <th className="py-3 px-3">Role (Nhóm)</th>
                         <th className="py-3 px-3">Hiệu ứng VIP</th>
+                        {authType === 'master' && <th className="py-3 px-3">Hình nền 3D</th>}
                         <th className="py-3 px-3">Quyền</th>
                         <th className="py-3 px-3">Trạng thái</th>
                         <th className="py-3 px-3">Hạn dùng</th>
@@ -2916,6 +3060,37 @@ export function AdminPage() {
                                 );
                               })()}
                             </td>
+                            {authType === 'master' && (
+                              <td className="py-3.5 px-3">
+                                {(() => {
+                                  const wpTheme = getKeyWallpaperTheme(item.wallpaper);
+                                  return (
+                                    <select
+                                      disabled={busy}
+                                      value={item.wallpaper || 'none'}
+                                      onChange={(e) =>
+                                        handleChangeKeyWallpaper(
+                                          item,
+                                          e.target.value as KeyWallpaperId
+                                        )
+                                      }
+                                      title={`Cấp hình nền 3D cho ${item.label} (chỉ /admin gốc thấy)`}
+                                      className={`px-2.5 py-1 rounded-xl border text-[11px] font-extrabold outline-none cursor-pointer disabled:opacity-50 ${wpTheme.badgeClass}`}
+                                    >
+                                      {KEY_WALLPAPER_LIST.map((wp) => (
+                                        <option
+                                          key={wp.id}
+                                          value={wp.id}
+                                          className="bg-white text-[#0F1B33]"
+                                        >
+                                          {wp.shortLabel}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  );
+                                })()}
+                              </td>
+                            )}
                             <td className="py-3.5 px-3">
                               {isAdminRole ? (
                                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-50 border border-violet-200 text-violet-700 font-extrabold">
@@ -4554,6 +4729,230 @@ export function AdminPage() {
                 <Trash2 className="w-3.5 h-3.5" />
                 {clearing ? 'Đang xóa...' : 'Xóa trắng dữ liệu các ngày'}
               </button>
+            </section>
+          </div>
+        )}
+
+        {/* ==================== TAB: MASTER-ONLY 3D WALLPAPER STUDIO ==================== */}
+        {activeTab === 'wallpapers' && authType === 'master' && (
+          <div className="space-y-6">
+            <section className="ems-wp-glass rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EAF0FA]">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-sky-500 via-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-sky-500/25 shrink-0">
+                    <ImageIcon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-[#0F1B33]">
+                      Kho Hình Nền 3D Cao Cấp (Chỉ /admin gốc thấy &amp; cấp cho Key)
+                    </h3>
+                    <p className="text-xs text-[#64748B]">
+                      8 mẫu nền 3D chuyển động theo chiều sâu chất lượng cao • Kính mờ chuyên nghiệp giữ rõ 100% chữ &amp; số liệu ở cả Sáng và Tối
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {previewWallpaper && (
+                    <button
+                      type="button"
+                      onClick={() => setPreviewWallpaper(null)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-extrabold cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" /> Tắt xem thử toàn màn hình
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Live 3D Animated Gallery Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {KEY_WALLPAPER_LIST.filter((wp) => wp.id !== 'none').map((wp) => {
+                  const isSelected = studioSelectedWallpaper === wp.id;
+                  const isPreviewing = previewWallpaper === wp.id;
+                  const assignedCount = keysList.filter(
+                    (k) => (k.wallpaper || 'none') === wp.id
+                  ).length;
+
+                  return (
+                    <div
+                      key={wp.id}
+                      onClick={() => setStudioSelectedWallpaper(wp.id)}
+                      className={`group rounded-2xl overflow-hidden border transition cursor-pointer flex flex-col justify-between bg-[#081022] ${
+                        isSelected
+                          ? 'border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-500/15'
+                          : 'border-[#CBD8EC] hover:border-sky-400/70'
+                      }`}
+                    >
+                      {/* Live 3D Mini Canvas Viewport */}
+                      <div className={`relative h-36 overflow-hidden bg-gradient-to-br ${wp.previewGradient}`}>
+                        <KeyWallpaperLayer wallpaper={wp.id} contained forceDark />
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#081022] via-transparent to-transparent pointer-events-none" />
+                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-[10px] font-extrabold text-sky-200">
+                            {wp.tag}
+                          </span>
+                        </div>
+                        {assignedCount > 0 && (
+                          <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-emerald-500/90 text-white text-[10px] font-extrabold shadow-xs">
+                            {assignedCount} Key
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Card Info & Quick Preview */}
+                      <div className="p-3.5 space-y-2.5 bg-[#0B1528] text-white flex-1 flex flex-col justify-between">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-xs font-extrabold text-white truncate">
+                              {wp.shortLabel}
+                            </p>
+                            {isSelected && (
+                              <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed mt-1 line-clamp-2">
+                            {wp.subtitle}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStudioSelectedWallpaper(wp.id);
+                            setPreviewWallpaper(isPreviewing ? null : wp.id);
+                          }}
+                          className={`w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                            isPreviewing
+                              ? 'bg-rose-500/25 border border-rose-400/50 text-rose-200 hover:bg-rose-500/35'
+                              : 'bg-white/10 hover:bg-sky-500/30 border border-white/15 text-sky-100'
+                          }`}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          {isPreviewing ? 'Đang xem thử (Tắt)' : 'Xem thử toàn màn hình'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 1-Click Assign Selected 3D Wallpaper to Any Key */}
+            <section className="ems-wp-glass rounded-3xl bg-white border border-[#DCE6F5] shadow-xs p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EAF0FA]">
+                <div>
+                  <h3 className="text-base font-extrabold text-[#0F1B33] flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-[#2563EB]" />
+                    Cấp Hình nền 3D cho từng Key ({keysList.length} Key)
+                  </h3>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    Đang chọn mẫu:{' '}
+                    <strong className="text-[#1D4ED8]">
+                      {getKeyWallpaperTheme(studioSelectedWallpaper).label}
+                    </strong>{' '}
+                    — bấm nút &quot;Cấp mẫu này&quot; hoặc chọn trực tiếp ở từng Key bên dưới
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingKeys}
+                  onClick={() => loadKeys(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#CBD8EC] hover:bg-[#F8FBFF] text-xs font-bold text-[#334155] cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingKeys ? 'animate-spin' : ''}`} /> Làm mới
+                </button>
+              </div>
+
+              {keysList.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-[#CBD8EC] bg-[#F8FBFF] p-8 text-center text-xs text-[#64748B]">
+                  Chưa có Key nào — hãy sang tab <strong>Tạo &amp; Cấp Key</strong> để tạo Key trước.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {keysList.map((item) => {
+                    const busy = busyKeyId === item.id;
+                    const curWp = getKeyWallpaperTheme(item.wallpaper);
+                    const hasThisSelected = (item.wallpaper || 'none') === studioSelectedWallpaper;
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl border border-[#DCE6F5] bg-[#F8FBFF] p-4 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-extrabold text-[#0F1B33] truncate">
+                              {item.label}
+                            </span>
+                            <span className="font-mono text-[11px] font-bold text-[#64748B]">
+                              {item.code}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${curWp.badgeClass}`}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full"
+                                style={{ backgroundColor: curWp.accentHex }}
+                              />
+                              {curWp.shortLabel}
+                            </span>
+                            {item.workspaceRole?.name && (
+                              <span className="text-[10px] font-bold text-[#64748B]">
+                                • Role: {item.workspaceRole.name}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <select
+                            disabled={busy}
+                            value={item.wallpaper || 'none'}
+                            onChange={(e) =>
+                              handleChangeKeyWallpaper(item, e.target.value as KeyWallpaperId)
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD8EC] text-xs font-bold text-[#0F1B33] outline-none cursor-pointer disabled:opacity-50"
+                          >
+                            {KEY_WALLPAPER_LIST.map((wp) => (
+                              <option key={wp.id} value={wp.id}>
+                                {wp.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={busy || hasThisSelected}
+                            onClick={() => handleChangeKeyWallpaper(item, studioSelectedWallpaper)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer disabled:opacity-50 ${
+                              hasThisSelected
+                                ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+                                : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
+                            }`}
+                          >
+                            {hasThisSelected ? 'Đang dùng' : 'Cấp mẫu này'}
+                          </button>
+
+                          {(item.wallpaper || 'none') !== 'none' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleChangeKeyWallpaper(item, 'none')}
+                              title="Gỡ hình nền 3D về mặc định"
+                              className="p-1.5 rounded-xl bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 cursor-pointer disabled:opacity-50"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           </div>
         )}

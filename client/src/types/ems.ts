@@ -62,6 +62,16 @@ export interface CloudStatus {
 
 export type WorkspaceRoleColor = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose' | 'cyan';
 export type KeyVisualEffect = 'none' | 'aurora' | 'gold' | 'sakura' | 'neon' | 'snow' | 'flame';
+export type KeyWallpaperId =
+  | 'none'
+  | 'cyber-horizon'
+  | 'deep-galaxy'
+  | 'diamond-prism'
+  | 'quantum-ocean'
+  | 'sakura-moon'
+  | 'royal-armillary'
+  | 'arctic-aurora'
+  | 'crimson-helix';
 
 export interface KpiTargets {
   dailyCases: number;
@@ -185,6 +195,7 @@ export interface AccessKeyItem {
   label: string;
   role: 'user' | 'admin';
   effect?: KeyVisualEffect;
+  wallpaper?: KeyWallpaperId;
   workspaceRoleId?: string;
   workspaceRole?: { id: string; name: string; color: WorkspaceRoleColor };
   status: 'active' | 'revoked';
@@ -224,6 +235,7 @@ export interface UserAccessStatus {
     label: string;
     role?: 'user' | 'admin';
     effect?: KeyVisualEffect;
+    wallpaper?: KeyWallpaperId;
     workspaceRoleId?: string;
     workspaceRole?: WorkspaceRoleItem;
     expiresAt: string | null;

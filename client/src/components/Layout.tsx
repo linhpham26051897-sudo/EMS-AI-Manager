@@ -32,7 +32,7 @@ import {
 import { useEmsData } from '../context/EmsDataContext';
 import { getRoleSparkleStyle, getRoleTheme } from '../utils/roleColors';
 import { getKeyEffectTheme } from '../utils/keyEffects';
-import type { KeyVisualEffect, UserNotificationItem } from '../types/ems';
+import type { KeyVisualEffect, KeyWallpaperId, UserNotificationItem } from '../types/ems';
 import {
   accessKeyLogoutApi,
   adminSessionApi,
@@ -44,6 +44,7 @@ import {
 import { formatDateVn } from '../utils/format';
 import { ApiKeyModal } from './ApiKeyModal';
 import { KeyEffectOverlay } from './KeyEffectOverlay';
+import { KeyWallpaperLayer } from './KeyWallpaperLayer';
 import { UserInboxDrawer } from './UserInboxDrawer';
 
 function EmsCrest() {
@@ -152,6 +153,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
   const [userKeyLabel, setUserKeyLabel] = useState<string | null>(null);
   const [userKeyEffect, setUserKeyEffect] = useState<KeyVisualEffect>('none');
+  const [userKeyWallpaper, setUserKeyWallpaper] = useState<KeyWallpaperId>('none');
   const [inboxOpen, setInboxOpen] = useState(false);
   const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -194,10 +196,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
         setUserKeyEffect(
           res.role === 'key' && res.keyInfo?.effect ? res.keyInfo.effect : 'none'
         );
+        setUserKeyWallpaper(
+          res.role === 'key' && res.keyInfo?.wallpaper ? res.keyInfo.wallpaper : 'none'
+        );
       })
       .catch(() => {
         setUserKeyLabel(null);
         setUserKeyEffect('none');
+        setUserKeyWallpaper('none');
       });
     loadInbox(false);
   }, [location.pathname, loadInbox]);
@@ -529,15 +535,18 @@ export function Layout({ children }: { children: React.ReactNode }) {
     </div>
   );
 
+  const hasWallpaper = userKeyWallpaper !== 'none';
+
   return (
-    <div className="min-h-screen bg-[#EEF3FA] flex">
+    <div className={`min-h-screen flex relative ${hasWallpaper ? 'ems-wallpaper-active' : 'bg-[#EEF3FA]'}`}>
+      <KeyWallpaperLayer wallpaper={userKeyWallpaper} />
       <KeyEffectOverlay
         effect={userKeyEffect}
         roleColor={activeRole?.color || null}
         showRoleFrame={Boolean(activeRole)}
       />
       {/* Desktop Fixed Dark-Navy Executive Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0B1528] text-white p-5 border-r border-slate-800/80 sticky top-0 h-screen">
+      <aside className="relative z-20 hidden lg:flex lg:flex-col w-64 shrink-0 bg-[#0B1528] text-white p-5 border-r border-slate-800/80 sticky top-0 h-screen">
         {sidebarContent}
       </aside>
 
@@ -561,7 +570,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Main Workspace */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="relative z-10 flex-1 flex flex-col min-w-0">
         {/* Clean Modern Header — NO Ngân sách tuần */}
         <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-[#E2EAF5] px-4 sm:px-7 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
