@@ -148,13 +148,19 @@ export function normalizeKeyEffect(effect) {
 
 export const KEY_WALLPAPERS = [
   'none',
+  'crystal-hearts',
   'cyber-horizon',
   'deep-galaxy',
+  'black-hole',
   'diamond-prism',
+  'neon-butterfly',
   'quantum-ocean',
   'sakura-moon',
   'royal-armillary',
+  'phoenix-wings',
   'arctic-aurora',
+  'jellyfish-abyss',
+  'emerald-matrix',
   'crimson-helix',
 ];
 

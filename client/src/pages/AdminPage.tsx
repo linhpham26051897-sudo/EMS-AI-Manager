@@ -4747,7 +4747,7 @@ export function AdminPage() {
                       Kho Hình Nền 3D Cao Cấp (Chỉ /admin gốc thấy &amp; cấp cho Key)
                     </h3>
                     <p className="text-xs text-[#64748B]">
-                      8 mẫu nền 3D chuyển động theo chiều sâu chất lượng cao • Kính mờ chuyên nghiệp giữ rõ 100% chữ &amp; số liệu ở cả Sáng và Tối
+                      {KEY_WALLPAPER_LIST.length - 1} mẫu nền 3D chuyển động theo chiều sâu chất lượng cao • Kính mờ chuyên nghiệp giữ rõ 100% chữ &amp; số liệu ở cả Sáng và Tối
                     </p>
                   </div>
                 </div>

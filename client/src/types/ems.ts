@@ -64,13 +64,19 @@ export type WorkspaceRoleColor = 'blue' | 'emerald' | 'violet' | 'amber' | 'rose
 export type KeyVisualEffect = 'none' | 'aurora' | 'gold' | 'sakura' | 'neon' | 'snow' | 'flame';
 export type KeyWallpaperId =
   | 'none'
+  | 'crystal-hearts'
   | 'cyber-horizon'
   | 'deep-galaxy'
+  | 'black-hole'
   | 'diamond-prism'
+  | 'neon-butterfly'
   | 'quantum-ocean'
   | 'sakura-moon'
   | 'royal-armillary'
+  | 'phoenix-wings'
   | 'arctic-aurora'
+  | 'jellyfish-abyss'
+  | 'emerald-matrix'
   | 'crimson-helix';
 
 export interface KpiTargets {

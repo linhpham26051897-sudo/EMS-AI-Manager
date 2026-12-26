@@ -214,6 +214,99 @@ export function KeyWallpaperLayer({
       phase: Math.random() * Math.PI * 2,
     }));
 
+    // 6. Crystal Hearts 3D: sculpted 3D parametric heart shell + floating mini 3D hearts
+    const heartShellPts = Array.from({ length: Math.round(280 * density) }, (_, i) => {
+      const u = (i / Math.max(1, Math.round(280 * density))) * Math.PI * 2 + Math.random() * 0.18;
+      const layer = (Math.random() - 0.5) * 2; // -1..1 thickness
+      const radialScale = Math.sqrt(Math.max(0.08, 1 - layer * layer * 0.78));
+      const hx = (16 * Math.pow(Math.sin(u), 3)) / 18;
+      const hy = -(13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u)) / 18;
+      const hz = layer * 0.36 * (0.45 + 0.55 * Math.abs(Math.sin(u)));
+      return {
+        x: hx * radialScale,
+        y: hy * radialScale,
+        z: hz,
+        size: 1.2 + Math.random() * 2.1,
+        hue: Math.random() > 0.25 ? 342 + Math.random() * 20 : 35 + Math.random() * 14,
+        twinkle: Math.random() * Math.PI * 2,
+      };
+    });
+    const floatingHearts = Array.from({ length: Math.round(26 * density) + 6 }, () => ({
+      x: Math.random() * 1.2 - 0.1,
+      y: Math.random() * 1.2,
+      z: 0.25 + Math.random() * 1.35,
+      vy: 0.0008 + Math.random() * 0.0014,
+      sway: Math.random() * Math.PI * 2,
+      size: 6 + Math.random() * 12,
+      spin: Math.random() * Math.PI * 2,
+      vspin: (Math.random() - 0.5) * 0.02,
+      hue: Math.random() > 0.3 ? 340 + Math.random() * 22 : 315 + Math.random() * 18,
+    }));
+
+    // 7. Black Hole (Interstellar Gargantua) accretion disk plasma
+    const diskParticles = Array.from({ length: Math.round(320 * density) }, () => {
+      const r = 0.22 + Math.pow(Math.random(), 1.35) * 0.68;
+      return {
+        r,
+        angle: Math.random() * Math.PI * 2,
+        speed: 0.018 / Math.pow(r, 1.15),
+        yOff: (Math.random() - 0.5) * 0.032,
+        size: 0.9 + Math.random() * 2.1,
+        temp: 1 - (r - 0.22) / 0.68, // hotter near event horizon!
+      };
+    });
+
+    // 8. Luminous 3D Butterflies
+    const butterflies = Array.from({ length: Math.round(12 * density) + 4 }, (_, i) => ({
+      x: (Math.random() - 0.5) * 1.4,
+      y: (Math.random() - 0.5) * 0.95,
+      z: 0.3 + Math.random() * 1.2,
+      vx: (Math.random() - 0.5) * 0.004,
+      vy: (Math.random() - 0.5) * 0.003,
+      vz: (Math.random() - 0.5) * 0.003,
+      flapPhase: Math.random() * Math.PI * 2,
+      flapSpeed: 0.14 + Math.random() * 0.08,
+      size: 13 + Math.random() * 14,
+      hue: [285, 195, 325, 250, 175][i % 5],
+    }));
+
+    // 9. Cyber Matrix 3D Rain Streams
+    const matrixCols = Math.round(42 * density) + 14;
+    const matrixGlyphs = '01EMS+アイウエオカキクケコ789XYZ';
+    const matrixStreams = Array.from({ length: matrixCols }, (_, i) => {
+      const depth = 0.25 + Math.random() * 1.45; // smaller = closer & brighter
+      return {
+        xFrac: (i + Math.random() * 0.5) / matrixCols,
+        y: Math.random() * 1.4 - 0.4,
+        depth,
+        speed: (0.0032 + Math.random() * 0.0048) / depth,
+        len: 8 + Math.floor(Math.random() * 11),
+        seed: Math.floor(Math.random() * 9999),
+      };
+    });
+
+    // 10. Phoenix Flame 3D rising embers
+    const embers = Array.from({ length: Math.round(80 * density) }, () => ({
+      x: (Math.random() - 0.5) * 1.4,
+      y: Math.random() * 1.2 - 0.1,
+      z: 0.25 + Math.random() * 1.3,
+      vy: 0.002 + Math.random() * 0.004,
+      sway: Math.random() * Math.PI * 2,
+      size: 1.4 + Math.random() * 2.8,
+      hue: 12 + Math.random() * 34,
+    }));
+
+    // 11. Bioluminescent 3D Deep-Sea Jellyfish
+    const jellies = Array.from({ length: Math.round(6 * density) + 3 }, (_, i) => ({
+      x: ((i % 4) - 1.5) * 0.42 + (Math.random() - 0.5) * 0.15,
+      y: Math.random() * 1.2 - 0.1,
+      z: 0.35 + Math.random() * 1.15,
+      phase: Math.random() * Math.PI * 2,
+      radius: 22 + Math.random() * 20,
+      hue: [185, 295, 205, 330, 165][i % 5],
+      speed: 0.0007 + Math.random() * 0.0009,
+    }));
+
     // 6. Shooting star state
     let meteor = { active: false, x: 0, y: 0, vx: 0, vy: 0, life: 0, cooldown: 90 };
 
@@ -884,6 +977,477 @@ export function KeyWallpaperLayer({
           ctx.arc(nd.x, nd.y, Math.max(1.5, nd.r), 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
+        }
+      }
+
+      // ================= 9. CRYSTAL HEARTS 3D =================
+      else if (wallpaper === 'crystal-hearts') {
+        const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, Math.max(width, height) * 0.85);
+        if (dark) {
+          bg.addColorStop(0, '#360A24');
+          bg.addColorStop(0.5, '#190616');
+          bg.addColorStop(1, '#0A0410');
+        } else {
+          bg.addColorStop(0, '#FFF0F6');
+          bg.addColorStop(0.55, '#FCE7F3');
+          bg.addColorStop(1, '#FFF1F2');
+        }
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Warm rhythmic heartbeat pulse (double-beat lub-dub!)
+        const beatCycle = (t * 1.65) % (Math.PI * 2);
+        const pulse =
+          1 +
+          0.08 * Math.exp(-Math.pow((beatCycle - 0.7) * 3.5, 2)) +
+          0.055 * Math.exp(-Math.pow((beatCycle - 1.5) * 4.0, 2));
+
+        // Central luminous heart aura
+        const aura = ctx.createRadialGradient(cx - mx * 24, cy - my * 20, 8, cx - mx * 24, cy - my * 20, minDim * 0.44 * pulse);
+        aura.addColorStop(0, dark ? 'rgba(244, 63, 94, 0.36)' : 'rgba(244, 63, 94, 0.20)');
+        aura.addColorStop(0.45, dark ? 'rgba(236, 72, 153, 0.14)' : 'rgba(236, 72, 153, 0.09)');
+        aura.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = aura;
+        ctx.fillRect(0, 0, width, height);
+
+        // Helper to draw a crisp 3D-tilted mini heart glyph
+        const drawHeartShape = (x: number, y: number, sz: number, tiltScaleX: number, rotAngle: number, fill: string, glowColor?: string) => {
+          ctx.save();
+          ctx.translate(x, y);
+          ctx.rotate(rotAngle);
+          ctx.scale(Math.max(0.28, Math.abs(tiltScaleX)), 1);
+          ctx.beginPath();
+          ctx.moveTo(0, sz * 0.32);
+          ctx.bezierCurveTo(-sz * 0.95, -sz * 0.35, -sz * 0.55, -sz * 1.05, 0, -sz * 0.42);
+          ctx.bezierCurveTo(sz * 0.55, -sz * 1.05, sz * 0.95, -sz * 0.35, 0, sz * 0.32);
+          ctx.closePath();
+          ctx.fillStyle = fill;
+          if (glowColor && dark) {
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = 10;
+          }
+          ctx.fill();
+          ctx.restore();
+        };
+
+        // Floating 3D background/foreground mini hearts drifting upward
+        for (const fh of floatingHearts) {
+          fh.y -= fh.vy;
+          fh.spin += fh.vspin;
+          if (fh.y < -0.14) {
+            fh.y = 1.14;
+            fh.x = Math.random() * 1.15 - 0.08;
+          }
+          const sc = 1 / (0.45 + fh.z * 0.85);
+          const sx = (fh.x + Math.sin(t * 1.1 + fh.sway) * 0.03) * width - mx * 55 * sc;
+          const sy = fh.y * height - my * 35 * sc;
+          const alpha = (dark ? 0.58 : 0.42) * sc;
+          const fill = `hsla(${fh.hue.toFixed(0)}, 90%, ${dark ? 70 : 56}%, ${alpha.toFixed(3)})`;
+          drawHeartShape(sx, sy, fh.size * sc, Math.cos(fh.spin), Math.sin(fh.sway + t * 0.6) * 0.25, fill, '#FB7185');
+        }
+
+        // Sculpted Rotating 3D Parametric Crystal Heart Shell in Center
+        const rotAngleY = t * 0.55 + mx * 0.55;
+        const rotAngleX = Math.sin(t * 0.35) * 0.16 + my * 0.25;
+        const heartScale = minDim * 0.33 * pulse;
+
+        const projectedHeart = heartShellPts.map((hp) => {
+          const p = rotX(rotY(hp, rotAngleY), rotAngleX);
+          const sc = 2.2 / (2.2 + p.z);
+          return {
+            sx: cx + p.x * heartScale * sc - mx * 26,
+            sy: cy + p.y * heartScale * sc - my * 18,
+            z: p.z,
+            r: Math.max(0.9, hp.size * sc),
+            hue: hp.hue,
+            tw: 0.55 + 0.45 * Math.sin(t * 3 + hp.twinkle),
+          };
+        });
+        projectedHeart.sort((a, b) => b.z - a.z);
+
+        for (const pt of projectedHeart) {
+          const depthAlpha = Math.max(0.2, Math.min(0.95, (0.72 - pt.z * 0.45) * pt.tw));
+          ctx.fillStyle = `hsla(${pt.hue.toFixed(0)}, 95%, ${dark ? 74 : 52}%, ${(depthAlpha * (dark ? 1 : 0.85)).toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, pt.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // ================= 10. BLACK HOLE 3D (INTERSTELLAR GARGANTUA) =================
+      else if (wallpaper === 'black-hole') {
+        const bg = ctx.createRadialGradient(cx, cy, 10, cx, cy, Math.max(width, height) * 0.85);
+        if (dark) {
+          bg.addColorStop(0, '#1C0D06');
+          bg.addColorStop(0.45, '#09060E');
+          bg.addColorStop(1, '#020205');
+        } else {
+          bg.addColorStop(0, '#FFF7ED');
+          bg.addColorStop(0.55, '#FFEDD5');
+          bg.addColorStop(1, '#F8FAFC');
+        }
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Background starfield
+        for (const st of stars) {
+          const sx = cx + st.x * width * 0.55 - mx * 22;
+          const sy = cy + st.y * height * 0.55 - my * 16;
+          ctx.fillStyle = dark ? 'rgba(255,244,230,0.45)' : 'rgba(194,65,12,0.25)';
+          ctx.beginPath();
+          ctx.arc(sx, sy, st.r * 0.75, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const holeX = cx - mx * 28;
+        const holeY = cy - my * 20;
+        const ehR = minDim * 0.145;
+        const tiltX = 1.24 + my * 0.12;
+        const tiltZ = -0.18 + mx * 0.08;
+
+        // Gravitational Lensing Upper & Lower Bent Photon Halo
+        const lensGrad = ctx.createRadialGradient(holeX, holeY, ehR * 0.9, holeX, holeY, ehR * 2.45);
+        lensGrad.addColorStop(0, dark ? 'rgba(255, 237, 213, 0.85)' : 'rgba(234, 88, 12, 0.55)');
+        lensGrad.addColorStop(0.28, dark ? 'rgba(249, 115, 22, 0.45)' : 'rgba(249, 115, 22, 0.25)');
+        lensGrad.addColorStop(0.6, dark ? 'rgba(220, 38, 38, 0.16)' : 'rgba(234, 88, 12, 0.08)');
+        lensGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = lensGrad;
+        ctx.beginPath();
+        ctx.arc(holeX, holeY, ehR * 2.45, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Project 3D accretion disk particles (split back half -> event horizon -> front half!)
+        const backPts: { sx: number; sy: number; r: number; color: string; alpha: number }[] = [];
+        const frontPts: { sx: number; sy: number; r: number; color: string; alpha: number }[] = [];
+
+        for (const dp of diskParticles) {
+          dp.angle += dp.speed;
+          let p: Vec3 = {
+            x: Math.cos(dp.angle) * dp.r,
+            y: dp.yOff,
+            z: Math.sin(dp.angle) * dp.r,
+          };
+          p = rotZ(rotX(p, tiltX), tiltZ);
+          const sc = 2.1 / (2.1 + p.z);
+          const sx = holeX + p.x * minDim * 0.68 * sc;
+          const sy = holeY + p.y * minDim * 0.68 * sc;
+          const hue = 16 + dp.temp * 32;
+          const lum = dark ? 52 + dp.temp * 42 : 42 + dp.temp * 22;
+          const entry = {
+            sx,
+            sy,
+            r: Math.max(0.8, dp.size * sc),
+            color: `hsl(${hue.toFixed(0)}, 98%, ${lum.toFixed(0)}%)`,
+            alpha: Math.max(0.25, Math.min(0.95, (0.65 + dp.temp * 0.35) * sc * (dark ? 1 : 0.78))),
+          };
+          if (p.z > 0) backPts.push(entry);
+          else frontPts.push(entry);
+        }
+
+        for (const pt of backPts) {
+          ctx.globalAlpha = pt.alpha;
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, pt.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // Pitch-Black Event Horizon Core + Thin Razor Photon Ring
+        ctx.save();
+        ctx.fillStyle = dark ? '#020205' : '#1C100B';
+        ctx.beginPath();
+        ctx.arc(holeX, holeY, ehR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = dark ? 'rgba(254, 215, 170, 0.85)' : 'rgba(234, 88, 12, 0.75)';
+        ctx.lineWidth = 2;
+        if (dark) {
+          ctx.shadowColor = '#FB923C';
+          ctx.shadowBlur = 16;
+        }
+        ctx.stroke();
+        ctx.restore();
+
+        // Front half of swirling accretion disk crossing IN FRONT of event horizon!
+        for (const pt of frontPts) {
+          ctx.globalAlpha = pt.alpha;
+          ctx.fillStyle = pt.color;
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, pt.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
+
+      // ================= 11. LUMINOUS 3D BUTTERFLIES =================
+      else if (wallpaper === 'neon-butterfly') {
+        const bg = ctx.createLinearGradient(0, 0, width, height);
+        if (dark) {
+          bg.addColorStop(0, '#07051A');
+          bg.addColorStop(0.5, '#170E3B');
+          bg.addColorStop(1, '#081D36');
+        } else {
+          bg.addColorStop(0, '#F5F3FF');
+          bg.addColorStop(0.5, '#EEF2FF');
+          bg.addColorStop(1, '#ECFEFF');
+        }
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Ambient twilight bokeh
+        for (const st of stars) {
+          const sx = cx + st.x * width * 0.55 - mx * 24;
+          const sy = cy + st.y * height * 0.55 - my * 18;
+          const tw = 0.3 + 0.55 * Math.sin(t * 2.2 + st.phase);
+          ctx.fillStyle = dark
+            ? `hsla(${st.hue}, 85%, 78%, ${(tw * 0.55).toFixed(2)})`
+            : `hsla(${st.hue}, 70%, 52%, ${(tw * 0.25).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, st.r * 1.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Draw each 3D flapping luminous butterfly
+        const sortedBfs = [...butterflies].sort((a, b) => b.z - a.z);
+        for (const bf of sortedBfs) {
+          bf.x += bf.vx + Math.sin(t * 0.9 + bf.flapPhase) * 0.0014;
+          bf.y += bf.vy + Math.cos(t * 1.1 + bf.flapPhase) * 0.0011;
+          bf.z += bf.vz;
+          bf.flapPhase += bf.flapSpeed;
+
+          if (bf.x < -0.78 || bf.x > 0.78) bf.vx *= -1;
+          if (bf.y < -0.56 || bf.y > 0.56) bf.vy *= -1;
+          if (bf.z < 0.28 || bf.z > 1.55) bf.vz *= -1;
+
+          const sc = 1 / (0.45 + bf.z * 0.8);
+          const sx = cx + bf.x * width * 0.58 * sc - mx * 65 * sc;
+          const sy = cy + bf.y * height * 0.58 * sc - my * 45 * sc;
+          const sz = bf.size * sc;
+          const flap = Math.abs(Math.cos(bf.flapPhase)); // 0..1 3D wing foreshortening!
+          const heading = Math.atan2(bf.vy, bf.vx) + Math.PI * 0.5;
+
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.rotate(heading * 0.35);
+
+          const wingAlpha = (dark ? 0.82 : 0.62) * Math.min(1, sc);
+          const cMain = `hsla(${bf.hue}, 92%, ${dark ? 68 : 50}%, ${wingAlpha.toFixed(2)})`;
+          const cEdge = `hsla(${(bf.hue + 40) % 360}, 95%, ${dark ? 82 : 60}%, ${wingAlpha.toFixed(2)})`;
+          if (dark) {
+            ctx.shadowColor = `hsl(${bf.hue}, 95%, 65%)`;
+            ctx.shadowBlur = 14;
+          }
+
+          // Left & Right 3D foreshortened upper + lower wings
+          for (const dir of [-1, 1]) {
+            ctx.save();
+            ctx.scale(dir * Math.max(0.18, flap), 1);
+            // Upper wing
+            ctx.beginPath();
+            ctx.moveTo(0, 0);
+            ctx.bezierCurveTo(sz * 0.9, -sz * 0.95, sz * 1.35, -sz * 0.15, sz * 0.45, sz * 0.12);
+            ctx.closePath();
+            ctx.fillStyle = cMain;
+            ctx.fill();
+            // Lower wing
+            ctx.beginPath();
+            ctx.moveTo(0, sz * 0.08);
+            ctx.bezierCurveTo(sz * 0.85, sz * 0.18, sz * 0.72, sz * 0.92, 0, sz * 0.45);
+            ctx.closePath();
+            ctx.fillStyle = cEdge;
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Luminous body core
+          ctx.fillStyle = dark ? '#FFFFFF' : '#1E1B4B';
+          ctx.beginPath();
+          ctx.ellipse(0, sz * 0.08, Math.max(1.2, sz * 0.08), sz * 0.35, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      // ================= 12. PHOENIX WINGS 3D =================
+      else if (wallpaper === 'phoenix-wings') {
+        const bg = ctx.createRadialGradient(cx, cy * 1.05, 10, cx, cy, Math.max(width, height) * 0.85);
+        if (dark) {
+          bg.addColorStop(0, '#3B0E07');
+          bg.addColorStop(0.5, '#190605');
+          bg.addColorStop(1, '#080304');
+        } else {
+          bg.addColorStop(0, '#FFF7ED');
+          bg.addColorStop(0.55, '#FFEDD5');
+          bg.addColorStop(1, '#FEF2F2');
+        }
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Rising 3D volcanic embers
+        for (const em of embers) {
+          em.y -= em.vy;
+          if (em.y < -0.12) {
+            em.y = 1.12;
+            em.x = (Math.random() - 0.5) * 1.4;
+          }
+          const sc = 1 / (0.4 + em.z * 0.85);
+          const sx = cx + (em.x * width * 0.52 + Math.sin(t * 2 + em.sway) * 24) * sc - mx * 50 * sc;
+          const sy = em.y * height - my * 30 * sc;
+          ctx.fillStyle = `hsla(${em.hue.toFixed(0)}, 98%, ${dark ? 66 : 50}%, ${(0.78 * sc).toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, Math.max(1, em.size * sc), 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Symmetrical Sweeping 3D Flapping Phoenix Flame Wings
+        const wingFlap = Math.sin(t * 1.55) * 0.34;
+        const feathers = contained ? 14 : 22;
+        const span = minDim * 0.48;
+
+        for (const side of [-1, 1]) {
+          for (let f = 0; f < feathers; f++) {
+            const frac = f / (feathers - 1); // 0 inner -> 1 wingtip
+            const featherLen = span * (0.42 + 0.65 * Math.sin(frac * Math.PI * 0.82));
+            const baseAngle = -0.75 + frac * 1.55 + wingFlap * (0.35 + frac * 0.65);
+
+            ctx.beginPath();
+            const steps = 12;
+            for (let s = 0; s <= steps; s++) {
+              const sf = s / steps;
+              const rawX = side * sf * featherLen * Math.cos(baseAngle * 0.45);
+              const rawY = -sf * featherLen * Math.sin(0.65 - frac * 0.95) - Math.sin(sf * Math.PI) * span * 0.14 * (1 - wingFlap * 0.6);
+              const rawZ = Math.sin(wingFlap) * sf * 0.75 + frac * 0.25;
+              const sc = 2.0 / (2.0 + rawZ);
+              const sx = cx + rawX * sc - mx * 34 * sc;
+              const sy = cy + minDim * 0.06 + rawY * sc - my * 22 * sc;
+              if (s === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            }
+
+            const hue = 46 - frac * 34; // gold core -> crimson tips!
+            ctx.strokeStyle = `hsla(${hue.toFixed(0)}, 98%, ${dark ? 62 : 48}%, ${(dark ? 0.52 : 0.38).toFixed(2)})`;
+            ctx.lineWidth = (1 - frac * 0.55) * (contained ? 2.0 : 2.8);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // ================= 13. BIOLUMINESCENT JELLYFISH 3D =================
+      else if (wallpaper === 'jellyfish-abyss') {
+        const bg = ctx.createLinearGradient(0, 0, 0, height);
+        if (dark) {
+          bg.addColorStop(0, '#020B1A');
+          bg.addColorStop(0.55, '#061D36');
+          bg.addColorStop(1, '#080E29');
+        } else {
+          bg.addColorStop(0, '#ECFEFF');
+          bg.addColorStop(0.55, '#E0F2FE');
+          bg.addColorStop(1, '#EEF2FF');
+        }
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Plankton particles
+        for (const st of stars) {
+          const sx = cx + st.x * width * 0.55 - mx * 25;
+          const sy = ((cy + st.y * height * 0.55 - t * 14) % (height + 40) + height + 40) % (height + 40) - 20;
+          ctx.fillStyle = dark ? 'rgba(45, 212, 191, 0.38)' : 'rgba(13, 148, 136, 0.22)';
+          ctx.beginPath();
+          ctx.arc(sx, sy, st.r * 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const sortedJellies = [...jellies].sort((a, b) => b.z - a.z);
+        for (const jf of sortedJellies) {
+          const pulse = Math.sin(t * 2.1 + jf.phase);
+          jf.y -= jf.speed * (1.25 + pulse * 0.55);
+          if (jf.y < -0.25) {
+            jf.y = 1.25;
+            jf.x = (Math.random() - 0.5) * 1.25;
+          }
+          const sc = 1 / (0.45 + jf.z * 0.82);
+          const sx = cx + (jf.x * width * 0.52 + Math.sin(t * 0.7 + jf.phase) * 20) * sc - mx * 55 * sc;
+          const sy = jf.y * height - my * 35 * sc;
+          const rx = jf.radius * sc * (1 + pulse * 0.14);
+          const ry = jf.radius * 0.72 * sc * (1 - pulse * 0.1);
+
+          // Flowing 3D sinusoidal tentacles
+          const tentCount = contained ? 5 : 7;
+          for (let k = 0; k < tentCount; k++) {
+            const kFrac = k / (tentCount - 1) - 0.5;
+            const startX = sx + kFrac * rx * 1.35;
+            ctx.beginPath();
+            ctx.moveTo(startX, sy + ry * 0.1);
+            for (let seg = 1; seg <= 10; seg++) {
+              const sf = seg / 10;
+              const txp = startX + Math.sin(t * 2.4 + jf.phase + seg * 0.55 + k) * rx * 0.35 * sf;
+              const typ = sy + ry * 0.1 + sf * rx * 2.6;
+              ctx.lineTo(txp, typ);
+            }
+            ctx.strokeStyle = `hsla(${jf.hue}, 90%, ${dark ? 70 : 48}%, ${(0.42 * sc).toFixed(2)})`;
+            ctx.lineWidth = Math.max(0.8, 1.3 * sc);
+            ctx.stroke();
+          }
+
+          // Translucent 3D Dome Bell with glowing ribs
+          ctx.save();
+          const bellGrad = ctx.createRadialGradient(sx, sy - ry * 0.35, 2, sx, sy, rx * 1.15);
+          bellGrad.addColorStop(0, `hsla(${jf.hue}, 95%, ${dark ? 84 : 62}%, ${(0.68 * sc).toFixed(2)})`);
+          bellGrad.addColorStop(0.65, `hsla(${jf.hue}, 88%, ${dark ? 58 : 48}%, ${(0.36 * sc).toFixed(2)})`);
+          bellGrad.addColorStop(1, `hsla(${jf.hue}, 88%, 50%, 0.06)`);
+          ctx.fillStyle = bellGrad;
+          ctx.beginPath();
+          ctx.ellipse(sx, sy, rx, ry, 0, Math.PI, Math.PI * 2);
+          ctx.quadraticCurveTo(sx, sy + ry * 0.3, sx - rx, sy);
+          ctx.fill();
+          ctx.strokeStyle = `hsla(${jf.hue}, 95%, ${dark ? 82 : 45}%, ${(0.62 * sc).toFixed(2)})`;
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // ================= 14. CYBER MATRIX RAIN 3D =================
+      else if (wallpaper === 'emerald-matrix') {
+        ctx.fillStyle = dark ? '#020B08' : '#ECFDF5';
+        ctx.fillRect(0, 0, width, height);
+
+        // Subtle emerald depth radial glow
+        const mg = ctx.createRadialGradient(cx, cy, 10, cx, cy, minDim * 0.72);
+        mg.addColorStop(0, dark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 185, 129, 0.12)');
+        mg.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = mg;
+        ctx.fillRect(0, 0, width, height);
+
+        ctx.textAlign = 'center';
+        const sortedStreams = [...matrixStreams].sort((a, b) => b.depth - a.depth);
+        for (const ms of sortedStreams) {
+          ms.y += ms.speed;
+          if (ms.y - ms.len * 0.045 > 1.1) {
+            ms.y = -0.05 - Math.random() * 0.3;
+          }
+          const sc = 1 / (0.35 + ms.depth * 0.85);
+          const fontSize = Math.max(9, Math.round(13.5 * sc));
+          const sx = ms.xFrac * width - mx * 52 * sc;
+          const headY = ms.y * height;
+          ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+
+          for (let k = 0; k < ms.len; k++) {
+            const gy = headY - k * (fontSize + 2);
+            if (gy < -fontSize || gy > height + fontSize) continue;
+            const chIdx = (ms.seed + k * 7 + Math.floor(t * 6 + k)) % matrixGlyphs.length;
+            const fade = (1 - k / ms.len) * Math.min(1, sc);
+            if (k === 0) {
+              ctx.fillStyle = dark
+                ? `rgba(209, 250, 229, ${(0.95 * Math.min(1, sc)).toFixed(2)})`
+                : `rgba(6, 95, 70, ${(0.88 * Math.min(1, sc)).toFixed(2)})`;
+            } else {
+              ctx.fillStyle = dark
+                ? `rgba(16, 185, 129, ${(fade * 0.72).toFixed(2)})`
+                : `rgba(5, 150, 105, ${(fade * 0.48).toFixed(2)})`;
+            }
+            ctx.fillText(matrixGlyphs[chIdx], sx, gy);
+          }
         }
       }
 
