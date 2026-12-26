@@ -72,6 +72,11 @@ const PRESET_EMS_RANKS = [
 
 const CUSTOM_RANK_SENTINEL = '__custom_rank__';
 
+function isRankEligibleForTimeRanking(chucVu: string): boolean {
+  const n = normOndutyName(chucVu);
+  return n === 'bac si' || n === 'thuc tap';
+}
+
 export function TimeOnlinePage() {
   const { activeRole, apiKey, model, setSettingsOpen, showToast } = useEmsData();
 
@@ -501,8 +506,8 @@ export function TimeOnlinePage() {
     };
   }, [effectiveDaysMap, rankRange, activeDate, customFrom, customTo]);
 
-  // Aggregate & Rank from HIGH to LOW!
-  const rankedRows: RankedOndutyRow[] = useMemo(() => {
+  // Aggregate & Rank from HIGH to LOW (STRICTLY ONLY "Bác Sĩ" & "Thực Tập")!
+  const { rankedRows, excludedRankCount } = useMemo(() => {
     const acc = new Map<
       string,
       {
@@ -536,8 +541,8 @@ export function TimeOnlinePage() {
           };
           acc.set(key, item);
         } else {
-          if (!item.maHieu && e.maHieu) item.maHieu = e.maHieu;
-          if (!item.chucVu && e.chucVu) item.chucVu = e.chucVu;
+          if (e.maHieu) item.maHieu = e.maHieu;
+          if (e.chucVu) item.chucVu = e.chucVu;
           if (e.stt && e.stt < item.stt) item.stt = e.stt;
         }
         const parsed = parseOndutyTime(e.timeStr);
@@ -551,11 +556,15 @@ export function TimeOnlinePage() {
       }
     }
 
-    const sorted = Array.from(acc.values()).sort(
+    const allAggregated = Array.from(acc.values());
+    const eligible = allAggregated.filter((item) => isRankEligibleForTimeRanking(item.chucVu));
+    const excludedCount = allAggregated.length - eligible.length;
+
+    const sorted = eligible.sort(
       (a, b) => b.totalSeconds - a.totalSeconds || b.activeDays - a.activeDays || a.stt - b.stt
     );
 
-    return sorted.map((item, idx) => ({
+    const rows: RankedOndutyRow[] = sorted.map((item, idx) => ({
       rank: idx + 1,
       stt: item.stt,
       maHieu: item.maHieu,
@@ -567,6 +576,8 @@ export function TimeOnlinePage() {
       avgSecondsPerDay: item.activeDays > 0 ? Math.round(item.totalSeconds / item.activeDays) : 0,
       timeStr: formatSecondsHms(item.totalSeconds, item.totalSeconds === 0),
     }));
+
+    return { rankedRows: rows, excludedRankCount: excludedCount };
   }, [rankingDates, effectiveDaysMap]);
 
   const filteredEntries = useMemo(() => {
@@ -1164,7 +1175,15 @@ export function TimeOnlinePage() {
                   Bảng Xếp Hạng Time Online (Từ Cao → Thấp)
                 </h3>
                 <p className="text-xs text-[#64748B]">
-                  Phạm vi: <strong>{rankingPeriodLabel}</strong> • {rankedRows.length} nhân sự
+                  Phạm vi: <strong>{rankingPeriodLabel}</strong> • {rankedRows.length} nhân sự{' '}
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold ml-1">
+                    Chỉ tính Bác Sĩ &amp; Thực Tập
+                  </span>
+                  {excludedRankCount > 0 && (
+                    <span className="text-[#94A3B8] ml-1.5">
+                      (đã ẩn {excludedRankCount} chức vụ cao hơn / khác)
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
