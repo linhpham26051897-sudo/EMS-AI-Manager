@@ -161,6 +161,7 @@ export async function adminCreateRoleApi(params: {
   description?: string;
   color?: WorkspaceRoleColor;
   discordWebhookUrl?: string;
+  discordTimeWebhookUrl?: string;
 }): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles`, {
     method: 'POST',
@@ -178,6 +179,7 @@ export async function adminUpdateRoleApi(
     description?: string;
     color?: WorkspaceRoleColor;
     discordWebhookUrl?: string;
+    discordTimeWebhookUrl?: string;
   }
 ): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
@@ -1376,6 +1378,7 @@ export async function sendDiscordReportApi(params: {
   content?: string;
   color?: number;
   plainText?: string;
+  channel?: 'duty' | 'time';
 }): Promise<{ ok: boolean }> {
   const res = await fetch(`${API_BASE}/discord/send`, {
     method: 'POST',

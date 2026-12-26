@@ -680,8 +680,9 @@ export function TimeOnlinePage() {
         title: `⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${rankingPeriodLabel}`,
         content,
         color: 0x0ea5e9,
+        channel: 'time',
       });
-      showToast(`Đã gửi BXH Time Online (${rankingPeriodLabel}) lên Discord thành công!`);
+      showToast(`Đã gửi BXH Time Online (${rankingPeriodLabel}) vào kênh Discord Time Online thành công!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Không thể gửi lên Discord.');
     } finally {

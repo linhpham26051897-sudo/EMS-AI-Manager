@@ -36,6 +36,7 @@ export function toPublicRole(role) {
     color: sanitizeRoleColor(role.color),
     isDefault: Boolean(role.isDefault),
     hasDiscordWebhook: Boolean(role.discordWebhookUrl),
+    hasDiscordTimeWebhook: Boolean(role.discordTimeWebhookUrl),
     createdAt: role.createdAt || '',
   };
 }
@@ -54,6 +55,7 @@ function createDefaultRole() {
     description: 'Nhóm dữ liệu chính hiện có của hệ thống',
     color: 'blue',
     discordWebhookUrl: '',
+    discordTimeWebhookUrl: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -68,6 +70,7 @@ function ensureDefaultRole(rolesList) {
     description: String(r.description || '').trim().slice(0, 200),
     color: sanitizeRoleColor(r.color),
     discordWebhookUrl: sanitizeDiscordWebhookUrl(r.discordWebhookUrl),
+    discordTimeWebhookUrl: sanitizeDiscordWebhookUrl(r.discordTimeWebhookUrl),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

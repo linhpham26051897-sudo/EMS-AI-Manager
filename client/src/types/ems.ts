@@ -87,6 +87,8 @@ export interface WorkspaceRoleItem {
   isDefault: boolean;
   discordWebhookUrl?: string;
   hasDiscordWebhook?: boolean;
+  discordTimeWebhookUrl?: string;
+  hasDiscordTimeWebhook?: boolean;
   createdAt: string;
   keyCount?: number;
   onlineCount?: number;

@@ -242,6 +242,7 @@ function buildClientDbResponse(req, db) {
       color: 'blue',
       isDefault: true,
       discordWebhookUrl: '',
+      discordTimeWebhookUrl: '',
     }
   );
   const rolesPublic = (req.rolesStore?.roles || [req.effectiveRole]).map(toPublicRole).filter(Boolean);
@@ -739,6 +740,7 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
       return {
         ...r,
         hasDiscordWebhook: Boolean(r.discordWebhookUrl),
+        hasDiscordTimeWebhook: Boolean(r.discordTimeWebhookUrl),
         keyCount: members.length,
         onlineCount: members.filter((m) => m.isOnline).length,
         members,
@@ -752,7 +754,13 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
 });
 
 router.post('/admin/roles', requireAdmin, async (req, res) => {
-  const { name = '', description = '', color = 'emerald', discordWebhookUrl = '' } = req.body || {};
+  const {
+    name = '',
+    description = '',
+    color = 'emerald',
+    discordWebhookUrl = '',
+    discordTimeWebhookUrl = '',
+  } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 60);
   if (!cleanName) {
     return res.status(400).json({ error: 'Vui lòng nhập tên Role (nhóm dữ liệu).' });
@@ -761,7 +769,14 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
   const cleanWebhook = sanitizeDiscordWebhookUrl(rawWebhook);
   if (rawWebhook && !cleanWebhook) {
     return res.status(400).json({
-      error: 'Link Discord Webhook không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+      error: 'Link Discord Webhook (Lịch trực) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+    });
+  }
+  const rawTimeWebhook = String(discordTimeWebhookUrl || '').trim();
+  const cleanTimeWebhook = sanitizeDiscordWebhookUrl(rawTimeWebhook);
+  if (rawTimeWebhook && !cleanTimeWebhook) {
+    return res.status(400).json({
+      error: 'Link Discord Webhook (Time Online & BXH) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
     });
   }
 
@@ -776,6 +791,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     description: String(description || '').trim().slice(0, 200),
     color: sanitizeRoleColor(color),
     discordWebhookUrl: cleanWebhook,
+    discordTimeWebhookUrl: cleanTimeWebhook,
     isDefault: false,
     createdAt: new Date().toISOString(),
   };
@@ -796,6 +812,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     role: {
       ...newRole,
       hasDiscordWebhook: Boolean(newRole.discordWebhookUrl),
+      hasDiscordTimeWebhook: Boolean(newRole.discordTimeWebhookUrl),
       keyCount: 0,
       onlineCount: 0,
       members: [],
@@ -807,7 +824,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
 
 router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { name, description, color, discordWebhookUrl } = req.body || {};
+  const { name, description, color, discordWebhookUrl, discordTimeWebhookUrl } = req.body || {};
   const rolesStore = await getRolesStore();
   const target = rolesStore.roles.find((r) => r.id === id);
   if (!target) {
@@ -839,16 +856,30 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     const cleanWebhook = sanitizeDiscordWebhookUrl(rawWebhook);
     if (rawWebhook && !cleanWebhook) {
       return res.status(400).json({
-        error: 'Link Discord Webhook không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+        error: 'Link Discord Webhook (Lịch trực) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
       });
     }
     target.discordWebhookUrl = cleanWebhook;
+  }
+  if (discordTimeWebhookUrl !== undefined) {
+    const rawTimeWebhook = String(discordTimeWebhookUrl || '').trim();
+    const cleanTimeWebhook = sanitizeDiscordWebhookUrl(rawTimeWebhook);
+    if (rawTimeWebhook && !cleanTimeWebhook) {
+      return res.status(400).json({
+        error: 'Link Discord Webhook (Time Online & BXH) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+      });
+    }
+    target.discordTimeWebhookUrl = cleanTimeWebhook;
   }
 
   await saveRolesStore(rolesStore);
   res.json({
     ok: true,
-    role: { ...target, hasDiscordWebhook: Boolean(target.discordWebhookUrl) },
+    role: {
+      ...target,
+      hasDiscordWebhook: Boolean(target.discordWebhookUrl),
+      hasDiscordTimeWebhook: Boolean(target.discordTimeWebhookUrl),
+    },
   });
 });
 
@@ -3220,18 +3251,29 @@ router.post('/onduty/sync-from-performance', requireUserOrAdmin, async (req, res
   }
 });
 
-// ================= DISCORD WEBHOOK REPORT SENDER (PER ROLE) =================
+// ================= DISCORD WEBHOOK REPORT SENDER (PER ROLE & SEPARATE CHANNELS) =================
 router.post('/discord/send', requireUserOrAdmin, async (req, res) => {
   try {
     const role = req.effectiveRole;
-    const webhookUrl = sanitizeDiscordWebhookUrl(role?.discordWebhookUrl || '');
+    const {
+      title = '',
+      content = '',
+      color = 0x2563eb,
+      plainText = '',
+      channel = 'duty',
+    } = req.body || {};
+    const isTimeChannel = channel === 'time';
+    const webhookUrl = sanitizeDiscordWebhookUrl(
+      isTimeChannel ? role?.discordTimeWebhookUrl || '' : role?.discordWebhookUrl || ''
+    );
     if (!webhookUrl) {
       return res.status(400).json({
-        error: `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook. Hãy nhờ Admin vào /admin → Quản lý Role → Sửa Role để dán link Discord Webhook nhé!`,
+        error: isTimeChannel
+          ? `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook riêng cho kênh Time Online & BXH. Hãy vào /admin → Quản lý Role → Sửa Role để dán link Webhook kênh Time Online (tách riêng với Lịch trực) nhé!`
+          : `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook cho kênh Lịch trực. Hãy nhờ Admin vào /admin → Quản lý Role → Sửa Role để dán link Discord Webhook nhé!`,
       });
     }
 
-    const { title = '', content = '', color = 0x2563eb, plainText = '' } = req.body || {};
     const cleanTitle = String(title || '').trim().slice(0, 240);
     const cleanContent = String(content || '').trim();
     const cleanPlain = String(plainText || '').trim();

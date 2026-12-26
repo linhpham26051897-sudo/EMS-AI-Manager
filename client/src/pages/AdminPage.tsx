@@ -266,12 +266,14 @@ export function AdminPage() {
   const [newRoleDesc, setNewRoleDesc] = useState('');
   const [newRoleColor, setNewRoleColor] = useState<WorkspaceRoleColor>('emerald');
   const [newRoleWebhook, setNewRoleWebhook] = useState('');
+  const [newRoleTimeWebhook, setNewRoleTimeWebhook] = useState('');
   const [creatingRole, setCreatingRole] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
   const [editRoleDesc, setEditRoleDesc] = useState('');
   const [editRoleColor, setEditRoleColor] = useState<WorkspaceRoleColor>('blue');
   const [editRoleWebhook, setEditRoleWebhook] = useState('');
+  const [editRoleTimeWebhook, setEditRoleTimeWebhook] = useState('');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
   // Admin Video Vault states (organized by Role)
@@ -735,10 +737,12 @@ export function AdminPage() {
         description: newRoleDesc.trim(),
         color: newRoleColor,
         discordWebhookUrl: newRoleWebhook.trim(),
+        discordTimeWebhookUrl: newRoleTimeWebhook.trim(),
       });
       setNewRoleName('');
       setNewRoleDesc('');
       setNewRoleWebhook('');
+      setNewRoleTimeWebhook('');
       showToast(`Đã tạo Role "${res.role.name}" thành công!`);
       await Promise.all([loadRoles(false), refresh()]);
     } catch (err) {
@@ -754,6 +758,7 @@ export function AdminPage() {
     setEditRoleDesc(role.description || '');
     setEditRoleColor(role.color || 'blue');
     setEditRoleWebhook(role.discordWebhookUrl || '');
+    setEditRoleTimeWebhook(role.discordTimeWebhookUrl || '');
     setRoleError(null);
   };
 
@@ -766,6 +771,7 @@ export function AdminPage() {
         description: editRoleDesc.trim(),
         color: editRoleColor,
         discordWebhookUrl: editRoleWebhook.trim(),
+        discordTimeWebhookUrl: editRoleTimeWebhook.trim(),
       });
       setEditingRoleId(null);
       showToast('Đã cập nhật thông tin Role!');
@@ -1620,7 +1626,7 @@ export function AdminPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
-                      Link Discord Webhook (tùy chọn — gửi báo cáo 1 bấm)
+                      Discord Webhook — Kênh Lịch trực (Bệnh viện / Bar / KPI)
                     </label>
                     <input
                       type="url"
@@ -1628,6 +1634,19 @@ export function AdminPage() {
                       onChange={(e) => setNewRoleWebhook(e.target.value)}
                       placeholder="https://discord.com/api/webhooks/..."
                       className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-indigo-500 outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1E293B] mb-1.5">
+                      Discord Webhook — Kênh Time Online &amp; BXH (Tách riêng)
+                    </label>
+                    <input
+                      type="url"
+                      value={newRoleTimeWebhook}
+                      onChange={(e) => setNewRoleTimeWebhook(e.target.value)}
+                      placeholder="https://discord.com/api/webhooks/... (kênh riêng Time Online)"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-sky-500 outline-none text-xs font-mono"
                     />
                   </div>
 
@@ -1737,13 +1756,30 @@ export function AdminPage() {
                               className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs text-[#475569] outline-none focus:border-[#2563EB]"
                               placeholder="Mô tả ngắn..."
                             />
-                            <input
-                              type="url"
-                              value={editRoleWebhook}
-                              onChange={(e) => setEditRoleWebhook(e.target.value)}
-                              className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-indigo-500"
-                              placeholder="Discord Webhook URL (https://discord.com/api/webhooks/...)"
-                            />
+                            <div>
+                              <label className="block text-[10px] font-bold text-[#64748B] mb-1">
+                                Webhook Kênh Lịch trực (Bệnh viện / Bar / KPI)
+                              </label>
+                              <input
+                                type="url"
+                                value={editRoleWebhook}
+                                onChange={(e) => setEditRoleWebhook(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-indigo-500"
+                                placeholder="https://discord.com/api/webhooks/..."
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-sky-600 mb-1">
+                                Webhook Kênh Time Online &amp; BXH (Tách riêng)
+                              </label>
+                              <input
+                                type="url"
+                                value={editRoleTimeWebhook}
+                                onChange={(e) => setEditRoleTimeWebhook(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-sky-500"
+                                placeholder="https://discord.com/api/webhooks/... (kênh riêng Time)"
+                              />
+                            </div>
                             <div className="flex flex-wrap gap-1.5">
                               {ROLE_COLOR_LIST.map((c) => (
                                 <button
@@ -1802,9 +1838,17 @@ export function AdminPage() {
                                     {(role.discordWebhookUrl || role.hasDiscordWebhook) && (
                                       <span
                                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-[10px] font-extrabold"
-                                        title="Role này đã gắn Discord Webhook để gửi báo cáo 1 bấm"
+                                        title="Role này đã gắn Discord Webhook kênh Lịch trực"
                                       >
-                                        <Send className="w-2.5 h-2.5" /> Discord
+                                        <Send className="w-2.5 h-2.5" /> Lịch trực
+                                      </span>
+                                    )}
+                                    {(role.discordTimeWebhookUrl || role.hasDiscordTimeWebhook) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[10px] font-extrabold"
+                                        title="Role này đã gắn Discord Webhook kênh riêng Time Online & BXH"
+                                      >
+                                        <Send className="w-2.5 h-2.5" /> Time Online
                                       </span>
                                     )}
                                   </div>
