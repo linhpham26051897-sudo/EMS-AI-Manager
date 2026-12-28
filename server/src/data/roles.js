@@ -37,6 +37,7 @@ export function toPublicRole(role) {
     isDefault: Boolean(role.isDefault),
     hasDiscordWebhook: Boolean(role.discordWebhookUrl),
     hasDiscordTimeWebhook: Boolean(role.discordTimeWebhookUrl),
+    hasDiscordPointsWebhook: Boolean(role.discordPointsWebhookUrl),
     createdAt: role.createdAt || '',
   };
 }
@@ -56,6 +57,7 @@ function createDefaultRole() {
     color: 'blue',
     discordWebhookUrl: '',
     discordTimeWebhookUrl: '',
+    discordPointsWebhookUrl: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -71,6 +73,7 @@ function ensureDefaultRole(rolesList) {
     color: sanitizeRoleColor(r.color),
     discordWebhookUrl: sanitizeDiscordWebhookUrl(r.discordWebhookUrl),
     discordTimeWebhookUrl: sanitizeDiscordWebhookUrl(r.discordTimeWebhookUrl),
+    discordPointsWebhookUrl: sanitizeDiscordWebhookUrl(r.discordPointsWebhookUrl),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

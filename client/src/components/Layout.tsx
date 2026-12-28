@@ -25,6 +25,7 @@ import {
   ClipboardList,
   Layers,
   Trophy,
+  Award,
   Clock,
   Sun,
   Moon,
@@ -74,6 +75,12 @@ function getPageMeta(pathname: string) {
     return {
       title: 'Time Online & BXH',
       subtitle: 'Đọc bảng Giờ onduty từ ảnh AI / Excel & tính bảng xếp hạng từ cao xuống thấp',
+    };
+  }
+  if (pathname === '/bxh-diem') {
+    return {
+      title: 'BXH Điểm',
+      subtitle: 'Bảng xếp hạng điểm hiệu suất từ cao xuống thấp & gửi Discord kênh riêng',
     };
   }
   if (pathname === '/ca-cuu') {
@@ -321,6 +328,13 @@ export function Layout({ children }: { children: React.ReactNode }) {
             <span className="flex items-center gap-3">
               <Clock className="w-4 h-4 shrink-0 text-sky-400 group-[.active]:text-white" />
               <span>Time Online &amp; BXH</span>
+            </span>
+          </NavLink>
+
+          <NavLink to="/bxh-diem" className={navLinkClass} onClick={() => setMobileMenuOpen(false)}>
+            <span className="flex items-center gap-3">
+              <Award className="w-4 h-4 shrink-0 text-orange-400 group-[.active]:text-white" />
+              <span>BXH Điểm</span>
             </span>
           </NavLink>
 

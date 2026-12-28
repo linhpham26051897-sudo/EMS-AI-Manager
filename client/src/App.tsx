@@ -6,6 +6,7 @@ import { HomePage } from './pages/HomePage';
 import { HieuSuatPage } from './pages/HieuSuatPage';
 import { TongKetPage } from './pages/TongKetPage';
 import { TimeOnlinePage } from './pages/TimeOnlinePage';
+import { BxhDiemPage } from './pages/BxhDiemPage';
 import { CaCuuPage } from './pages/CaCuuPage';
 import { BangGacPage } from './pages/BangGacPage';
 import { LichSuPage } from './pages/LichSuPage';
@@ -39,6 +40,8 @@ function MainAppRoutes() {
 
         <Route path="/time-online" element={<TimeOnlinePage />} />
         <Route path="/onduty" element={<Navigate to="/time-online" replace />} />
+
+        <Route path="/bxh-diem" element={<BxhDiemPage />} />
 
         <Route path="/ca-cuu" element={<CaCuuPage />} />
         <Route path="/ca-cứu" element={<Navigate to="/ca-cuu" replace />} />

@@ -244,6 +244,7 @@ function buildClientDbResponse(req, db) {
       isDefault: true,
       discordWebhookUrl: '',
       discordTimeWebhookUrl: '',
+      discordPointsWebhookUrl: '',
     }
   );
   const rolesPublic = (req.rolesStore?.roles || [req.effectiveRole]).map(toPublicRole).filter(Boolean);
@@ -742,6 +743,7 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
         ...r,
         hasDiscordWebhook: Boolean(r.discordWebhookUrl),
         hasDiscordTimeWebhook: Boolean(r.discordTimeWebhookUrl),
+        hasDiscordPointsWebhook: Boolean(r.discordPointsWebhookUrl),
         keyCount: members.length,
         onlineCount: members.filter((m) => m.isOnline).length,
         members,
@@ -761,6 +763,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     color = 'emerald',
     discordWebhookUrl = '',
     discordTimeWebhookUrl = '',
+    discordPointsWebhookUrl = '',
   } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 60);
   if (!cleanName) {
@@ -780,6 +783,13 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
       error: 'Link Discord Webhook (Time Online & BXH) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
     });
   }
+  const rawPointsWebhook = String(discordPointsWebhookUrl || '').trim();
+  const cleanPointsWebhook = sanitizeDiscordWebhookUrl(rawPointsWebhook);
+  if (rawPointsWebhook && !cleanPointsWebhook) {
+    return res.status(400).json({
+      error: 'Link Discord Webhook (BXH Điểm) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+    });
+  }
 
   const rolesStore = await getRolesStore();
   if (rolesStore.roles.some((r) => r.name.toLowerCase() === cleanName.toLowerCase())) {
@@ -793,6 +803,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     color: sanitizeRoleColor(color),
     discordWebhookUrl: cleanWebhook,
     discordTimeWebhookUrl: cleanTimeWebhook,
+    discordPointsWebhookUrl: cleanPointsWebhook,
     isDefault: false,
     createdAt: new Date().toISOString(),
   };
@@ -814,6 +825,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
       ...newRole,
       hasDiscordWebhook: Boolean(newRole.discordWebhookUrl),
       hasDiscordTimeWebhook: Boolean(newRole.discordTimeWebhookUrl),
+      hasDiscordPointsWebhook: Boolean(newRole.discordPointsWebhookUrl),
       keyCount: 0,
       onlineCount: 0,
       members: [],
@@ -825,7 +837,14 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
 
 router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { name, description, color, discordWebhookUrl, discordTimeWebhookUrl } = req.body || {};
+  const {
+    name,
+    description,
+    color,
+    discordWebhookUrl,
+    discordTimeWebhookUrl,
+    discordPointsWebhookUrl,
+  } = req.body || {};
   const rolesStore = await getRolesStore();
   const target = rolesStore.roles.find((r) => r.id === id);
   if (!target) {
@@ -872,6 +891,16 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     }
     target.discordTimeWebhookUrl = cleanTimeWebhook;
   }
+  if (discordPointsWebhookUrl !== undefined) {
+    const rawPointsWebhook = String(discordPointsWebhookUrl || '').trim();
+    const cleanPointsWebhook = sanitizeDiscordWebhookUrl(rawPointsWebhook);
+    if (rawPointsWebhook && !cleanPointsWebhook) {
+      return res.status(400).json({
+        error: 'Link Discord Webhook (BXH Điểm) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
+      });
+    }
+    target.discordPointsWebhookUrl = cleanPointsWebhook;
+  }
 
   await saveRolesStore(rolesStore);
   res.json({
@@ -880,6 +909,7 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
       ...target,
       hasDiscordWebhook: Boolean(target.discordWebhookUrl),
       hasDiscordTimeWebhook: Boolean(target.discordTimeWebhookUrl),
+      hasDiscordPointsWebhook: Boolean(target.discordPointsWebhookUrl),
     },
   });
 });
@@ -3298,14 +3328,21 @@ router.post('/discord/send', requireUserOrAdmin, async (req, res) => {
       channel = 'duty',
     } = req.body || {};
     const isTimeChannel = channel === 'time';
+    const isPointsChannel = channel === 'points';
     const webhookUrl = sanitizeDiscordWebhookUrl(
-      isTimeChannel ? role?.discordTimeWebhookUrl || '' : role?.discordWebhookUrl || ''
+      isPointsChannel
+        ? role?.discordPointsWebhookUrl || ''
+        : isTimeChannel
+          ? role?.discordTimeWebhookUrl || ''
+          : role?.discordWebhookUrl || ''
     );
     if (!webhookUrl) {
       return res.status(400).json({
-        error: isTimeChannel
-          ? `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook riêng cho kênh Time Online & BXH. Hãy vào /admin → Quản lý Role → Sửa Role để dán link Webhook kênh Time Online (tách riêng với Lịch trực) nhé!`
-          : `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook cho kênh Lịch trực. Hãy nhờ Admin vào /admin → Quản lý Role → Sửa Role để dán link Discord Webhook nhé!`,
+        error: isPointsChannel
+          ? `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook riêng cho kênh BXH Điểm. Hãy vào /admin → Quản lý Role → Sửa Role để dán link Webhook kênh BXH Điểm (tách riêng với Lịch trực & BXH Time) nhé!`
+          : isTimeChannel
+            ? `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook riêng cho kênh Time Online & BXH. Hãy vào /admin → Quản lý Role → Sửa Role để dán link Webhook kênh Time Online (tách riêng với Lịch trực) nhé!`
+            : `Role "${role?.name || 'hiện tại'}" chưa được gắn link Discord Webhook cho kênh Lịch trực. Hãy nhờ Admin vào /admin → Quản lý Role → Sửa Role để dán link Discord Webhook nhé!`,
       });
     }
 
