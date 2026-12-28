@@ -30,7 +30,10 @@ const FALLBACK_MODELS = [
 const EMS_ANALYSIS_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    screenTab: { type: 'string', enum: ['today', 'salary_duty', 'week', 'month', 'unknown'] },
+    screenTab: {
+      type: 'string',
+      enum: ['today', 'payroll_daily', 'salary_duty', 'week', 'month', 'unknown'],
+    },
     detectedDate: { type: 'string' },
     overview: {
       type: 'object',
@@ -105,7 +108,7 @@ function buildParallelVideoSegments(durationSec) {
     ];
   }
   // Medium & long videos (> 45s): 3 overlapping parallel segments
-  const fps = dur <= 90 ? 2 : 1.5;
+  const fps = dur <= 65 ? 2.5 : dur <= 95 ? 2 : 1.5;
   const step = Math.floor(dur / 3);
   const segs = [];
   for (let i = 0; i < 3; i++) {
@@ -597,8 +600,9 @@ export function evaluateEmsRowVerification(row) {
   const scoreNear = expectedScore > 0 && diem >= expectedScore && diem - expectedScore <= 4;
 
   // Higher quality score wins when merging multiple overlapping video frames / segments
+  // Exact fee match (caCuu*8000 + caBang*4000 === vienPhi) gets top priority so fee-verified frames ALWAYS beat slightly misread digits!
   let quality = 0;
-  if (feeExact) quality += 55;
+  if (feeExact) quality += 110;
   else if (feeNear) quality += 35;
 
   if (scoreExact) quality += 55;
@@ -608,10 +612,12 @@ export function evaluateEmsRowVerification(row) {
   if (diem > 0) quality += 5;
   if (caCuu > 0 || caBang > 0) quality += 5;
   if (gioCoLuong > 0) quality += 3;
+  if (typeof row.phutHomNay === 'number' && row.phutHomNay >= 0) quality += 8;
 
   const bothExact = (feeExact && scoreExact) || (feeExact && scoreNear) || (feeNear && scoreExact);
   const verified = feeExact || scoreExact || (feeNear && scoreNear);
-  // True severe OCR misread indicator (e.g. shifted row/columns, NOT GTA5VN's normal +1/+2 point offset)
+  // True severe OCR misread indicator OR fee formula mismatch (>= $4,000 off)
+  const feeMismatch = vienPhi > 0 && expectedFee > 0 && Math.abs(vienPhi - expectedFee) >= 4000;
   const isSeverelyWrong =
     (caCuu > 0 || caBang > 0 || vienPhi > 0 || diem > 0) &&
     !isZeroCaseSalaryRow &&
@@ -636,6 +642,7 @@ export function evaluateEmsRowVerification(row) {
   return {
     verified,
     bothExact,
+    feeMismatch,
     isSeverelyWrong,
     feeExact,
     scoreExact,
@@ -658,30 +665,37 @@ ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
 ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
     : 'Trích xuất TẤT CẢ các dòng nhân sự xuất hiện trong bảng 7 cột ở đoạn tab Hôm nay từ khung đầu đến khung cuối.';
 
-  return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc bảng máy tính bảng "Quản lý ngành • EMS" (Ngày ${dateDisplay}).
+  return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc máy tính bảng "Quản lý ngành • EMS" (Ngày ${dateDisplay}).
 
-QUY TẮC BẮT BUỘC — VIDEO/ẢNH CÓ THỂ QUAY 1 HOẶC CẢ 2 TAB SAU:
+QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (CÓ 3 DẠNG):
 
-1. TAB A — "HIỆU SUẤT" (CHỈ ĐỌC TAB "HÔM NAY"):
-- Góc trên phải bảng Hiệu suất có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG.
-- Bỏ qua các đoạn mở "Tuần này"/"Tháng này".
-- Đọc đúng 7 cột ngang phía dưới (KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
-  + hoTen: Cột 1 (tên gốc trên màn hình — tuyệt đối không nhầm 2 người khác nhau như Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
-  + gioCoLuong: Cột 2 | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (số nguyên USD, VD "$172.000" -> 172000, KHÔNG đọc dòng nhỏ "thu $..." bên dưới) | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
-- Tự dóng thẳng hàng ngang bằng mắt (Viện phí ≈ Ca cứu × 8000 + Ca băng × 4000; Điểm ≈ Ca cứu × 2 + Ca băng × 2 + Cuộc 911 + Giờ có lương).
+1. DẠNG A — BẢNG DUYỆT LƯƠNG / HIỆU QUẢ NGÀY ("Ngân sách" → tiêu đề "Hiệu quả ngày DD/MM • Bảng lương EMS", có nút "Duyệt lương"):
+- Gồm 7 cột: [Họ tên] | [Phút trực] | [Ca cứu] | [Ca băng] | [Viện phí] | [Cuộc 911] | [Lương (thanh trượt xanh + $XXX.XXX)].
+- ĐẶT \`screenTab: "payroll_daily"\` và \`detectedDate\` theo tiêu đề ngày (VD "Hiệu quả ngày 27/12" -> "${recordDate && /^\d{4}/.test(recordDate) ? recordDate.slice(0, 4) : '2026'}-12-27").
+- ĐỌC TỪNG CỘT THẬT CHUẨN:
+  + hoTen: Cột 1 (tên gốc trên màn hình — không nhầm Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
+  + phutHomNay: Cột 2 (**Phút trực** — số nguyên phút như 360, 270, 263, 209, 200, 182, 170, 147, 137, 126, 125, 121, 120, 36, 0). PHẢI ghi ĐÚNG số nguyên cột "Phút trực" vào \`phutHomNay\`!
+  + gioCoLuong: tự lấy phần nguyên \`floor(phutHomNay / 60)\` (VD 360->6, 263->4, 182->3, 120->2, 36->0) — TUYỆT ĐỐI KHÔNG ghi số phút 360 hay 263 vào gioCoLuong!
+  + caCuu: Cột 3 | caBang: Cột 4.
+  + vienPhi: Cột 5 — CHỈ đọc dòng số tiền lớn phía trên (VD "$1.940.000" -> 1940000), CẤM đọc dòng nhỏ "thu $..." bên dưới!
+  + cuoc911: Cột 6.
+  + diem: **CỘT 7 LÀ LƯƠNG ($212.400, $36.000...) — TUYỆT ĐỐI KHÔNG ĐỌC TIỀN LƯƠNG VÀO TRƯỜNG \`diem\`!** Hãy đặt \`diem: 0\` (hệ thống sẽ tự tính chuẩn).
+- TỰ KIỂM CHỨNG NGAY BẰNG CÔNG THỨC GAME: **\`caCuu × 8000 + caBang × 4000 === vienPhi\`** (VD: 213×8000 + 59×4000 = 1.940.000; 121×8000 + 47×4000 = 1.156.000; 114×8000 + 34×4000 = 1.048.000). Nếu thấy lệch dù chỉ 1 chữ số (VD nhìn nhầm 3↔5, 1↔3, 4↔6, 2↔3, 8↔9) phải SOI KỸ LẠI ĐÚNG HÀNG NGANG cho khớp 100% Viện phí!
 
-2. TAB B — "LƯƠNG & CA TRỰC" / BẢNG CÓ CỘT "Phút hôm nay" (RẤT QUAN TRỌNG!):
-- Nếu trong video/ảnh có quay tới tab "Lương & ca trực" hoặc bảng có cột **"Phút hôm nay"** (các số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0):
-  + PHẢI đọc ĐÚNG số nguyên ở cột **"Phút hôm nay"** tương ứng đúng hàng ngang với từng hoTen và ghi vào trường \`phutHomNay\` (VD: 175, 304, 283, 148, 0).
-  + CHỈ đọc đúng cột "Phút hôm nay" — CẤM đọc cột "Phút tuần này" / "Phút tháng này" và CẤM tự nhân từ "Giờ có lương"!
-  + Nếu đoạn video/ảnh CHỈ có tab "Lương & ca trực" (không có bảng Hiệu suất 7 cột), vẫn PHẢI xuất đủ mọi dòng nhân sự với \`hoTen\` + \`phutHomNay\` chuẩn xác (các cột caCuu, caBang, vienPhi, cuoc911, diem, gioCoLuong để 0) và đặt \`screenTab: "salary_duty"\`.
-  + Nếu nhân sự chỉ xuất hiện ở tab Hiệu suất và KHÔNG thấy cột "Phút hôm nay" thì đặt \`phutHomNay: -1\`.
-- gioOnduty: CHỈ ghi nếu trên màn hình thực sự có cột giờ dạng H:MM:SS (VD: "2:22:00"); nếu không thấy thì để "".
-- screenTab: trả "today" nếu có tab Hiệu suất Hôm nay (kể cả có kèm Lương & ca trực), trả "salary_duty" nếu đoạn này chỉ quay tab Lương & ca trực / cột Phút hôm nay; CHỈ trả "week"/"month" nếu toàn bộ đoạn chỉ mở tab Tuần này/Tháng này của Hiệu suất.
+2. DẠNG B — TAB "HIỆU SUẤT" (CHỈ ĐỌC TAB "HÔM NAY"):
+- Góc trên phải có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG. Bỏ qua "Tuần này"/"Tháng này".
+- Đọc đúng 7 cột bảng phía dưới (KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
+  + hoTen: Cột 1 | gioCoLuong: Cột 2 (số giờ 0..24) | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (dòng trên, không đọc "thu $...") | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
+  + Đặt \`phutHomNay: -1\` nếu không thấy cột Phút trực/Phút hôm nay. Đặt \`screenTab: "today"\`.
+
+3. DẠNG C — TAB "LƯƠNG & CA TRỰC" (có cột "Phút hôm nay"):
+- Đọc \`hoTen\` + số nguyên cột **"Phút hôm nay"** ghi vào \`phutHomNay\` (CHỈ đọc "Phút hôm nay", CẤM đọc "Phút tuần này"). Đặt \`screenTab: "salary_duty"\`.
+
+- gioOnduty: CHỈ ghi nếu trên màn hình có chuỗi H:MM:SS (VD "2:22:00"), không thì để "".
 - sourceTab: "today".
 - CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video/ảnh này.
 
-3. PHẠM VI:
+4. PHẠM VI:
 ${targetBlock}`;
 }
 
@@ -884,7 +898,7 @@ export function matchTargetName(candidateName, targetNames) {
  * Instead of blindly taking Math.max (which can adopt a misread hallucinated digit),
  * picks the reading with the highest EMS mathematical verification quality score!
  */
-export function mergeStaffLists(lists) {
+export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
   const map = new Map();
 
   for (const list of lists) {
@@ -899,11 +913,42 @@ export function mergeStaffLists(lists) {
       if (!hoTen) continue;
       const key = normalizeName(hoTen);
 
+      let gioCoLuong = parseNumber(raw.gioCoLuong, 0);
       const rawPhut =
         raw?.phutHomNay !== undefined && raw?.phutHomNay !== null && raw?.phutHomNay !== ''
           ? parseNumber(raw.phutHomNay, -1)
           : -1;
-      const phutHomNay = rawPhut >= 0 ? Math.round(rawPhut) : null;
+      let phutHomNay = rawPhut >= 0 ? Math.round(rawPhut) : null;
+
+      // Safety guard: in 1 day, gioCoLuong can NEVER exceed 24 hours — if AI put "Phút trực" (e.g. 360, 209, 120) in gioCoLuong, rescue it into phutHomNay!
+      if (gioCoLuong > 24) {
+        if (phutHomNay === null || phutHomNay <= 0) {
+          phutHomNay = Math.round(gioCoLuong);
+        }
+        gioCoLuong = Math.floor(phutHomNay / 60);
+      } else if (phutHomNay !== null && (isPayrollModal || gioCoLuong === 0)) {
+        gioCoLuong = Math.floor(phutHomNay / 60);
+      }
+
+      const caCuu = parseNumber(raw.caCuu, 0);
+      const caBang = parseNumber(raw.caBang, 0);
+      const vienPhi = parseNumber(raw.vienPhi, 0);
+      const cuoc911 = parseNumber(raw.cuoc911, 0);
+      let diem = parseNumber(raw.diem, 0);
+
+      // On "Hiệu quả ngày DD/MM • Bảng lương EMS" modal, column 7 is Salary ($212.400, $36.000), NOT Điểm!
+      // Auto-compute exact Điểm = caCuu*2 + caBang*2 + cuoc911 + gioCoLuong if payroll modal OR if salary leaked into diem!
+      const expectedScore = caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong;
+      const salaryLeakedIntoDiem =
+        diem >= 4000 && expectedScore > 0 && diem > Math.max(4000, expectedScore * 5);
+      if (
+        isPayrollModal ||
+        salaryLeakedIntoDiem ||
+        (diem === 0 && (caCuu > 0 || caBang > 0 || cuoc911 > 0 || gioCoLuong > 0))
+      ) {
+        diem = expectedScore;
+      }
+
       const computedOnduty =
         phutHomNay !== null
           ? formatSecondsToHms(phutHomNay * 60, phutHomNay === 0)
@@ -914,14 +959,14 @@ export function mergeStaffLists(lists) {
         videoName: String(raw?.videoName || hoTen).trim(),
         matchType: raw?.matchType === 'fuzzy' ? 'fuzzy' : 'exact',
         excelMatch: String(raw?.excelMatch || '').trim(),
-        gioCoLuong: parseNumber(raw.gioCoLuong, 0),
+        gioCoLuong,
         phutHomNay,
         gioOnduty: computedOnduty,
-        caCuu: parseNumber(raw.caCuu, 0),
-        caBang: parseNumber(raw.caBang, 0),
-        vienPhi: parseNumber(raw.vienPhi, 0),
-        cuoc911: parseNumber(raw.cuoc911, 0),
-        diem: parseNumber(raw.diem, 0),
+        caCuu,
+        caBang,
+        vienPhi,
+        cuoc911,
+        diem,
         ghiChu: String(raw.ghiChu || '').trim(),
       };
 
@@ -1085,10 +1130,13 @@ export function applyExcelNameFilter(staffList, targetNames) {
 function normalizeResult(parsed) {
   const overviewRaw = parsed?.overview || {};
   const rawTab = parsed?.screenTab || parsed?.timeframeDetected;
-  const screenTab = ['today', 'salary_duty', 'week', 'month'].includes(rawTab) ? rawTab : 'today';
+  const screenTab = ['today', 'payroll_daily', 'salary_duty', 'week', 'month'].includes(rawTab)
+    ? rawTab
+    : 'today';
   const detectedDateRaw = String(parsed?.detectedDate || '').trim();
   const detectedDate = /^\d{4}-\d{2}-\d{2}$/.test(detectedDateRaw) ? detectedDateRaw : '';
   const isWrongTabOnly = screenTab === 'week' || screenTab === 'month';
+  const isPayrollModal = screenTab === 'payroll_daily';
 
   return {
     summary: String(parsed?.summary || 'Đã hoàn tất phân tích hình ảnh/video.'),
@@ -1119,7 +1167,7 @@ function normalizeResult(parsed) {
               ? parseNumber(overviewRaw.gioTruc, null)
               : null,
         },
-    staff: isWrongTabOnly ? [] : mergeStaffLists([parsed?.staff || []]),
+    staff: isWrongTabOnly ? [] : mergeStaffLists([parsed?.staff || []], { isPayrollModal }),
   };
 }
 
@@ -1196,7 +1244,9 @@ export async function analyzeImageBatch({
     batchResults.push(normalizeResult(parsed));
   }
 
-  const todayBatches = batchResults.filter((b) => b.screenTab === 'today');
+  const todayBatches = batchResults.filter(
+    (b) => b.screenTab !== 'week' && b.screenTab !== 'month'
+  );
   const activeBatches = todayBatches.length > 0 ? todayBatches : batchResults;
   const mergedAllStaff = mergeStaffLists(activeBatches.map((b) => b.staff));
   const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } = applyExcelNameFilter(
@@ -1739,10 +1789,10 @@ export async function analyzeUploadedVideoUri({
     }
 
     const segPrompt = hasTargets
-      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — đọc CẢ bảng Hiệu suất (tab "Hôm nay") LẪN tab "Lương & ca trực" (cột "Phút hôm nay" nếu có xuất hiện) cho TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Cấm bịa tên hoặc bịa số không thấy.${
+      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — nhận diện chuẩn loại bảng (Bảng duyệt lương "Hiệu quả ngày DD/MM" có cột Phút trực + Lương, hoặc tab Hiệu suất "Hôm nay", hoặc tab Lương & ca trực "Phút hôm nay") và xuất ĐỦ + ĐÚNG công thức Viện phí cho TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Cấm bịa tên hoặc đọc tiền Lương vào cột Điểm.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`
-      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — đọc đủ mọi dòng nhân sự ở bảng Hiệu suất (tab "Hôm nay") VÀ cột "Phút hôm nay" (nếu video có mở tab Lương & ca trực).${
+      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — nhận diện đúng loại bảng (Bảng duyệt lương "Phút trực" / Hiệu suất "Hôm nay" / "Phút hôm nay") và xuất đủ mọi dòng nhân sự khớp công thức Viện phí.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
@@ -1908,12 +1958,13 @@ export async function analyzeUploadedVideoUri({
   }
 
   // FAST TARGETED MICRO-RESCUE (~4-5s, ZERO re-upload):
-  // Runs ONLY if 1..6 Excel names are still missing OR a row is severely corrupted.
+  // Runs if 1..6 Excel names are still missing OR any row has a Fee-formula mismatch (caCuu*8000 + caBang*4000 !== vienPhi)!
   // Strict anti-hallucination & anti-clone guards ensure we NEVER invent a person who didn't play today!
-  const severelyWrongNames = filterPass1.filteredStaff
-    .filter((row) => evaluateEmsRowVerification(row).isSeverelyWrong)
-    .slice(0, 4)
-    .map((r) => r.hoTen);
+  const suspectRows = filterPass1.filteredStaff.filter((row) => {
+    const ev = evaluateEmsRowVerification(row);
+    return ev.isSeverelyWrong || ev.feeMismatch;
+  });
+  const severelyWrongNames = suspectRows.slice(0, 6).map((r) => r.hoTen);
 
   const missingToCheck =
     hasTargets &&
@@ -1931,10 +1982,14 @@ export async function analyzeUploadedVideoUri({
       model: usedModel,
       missingCount: missingToCheck.length,
       suspectCount: severelyWrongNames.length,
-      missingPreview: missingToCheck.slice(0, 3).join(', '),
+      missingPreview: microTargets.slice(0, 3).join(', '),
     });
     try {
-      const rescuePrompt = `${buildSystemPrompt(microTargets, true, recordDate)}\n\nSOI THẬT KỸ TOÀN BỘ VIDEO ở mật độ 3fps HD (đặc biệt để ý các dòng lướt nhanh từ giữa đến cuối video) để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.\nCHỈ xuất người THẬT SỰ thấy rõ trên bảng ở tab "Hôm nay". Nếu người đó không có trong video, trả mảng staff rỗng — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
+      const feeHint =
+        severelyWrongNames.length > 0
+          ? `\nĐẶC BIỆT LƯU Ý: Các tên (${severelyWrongNames.join(', ')}) ở lượt 1 bị lệch công thức Viện phí (Ca cứu × 8000 + Ca băng × 4000 PHẢI BẰNG ĐÚNG Viện phí in đậm phía trên). Hãy phóng to nhìn kỹ từng chữ số Phút trực, Ca cứu, Ca băng, Viện phí và Cuộc 911 cho khớp 100%!`
+          : '';
+      const rescuePrompt = `${buildSystemPrompt(microTargets, true, recordDate)}\n\nSOI THẬT KỸ TOÀN BỘ VIDEO ở mật độ 3fps HD để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.${feeHint}\nCHỈ xuất người THẬT SỰ thấy rõ trên bảng. Nếu người đó không có trong video, trả mảng staff rỗng — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
 
       const rescueRes = await generateContentStreamResilient(
         ai,
@@ -1970,7 +2025,11 @@ export async function analyzeUploadedVideoUri({
         resolvedKey
       );
       const rescueParsed = normalizeResult(safeParseJson(rescueRes.text));
-      if (rescueParsed.screenTab === 'today' && rescueParsed.staff.length > 0) {
+      const rescueValidTab =
+        rescueParsed.screenTab === 'today' ||
+        rescueParsed.screenTab === 'payroll_daily' ||
+        rescueParsed.screenTab === 'salary_duty';
+      if (rescueValidTab && rescueParsed.staff.length > 0) {
         const existingFingerprints = new Set(
           filterPass1.filteredStaff
             .filter((r) => r.caCuu > 0 || r.caBang > 0 || r.diem > 0)
@@ -2122,7 +2181,7 @@ export async function deepHuntVideoUri({
   for (const s of settled) {
     if (s.status === 'fulfilled' && s.value) {
       usedModel = s.value.usedModel;
-      if (s.value.parsed.screenTab === 'today') {
+      if (s.value.parsed.screenTab !== 'week' && s.value.parsed.screenTab !== 'month') {
         foundAll.push(s.value.parsed.staff);
       }
     }
@@ -2186,7 +2245,7 @@ NHIỆM VỤ:
   3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Master Luann"...).
   4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Không có thì để "").
   5. "phutHomNay" (BẮT BUỘC):
-     - NẾU màn hình là bảng trong game EMS có cột **"Phút hôm nay"** (số nguyên phút như 175, 304, 283, 148, 164, 128, 101, 0): ghi ĐÚNG số nguyên cột **"Phút hôm nay"** vào \`phutHomNay\` (CHỈ đọc "Phút hôm nay", CẤM đọc "Phút tuần này" hay "Giờ có lương").
+     - NẾU màn hình là bảng trong game EMS có cột **"Phút hôm nay"** (tab Lương & ca trực) HOẶC cột **"Phút trực"** (bảng Duyệt lương / Hiệu quả ngày DD/MM — số nguyên phút như 360, 270, 263, 209, 200, 182, 175, 148, 120, 36, 0): ghi ĐÚNG số nguyên cột đó vào \`phutHomNay\` (CHỈ đọc Phút hôm nay / Phút trực, CẤM đọc Phút tuần này hay Giờ có lương).
      - NẾU màn hình là bảng Excel có cột "Giờ onduty" dạng H:MM:SS (VD: "2:22:00", "7:46:00"): đặt \`phutHomNay: -1\`.
   6. "timeStr" (BẮT BUỘC):
      - Nếu đọc từ cột "Phút hôm nay" (VD 175 phút): ghi chuỗi số phút đó vào \`timeStr\` (VD: "175", hoặc "0" nếu 0 phút) — hệ thống sẽ tự chia 60 thành 2:55:00 chuẩn từng phút!

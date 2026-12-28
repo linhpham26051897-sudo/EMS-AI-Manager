@@ -134,8 +134,24 @@ function mergeBatchAnalysisResults(
         staffMap.set(key, {
           ...enriched,
           hoTen: prev && prev.hoTen.length >= cleanName.length ? prev.hoTen : cleanName,
+          phutHomNay:
+            typeof enriched.phutHomNay === 'number' && enriched.phutHomNay >= 0
+              ? enriched.phutHomNay
+              : prev?.phutHomNay ?? null,
+          gioOnduty: enriched.gioOnduty || prev?.gioOnduty || '',
           ghiChu: enriched.ghiChu || prev?.ghiChu || '',
         });
+      } else if (prev) {
+        if (
+          (prev.phutHomNay === undefined || prev.phutHomNay === null) &&
+          typeof enriched.phutHomNay === 'number' &&
+          enriched.phutHomNay >= 0
+        ) {
+          prev.phutHomNay = enriched.phutHomNay;
+        }
+        if (!prev.gioOnduty && enriched.gioOnduty) {
+          prev.gioOnduty = enriched.gioOnduty;
+        }
       }
     }
   }

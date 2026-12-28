@@ -154,7 +154,7 @@ export interface AIAnalysisResult {
   summary: string;
   detailedDescription: string;
   detectedItems: string[];
-  screenTab?: 'today' | 'week' | 'month' | 'unknown';
+  screenTab?: 'today' | 'payroll_daily' | 'salary_duty' | 'week' | 'month' | 'unknown';
   detectedDate?: string; // YYYY-MM-DD if found on screen
   overview: {
     caCuu: number | null;
