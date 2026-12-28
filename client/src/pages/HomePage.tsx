@@ -922,12 +922,18 @@ export function HomePage() {
 
       setAnalysisResult(finalResult);
       setEditableStaff(finalResult.staff || []);
-      const finalDate =
-        finalResult.detectedDate && !dateAutoDetectedFrom ? finalResult.detectedDate : recordDate;
-      if (finalResult.detectedDate && !dateAutoDetectedFrom) {
+      // On "Hiệu quả ngày DD/MM • Bảng lương EMS" (quay bù qua ngày mới), the date printed on the modal title is authoritative over Bandicam's recording timestamp!
+      const preferModalTitleDate =
+        finalResult.screenTab === 'payroll_daily' && Boolean(finalResult.detectedDate);
+      const shouldUseDetectedDate =
+        Boolean(finalResult.detectedDate) && (!dateAutoDetectedFrom || preferModalTitleDate);
+      const finalDate = shouldUseDetectedDate ? finalResult.detectedDate! : recordDate;
+      if (shouldUseDetectedDate && finalResult.detectedDate) {
         setRecordDate(finalResult.detectedDate);
         setDateAutoDetectedFrom(
-          `AI đọc được ngày ${formatDateVn(finalResult.detectedDate)} trên màn hình`
+          preferModalTitleDate
+            ? `Tự nhận ngày ${formatDateVn(finalResult.detectedDate)} từ tiêu đề Bảng duyệt lương`
+            : `AI đọc được ngày ${formatDateVn(finalResult.detectedDate)} trên màn hình`
         );
       }
 
