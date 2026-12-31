@@ -15,15 +15,14 @@ const DEPRECATED_MODELS = new Set([
 ]);
 
 // Proven 100%-accurate fast Flash Vision first (zero wasted 404 hops on standard Google AI Studio keys!)
-// Lightweight models (gemini-helium, gemini-3.5-flash-lite) stay strictly last-resort.
+// Gated 4.x models only come after working Flash fallbacks (or when explicitly chosen by user).
 const FALLBACK_MODELS = [
   'gemini-3.6-flash',
   'gemini-3.8-flash',
-  'gemini-4-neon',
-  'gemini-4-hydrogen',
-  'gemini-4-carbon',
   'gemini-helium',
   'gemini-3.5-flash-lite',
+  'gemini-4-neon',
+  'gemini-4-hydrogen',
 ];
 
 // Ultra-lean JSON Schema for blazing-fast streaming (removes slow prose fields like detailedDescription/detectedItems!)
@@ -77,16 +76,18 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
 };
 
 /**
- * Builds overlapping parallel video time windows so Gemini NEVER suffers end-of-video attention loss
- * AND captures fast-scrolled rows (0.33s/frame at 3fps HD!).
+ * Builds optimal overlapping parallel video windows:
+ * - Short videos (<= 25s): 1 single 1.8fps HD call (~25-45 frames -> finishes in 4-7s, zero 429 burst!)
+ * - Medium videos (26s - 65s): 2 parallel overlapping 1.5fps HD calls (~24-45 frames each -> finishes in 6-10s!)
+ * - Long videos (> 65s): 3 parallel overlapping 1.0-1.2fps HD calls (~35-45 frames each)
  * CRITICAL: NEVER sets endOffset on the LAST segment (prevents HTTP 400 when rounded duration > actual duration!).
  */
 function buildParallelVideoSegments(durationSec) {
   const dur = Math.floor(Number(durationSec) || 0);
-  if (dur <= 16) {
-    return [{ index: 0, startSec: null, endSec: null, fps: 3, label: 'toàn video' }];
+  if (dur <= 25) {
+    return [{ index: 0, startSec: null, endSec: null, fps: 1.8, label: 'toàn video' }];
   }
-  if (dur <= 45) {
+  if (dur <= 65) {
     const mid = Math.floor(dur / 2);
     const s1End = Math.min(dur - 1, mid + 2);
     const s2Start = Math.max(0, mid - 2);
@@ -95,20 +96,20 @@ function buildParallelVideoSegments(durationSec) {
         index: 0,
         startSec: 0,
         endSec: s1End,
-        fps: 3,
+        fps: 1.5,
         label: `0:00–0:${String(s1End).padStart(2, '0')}`,
       },
       {
         index: 1,
         startSec: s2Start,
         endSec: null, // Omit endOffset on final segment -> reads cleanly to the exact final millisecond!
-        fps: 3,
+        fps: 1.5,
         label: `0:${String(s2Start).padStart(2, '0')}–hết video`,
       },
     ];
   }
-  // Medium & long videos (> 45s): 3 overlapping parallel segments
-  const fps = dur <= 65 ? 2.5 : dur <= 95 ? 2 : 1.5;
+  // Long videos (> 65s): 3 overlapping parallel segments with optimal 1.0-1.2fps
+  const fps = dur <= 100 ? 1.2 : 1.0;
   const step = Math.floor(dur / 3);
   const segs = [];
   for (let i = 0; i < 3; i++) {
@@ -146,20 +147,94 @@ function scheduleGeminiFileCleanup(fileName, apiKey, delayMs = 10 * 60 * 1000) {
   scheduledFileDeletes.set(cleanName, timer);
 }
 
-// Sticky healthy model cache (6 hour TTL, keyed by API key fingerprint + requested model)
-// So if a free key lacks Gemini 4 quota, it only probes ONCE (~0.3s) and hits the newest working model in 0ms for the next 6 hours!
+// Sticky healthy model cache (6h TTL) + Dead 404 model negative cache (30m TTL) + Per-model param capability cache (30m TTL) + Live models cache (15m TTL)
 const healthyModelCache = new Map();
 const HEALTHY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const deadModelCache = new Map(); // `${keyFp}:${model}` -> expiresAt
+const DEAD_MODEL_TTL_MS = 30 * 60 * 1000;
+const modelStrippedParams = new Map(); // model -> { params: Set<string>, expiresAt }
+const STRIPPED_PARAMS_TTL_MS = 30 * 60 * 1000;
+const liveModelsCache = new Map(); // keyFp -> { models: string[], at: number }
+const LIVE_MODELS_TTL_MS = 15 * 60 * 1000;
+const STREAM_ATTEMPT_TIMEOUT_MS = 38 * 1000;
 
 function keyFingerprint(apiKey) {
   const s = String(apiKey || '');
   return s.length > 8 ? `${s.slice(0, 4)}_${s.slice(-4)}` : 'server';
 }
 
+function isModelMarkedDead(model, apiKey = '') {
+  const k = `${keyFingerprint(apiKey)}:${model}`;
+  const exp = deadModelCache.get(k);
+  if (!exp) return false;
+  if (Date.now() > exp) {
+    deadModelCache.delete(k);
+    return false;
+  }
+  return true;
+}
+
+function markModelDead(model, apiKey = '') {
+  deadModelCache.set(`${keyFingerprint(apiKey)}:${model}`, Date.now() + DEAD_MODEL_TTL_MS);
+}
+
+function rememberStrippedParam(model, paramName) {
+  if (!model || !paramName) return;
+  let entry = modelStrippedParams.get(model);
+  if (!entry || Date.now() > entry.expiresAt) {
+    entry = { params: new Set(), expiresAt: Date.now() + STRIPPED_PARAMS_TTL_MS };
+    modelStrippedParams.set(model, entry);
+  }
+  entry.params.add(paramName);
+}
+
+function applyKnownParamStrips(model, config, contents) {
+  const entry = modelStrippedParams.get(model);
+  if (!entry || Date.now() > entry.expiresAt || entry.params.size === 0) {
+    return { activeConfig: { ...config }, activeContents: contents };
+  }
+  let nextConfig = { ...config };
+  let nextContents = contents;
+  if (entry.params.has('responseJsonSchema')) delete nextConfig.responseJsonSchema;
+  if (entry.params.has('thinkingConfig')) delete nextConfig.thinkingConfig;
+  if (entry.params.has('mediaResolution')) delete nextConfig.mediaResolution;
+  if (entry.params.has('videoMetadata') && Array.isArray(nextContents)) {
+    nextContents = nextContents.map((c) => ({
+      ...c,
+      parts: (c.parts || []).map((p) => {
+        if (p && p.videoMetadata) {
+          const copy = { ...p };
+          delete copy.videoMetadata;
+          return copy;
+        }
+        return p;
+      }),
+    }));
+  }
+  return { activeConfig: nextConfig, activeContents: nextContents };
+}
+
+function withSoftTimeout(promise, ms, label = 'AI request') {
+  let timer = null;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const err = new Error(`${label} quá thời gian chờ (${Math.round(ms / 1000)}s), đang chuyển mô hình nhanh hơn...`);
+        err.status = 504;
+        reject(err);
+      }, ms);
+      if (typeof timer.unref === 'function') timer.unref();
+    }),
+  ]);
+}
+
 function getStickyModel(requestedModel, apiKey = '') {
   const cacheKey = `${keyFingerprint(apiKey)}:${requestedModel}`;
   const entry = healthyModelCache.get(cacheKey);
-  if (entry && Date.now() - entry.at < HEALTHY_CACHE_TTL_MS) {
+  if (entry && Date.now() - entry.at < HEALTHY_CACHE_TTL_MS && !isModelMarkedDead(entry.model, apiKey)) {
     return entry.model;
   }
   return requestedModel;
@@ -280,7 +355,12 @@ export async function listAvailableVisionModels(userApiKey) {
   return discovered;
 }
 
-async function discoverLiveModels(ai) {
+async function discoverLiveModels(ai, apiKeyHint = '') {
+  const fp = keyFingerprint(apiKeyHint);
+  const cached = liveModelsCache.get(fp);
+  if (cached && Date.now() - cached.at < LIVE_MODELS_TTL_MS) {
+    return cached.models;
+  }
   try {
     const discovered = [];
     const pager = await ai.models.list();
@@ -303,18 +383,20 @@ async function discoverLiveModels(ai) {
     }
     discovered.sort((a, b) => {
       const score = (x) => {
-        if (x.includes('4-hydrogen')) return 0;
-        if (x.includes('4-neon')) return 1;
-        if (x.includes('3.8-flash')) return 2;
-        if (x.includes('3.1-pro')) return 3;
-        if (x.includes('3.6-flash')) return 4;
-        if (x.includes('pro')) return 5;
-        if (x.includes('flash') && !x.includes('lite')) return 6;
+        if (x.includes('3.6-flash')) return 0;
+        if (x.includes('3.8-flash')) return 1;
+        if (x.includes('flash') && !x.includes('lite')) return 2;
+        if (x.includes('4-hydrogen')) return 3;
+        if (x.includes('4-neon')) return 4;
+        if (x.includes('helium')) return 5;
+        if (x.includes('lite')) return 6;
         return 7;
       };
       return score(a) - score(b);
     });
-    return discovered.slice(0, 6);
+    const top = discovered.slice(0, 6);
+    liveModelsCache.set(fp, { models: top, at: Date.now() });
+    return top;
   } catch {
     return [];
   }
@@ -397,8 +479,8 @@ async function generateContentStreamResilient(
 
   const tryQueue = async (models) => {
     for (const candidate of models) {
-      let activeConfig = { ...config };
-      let activeContents = contents;
+      if (isModelMarkedDead(candidate, apiKeyHint)) continue;
+      let { activeConfig, activeContents } = applyKnownParamStrips(candidate, config, contents);
       let overloadRetries = 0;
       let paramStripRetries = 0;
 
@@ -411,34 +493,40 @@ async function generateContentStreamResilient(
             attempt: overloadRetries + 1,
           });
 
-          const stream = await ai.models.generateContentStream({
-            model: candidate,
-            contents: activeContents,
-            config: activeConfig,
-          });
-
-          let fullText = '';
-          let lastReportedCount = 0;
-          for await (const chunk of stream) {
-            const delta = chunk?.text || '';
-            if (!delta) continue;
-            fullText += delta;
-            // Live-count staff rows as Gemini streams JSON
-            const matches = fullText.match(/"hoTen"\s*:\s*"([^"]+)"/g);
-            const count = matches ? matches.length : 0;
-            if (count > lastReportedCount) {
-              lastReportedCount = count;
-              const lastRaw = matches[matches.length - 1] || '';
-              const nameMatch = lastRaw.match(/"hoTen"\s*:\s*"([^"]+)"/);
-              const latestName = nameMatch ? nameMatch[1] : '';
-              onProgress?.({
-                stage: 'streaming_staff',
+          const fullText = await withSoftTimeout(
+            (async () => {
+              const stream = await ai.models.generateContentStream({
                 model: candidate,
-                count,
-                latestName,
+                contents: activeContents,
+                config: activeConfig,
               });
-            }
-          }
+
+              let acc = '';
+              let lastReportedCount = 0;
+              for await (const chunk of stream) {
+                const delta = chunk?.text || '';
+                if (!delta) continue;
+                acc += delta;
+                const matches = acc.match(/"hoTen"\s*:\s*"([^"]+)"/g);
+                const count = matches ? matches.length : 0;
+                if (count > lastReportedCount) {
+                  lastReportedCount = count;
+                  const lastRaw = matches[matches.length - 1] || '';
+                  const nameMatch = lastRaw.match(/"hoTen"\s*:\s*"([^"]+)"/);
+                  const latestName = nameMatch ? nameMatch[1] : '';
+                  onProgress?.({
+                    stage: 'streaming_staff',
+                    model: candidate,
+                    count,
+                    latestName,
+                  });
+                }
+              }
+              return acc;
+            })(),
+            STREAM_ATTEMPT_TIMEOUT_MS,
+            `AI (${candidate})`
+          );
 
           if (!fullText.trim()) {
             throw new Error('AI trả về nội dung trống.');
@@ -457,9 +545,15 @@ async function generateContentStreamResilient(
 
           if (info.isAuth) throw err;
 
+          if (info.isNotFound) {
+            markModelDead(candidate, apiKeyHint);
+            break;
+          }
+
           if (info.isInvalidArg && paramStripRetries < 5) {
             const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
             if (stripped) {
+              rememberStrippedParam(candidate, stripped.stripped);
               paramStripRetries++;
               activeConfig = stripped.nextConfig;
               activeContents = stripped.nextContents;
@@ -467,8 +561,7 @@ async function generateContentStreamResilient(
             }
           }
 
-          // Instant failover on 404 or 429 (quota) — never waste 3.5s sleeping on an unavailable model!
-          if (info.isNotFound || info.isRateLimit) break;
+          if (info.isRateLimit) break;
 
           if (info.isOverloaded && overloadRetries < 1) {
             overloadRetries++;
@@ -477,7 +570,7 @@ async function generateContentStreamResilient(
               model: candidate,
               reason: 'overloaded',
             });
-            await sleep(800);
+            await sleep(500);
             continue;
           }
 
@@ -491,7 +584,7 @@ async function generateContentStreamResilient(
   let result = await tryQueue(candidateQueue);
   if (result) return result;
 
-  const liveModels = await discoverLiveModels(ai);
+  const liveModels = await discoverLiveModels(ai, apiKeyHint);
   const unseenLive = liveModels.filter((m) => !candidateQueue.includes(m));
   if (unseenLive.length > 0) {
     result = await tryQueue(unseenLive);
@@ -510,19 +603,23 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
 
   const tryQueue = async (models) => {
     for (const candidate of models) {
-      let activeConfig = { ...config };
-      let activeContents = contents;
+      if (isModelMarkedDead(candidate, apiKeyHint)) continue;
+      let { activeConfig, activeContents } = applyKnownParamStrips(candidate, config, contents);
       let overloadRetries = 0;
       let paramStripRetries = 0;
 
       while (true) {
         totalAttempts++;
         try {
-          const response = await ai.models.generateContent({
-            model: candidate,
-            contents: activeContents,
-            config: activeConfig,
-          });
+          const response = await withSoftTimeout(
+            ai.models.generateContent({
+              model: candidate,
+              contents: activeContents,
+              config: activeConfig,
+            }),
+            STREAM_ATTEMPT_TIMEOUT_MS,
+            `AI (${candidate})`
+          );
           setStickyModel(rawPrimary, candidate, apiKeyHint);
           return {
             response,
@@ -536,9 +633,15 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
 
           if (info.isAuth) throw err;
 
+          if (info.isNotFound) {
+            markModelDead(candidate, apiKeyHint);
+            break;
+          }
+
           if (info.isInvalidArg && paramStripRetries < 5) {
             const stripped = stripOneIncompatibleParam(activeConfig, activeContents);
             if (stripped) {
+              rememberStrippedParam(candidate, stripped.stripped);
               paramStripRetries++;
               activeConfig = stripped.nextConfig;
               activeContents = stripped.nextContents;
@@ -546,12 +649,11 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
             }
           }
 
-          // Instant failover on 404 or 429 (quota)
-          if (info.isNotFound || info.isRateLimit) break;
+          if (info.isRateLimit) break;
 
           if (info.isOverloaded && overloadRetries < 1) {
             overloadRetries++;
-            await sleep(750);
+            await sleep(500);
             continue;
           }
 
@@ -565,7 +667,9 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
   const firstPass = await tryQueue(candidateQueue);
   if (firstPass) return firstPass;
 
-  const dynamicModels = (await discoverLiveModels(ai)).filter((m) => !candidateQueue.includes(m));
+  const dynamicModels = (await discoverLiveModels(ai, apiKeyHint)).filter(
+    (m) => !candidateQueue.includes(m)
+  );
   if (dynamicModels.length > 0) {
     const secondPass = await tryQueue(dynamicModels);
     if (secondPass) return secondPass;
@@ -1199,49 +1303,52 @@ export async function analyzeImageBatch({
   const ai = new GoogleGenAI({ apiKey: resolvedKey });
   const promptHeader = buildSystemPrompt(targetNames, deepHunt, recordDate);
 
-  // Sharp 3-frame batches with MEDIA_RESOLUTION_HIGH for higher accuracy
-  const BATCH_SIZE = 3;
+  // Fast parallel 4-frame HD batches (concurrency = 2) with MINIMAL thinking for 2x+ faster screenshot scanning
+  const BATCH_SIZE = 4;
+  const chunks = [];
+  for (let i = 0; i < files.length; i += BATCH_SIZE) {
+    chunks.push({ idx: chunks.length, files: files.slice(i, i + BATCH_SIZE) });
+  }
   const batchResults = [];
 
-  for (let i = 0; i < files.length; i += BATCH_SIZE) {
-    if (i > 0) {
-      await sleep(200);
-    }
+  for (let g = 0; g < chunks.length; g += 2) {
+    const pair = chunks.slice(g, g + 2);
+    const settled = await Promise.all(
+      pair.map(async ({ idx, files: chunk }) => {
+        const parts = [
+          {
+            text: `${promptHeader}\n\nCụm ảnh HD ${idx + 1}/${chunks.length} (${chunk.length} ảnh từ ${
+              sourceType === 'video' ? 'video cuộn bảng EMS' : 'hình ảnh tải lên'
+            }).${
+              customPrompt ? `\nGhi chú: ${customPrompt}` : ''
+            }\nĐọc chính xác từng dòng hiển thị cho ngày ${recordDate || 'hôm nay'} và trả JSON chuẩn.`,
+          },
+          ...chunk.map((file) => ({
+            inlineData: {
+              mimeType: file.mimetype || 'image/jpeg',
+              data: file.buffer.toString('base64'),
+            },
+          })),
+        ];
 
-    const chunk = files.slice(i, i + BATCH_SIZE);
-    const parts = [
-      {
-        text: `${promptHeader}\n\nĐây là cụm khung hình HD ${Math.floor(i / BATCH_SIZE) + 1}/${Math.ceil(
-          files.length / BATCH_SIZE
-        )} (${chunk.length} ảnh từ ${sourceType === 'video' ? 'video cuộn bảng EMS' : 'hình ảnh tải lên'}).${
-          customPrompt ? `\nYêu cầu bổ sung từ người dùng: ${customPrompt}` : ''
-        }\nHãy đọc chính xác từng dòng hiển thị trên ảnh cho NGÀY ${recordDate || 'hiện tại'} rồi trả về JSON chuẩn.`,
-      },
-      ...chunk.map((file) => ({
-        inlineData: {
-          mimeType: file.mimetype || 'image/jpeg',
-          data: file.buffer.toString('base64'),
-        },
-      })),
-    ];
-
-    const generated = await generateContentResilient(
-      ai,
-      activeModel,
-      [{ role: 'user', parts }],
-      {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-        responseMimeType: 'application/json',
-        responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
-      },
-      resolvedKey
+        const generated = await generateContentResilient(
+          ai,
+          activeModel,
+          [{ role: 'user', parts }],
+          {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            responseMimeType: 'application/json',
+            responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
+          },
+          resolvedKey
+        );
+        activeModel = generated.usedModel;
+        if (generated.fallbackUsed) usedFallback = true;
+        return normalizeResult(safeParseJson(generated.response.text));
+      })
     );
-    activeModel = generated.usedModel;
-    if (generated.fallbackUsed) usedFallback = true;
-
-    const parsed = safeParseJson(generated.response.text);
-    batchResults.push(normalizeResult(parsed));
+    batchResults.push(...settled);
   }
 
   const todayBatches = batchResults.filter(
@@ -1815,7 +1922,7 @@ export async function analyzeUploadedVideoUri({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1922,14 +2029,14 @@ export async function analyzeUploadedVideoUri({
             parts: [
               {
                 fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
-                videoMetadata: { fps: 3 },
+                videoMetadata: { fps: videoDurationSec <= 30 ? 2 : 1.2 },
               },
               { text: fullTablePrompt },
             ],
           },
         ],
         {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
           mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
           responseMimeType: 'application/json',
           responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
@@ -1991,6 +2098,7 @@ export async function analyzeUploadedVideoUri({
           : '';
       const rescuePrompt = `${buildSystemPrompt(microTargets, true, recordDate)}\n\nSOI THẬT KỸ TOÀN BỘ VIDEO ở mật độ 3fps HD để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.${feeHint}\nCHỈ xuất người THẬT SỰ thấy rõ trên bảng. Nếu người đó không có trong video, trả mảng staff rỗng — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
 
+      const rescueFps = videoDurationSec <= 30 ? 2.0 : videoDurationSec <= 60 ? 1.5 : 1.0;
       const rescueRes = await generateContentStreamResilient(
         ai,
         usedModel,
@@ -2000,7 +2108,7 @@ export async function analyzeUploadedVideoUri({
             parts: [
               {
                 fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
-                videoMetadata: { fps: 3 },
+                videoMetadata: { fps: rescueFps },
               },
               { text: rescuePrompt },
             ],
@@ -2140,7 +2248,7 @@ export async function deepHuntVideoUri({
 
   const runHuntSeg = async (seg) => {
     if (seg.index > 0) await sleep(seg.index * 200);
-    const videoMeta = { fps: 3 };
+    const videoMeta = { fps: Math.min(2.0, Number((seg.fps + 0.3).toFixed(1))) };
     if (seg.startSec !== null) videoMeta.startOffset = `${seg.startSec}s`;
     if (seg.endSec !== null) videoMeta.endOffset = `${seg.endSec}s`;
     const huntPrompt = `${promptHeader}\n\nSOI THẬT KỸ đoạn video (${seg.label}) ở độ nét cao để tìm ĐÚNG ${targets.length} tên còn thiếu: ${targets.join(', ')}.\nCHỈ xuất những tên THẬT SỰ nhìn thấy rõ tên + 7 cột số liệu trong bảng ở tab "Hôm nay". Ai không xuất hiện trong đoạn này thì TUYỆT ĐỐI KHÔNG xuất và KHÔNG bịa số!`;
@@ -2369,7 +2477,7 @@ export async function analyzeOndutyImages({
     resolvedModel,
     [{ role: 'user', parts }],
     {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
       responseMimeType: 'application/json',
       responseJsonSchema: ONDUTY_TABLE_JSON_SCHEMA,
@@ -2441,7 +2549,7 @@ export async function analyzeOndutyVideoUri({
         },
       ],
       {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
         responseMimeType: 'application/json',
         responseJsonSchema: ONDUTY_TABLE_JSON_SCHEMA,

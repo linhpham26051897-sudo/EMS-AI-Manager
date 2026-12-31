@@ -93,6 +93,7 @@ const UPGRADE_FROM_MODELS = new Set([
   'gemini-1.5-flash',
   'gemini-4-argon',
   'gemini-4-hydrogen',
+  'gemini-3.1-pro-preview',
   'gemini-helium',
 ]);
 
