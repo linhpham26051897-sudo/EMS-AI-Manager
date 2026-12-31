@@ -778,8 +778,8 @@ QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (
 - ĐẶT \`screenTab: "payroll_daily"\` và \`detectedDate\` theo tiêu đề ngày (VD "Hiệu quả ngày 27/12" -> "${recordDate && /^\d{4}/.test(recordDate) ? recordDate.slice(0, 4) : '2026'}-12-27").
 - ĐỌC TỪNG CỘT THẬT CHUẨN:
   + hoTen: Cột 1 (tên gốc trên màn hình — không nhầm Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
-  + phutHomNay: Cột 2 (**Phút trực** — số nguyên phút như 360, 270, 263, 209, 200, 182, 170, 147, 137, 126, 125, 121, 120, 36, 0). PHẢI ghi ĐÚNG số nguyên cột "Phút trực" vào \`phutHomNay\`!
-  + gioCoLuong: tự lấy phần nguyên \`floor(phutHomNay / 60)\` (VD 360->6, 263->4, 182->3, 120->2, 36->0) — TUYỆT ĐỐI KHÔNG ghi số phút 360 hay 263 vào gioCoLuong!
+  + gioCoLuong: lấy từ Cột 2 (**Phút trực**) chia nguyên 60 (\`floor(Phút trực / 60)\`, VD 360->6, 263->4, 182->3, 120->2, 36->0) — TUYỆT ĐỐI KHÔNG ghi số phút 360 hay 263 vào gioCoLuong!
+  + phutHomNay: **ĐẶT \`-1\`!** (Vì cột "Phút trực" trong bảng Duyệt lương bị game giới hạn tối đa 360 phút, KHÔNG PHẢI cột "Phút hôm nay" thực tế — chỉ ghi \`phutHomNay\` khi màn hình có đúng cột tiêu đề **"Phút hôm nay"**!)
   + caCuu: Cột 3 | caBang: Cột 4.
   + vienPhi: Cột 5 — CHỈ đọc dòng số tiền lớn phía trên (VD "$1.940.000" -> 1940000), CẤM đọc dòng nhỏ "thu $..." bên dưới!
   + cuoc911: Cột 6.
@@ -790,10 +790,12 @@ QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (
 - Góc trên phải có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG. Bỏ qua "Tuần này"/"Tháng này".
 - Đọc đúng 7 cột bảng phía dưới (KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
   + hoTen: Cột 1 | gioCoLuong: Cột 2 (số giờ 0..24) | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (dòng trên, không đọc "thu $...") | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
-  + Đặt \`phutHomNay: -1\` nếu không thấy cột Phút trực/Phút hôm nay. Đặt \`screenTab: "today"\`.
+  + Đặt \`phutHomNay: -1\` nếu không thấy đúng cột tiêu đề **"Phút hôm nay"**. Đặt \`screenTab: "today"\`.
 
-3. DẠNG C — TAB "LƯƠNG & CA TRỰC" (có cột "Phút hôm nay"):
-- Đọc \`hoTen\` + số nguyên cột **"Phút hôm nay"** ghi vào \`phutHomNay\` (CHỈ đọc "Phút hôm nay", CẤM đọc "Phút tuần này"). Đặt \`screenTab: "salary_duty"\`.
+3. DẠNG C — TAB "LƯƠNG & CA TRỰC" / BẢNG CÓ ĐÚNG CỘT TIÊU ĐỀ "Phút hôm nay" (KHÔNG GIỚI HẠN 360):
+- Đọc \`hoTen\` + số nguyên CHÍNH XÁC ở đúng cột tiêu đề **"Phút hôm nay"** (VD: 175, 304, 283, 148, 466, 510, 0) ghi vào \`phutHomNay\`.
+- CHỈ đọc đúng cột **"Phút hôm nay"** — CẤM đọc "Phút trực", CẤM đọc "Phút tuần này", CẤM đọc "Giờ có lương"!
+- Đặt \`screenTab: "salary_duty"\`.
 
 - gioOnduty: CHỈ ghi nếu trên màn hình có chuỗi H:MM:SS (VD "2:22:00"), không thì để "".
 - sourceTab: "today".
@@ -1022,16 +1024,15 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
         raw?.phutHomNay !== undefined && raw?.phutHomNay !== null && raw?.phutHomNay !== ''
           ? parseNumber(raw.phutHomNay, -1)
           : -1;
-      let phutHomNay = rawPhut >= 0 ? Math.round(rawPhut) : null;
+      // STRICT RULE: Time Online ("phutHomNay") MUST ONLY come from the true uncapped "Phút hôm nay" column!
+      // NEVER let "Phút trực" (capped at 360 in Bảng lương EMS / payroll_daily) pollute or overwrite Time Online!
+      let phutHomNay = isPayrollModal ? null : rawPhut >= 0 ? Math.round(rawPhut) : null;
 
-      // Safety guard: in 1 day, gioCoLuong can NEVER exceed 24 hours — if AI put "Phút trực" (e.g. 360, 209, 120) in gioCoLuong, rescue it into phutHomNay!
+      // Safety guard: in 1 day, gioCoLuong can NEVER exceed 24 hours — if AI accidentally put "Phút trực" (e.g. 360, 209, 120) in gioCoLuong, convert to floor(mins/60) for Hiệu suất WITHOUT writing into Time Online!
       if (gioCoLuong > 24) {
-        if (phutHomNay === null || phutHomNay <= 0) {
-          phutHomNay = Math.round(gioCoLuong);
-        }
-        gioCoLuong = Math.floor(phutHomNay / 60);
-      } else if (phutHomNay !== null && (isPayrollModal || gioCoLuong === 0)) {
-        gioCoLuong = Math.floor(phutHomNay / 60);
+        gioCoLuong = Math.floor(gioCoLuong / 60);
+      } else if (isPayrollModal && rawPhut >= 0 && gioCoLuong === 0) {
+        gioCoLuong = Math.floor(rawPhut / 60);
       }
 
       const caCuu = parseNumber(raw.caCuu, 0);
@@ -1372,10 +1373,7 @@ export async function analyzeImageBatch({
   );
   const activeBatches = todayBatches.length > 0 ? todayBatches : batchResults;
   const isPayrollBatch = activeBatches.some((b) => b.screenTab === 'payroll_daily');
-  const mergedAllStaff = mergeStaffLists(
-    activeBatches.map((b) => b.staff),
-    { isPayrollModal: isPayrollBatch }
-  );
+  const mergedAllStaff = mergeStaffLists(activeBatches.map((b) => b.staff));
   const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } = applyExcelNameFilter(
     mergedAllStaff,
     targetNames
@@ -2029,10 +2027,7 @@ export async function analyzeUploadedVideoUri({
     ) || activeSegs[0];
   const firstWithDate = activeSegs.find((b) => b.detectedDate)?.detectedDate || recordDate || '';
 
-  let combinedStaff = mergeStaffLists(
-    activeSegs.map((b) => b.staff),
-    { isPayrollModal: isPayrollVideo }
-  );
+  let combinedStaff = mergeStaffLists(activeSegs.map((b) => b.staff));
   let filterPass1 = applyExcelNameFilter(combinedStaff, targetNames);
   let fixedCount = 0;
 
@@ -2380,7 +2375,8 @@ NHIỆM VỤ:
   3. "hoTen": Tên Ingame / Họ tên chính xác từng chữ cái (VD: "Ems Pon", "Ponie Sweetie", "Fam Linhzz", "Master Luann"...).
   4. "chucVu": Chức vụ (VD: "Trưởng Khoa", "Phó Khoa", "Bác Sĩ", "Thực Tập"... Không có thì để "").
   5. "phutHomNay" (BẮT BUỘC):
-     - NẾU màn hình là bảng trong game EMS có cột **"Phút hôm nay"** (tab Lương & ca trực) HOẶC cột **"Phút trực"** (bảng Duyệt lương / Hiệu quả ngày DD/MM — số nguyên phút như 360, 270, 263, 209, 200, 182, 175, 148, 120, 36, 0): ghi ĐÚNG số nguyên cột đó vào \`phutHomNay\` (CHỈ đọc Phút hôm nay / Phút trực, CẤM đọc Phút tuần này hay Giờ có lương).
+     - NẾU màn hình là bảng trong game EMS có ĐÚNG CỘT TIÊU ĐỀ **"Phút hôm nay"** (số nguyên phút thực tế KHÔNG giới hạn 360, VD: 175, 304, 283, 148, 164, 128, 101, 466, 0): ghi ĐÚNG số nguyên cột **"Phút hôm nay"** vào \`phutHomNay\`.
+     - **QUY TẮC CỨNG**: CHỈ đọc đúng cột có tiêu đề **"Phút hôm nay"**! CẤM đọc cột "Phút trực" (bị giới hạn 360), CẤM đọc "Phút tuần này", CẤM đọc "Giờ có lương"!
      - NẾU màn hình là bảng Excel có cột "Giờ onduty" dạng H:MM:SS (VD: "2:22:00", "7:46:00"): đặt \`phutHomNay: -1\`.
   6. "timeStr" (BẮT BUỘC):
      - Nếu đọc từ cột "Phút hôm nay" (VD 175 phút): ghi chuỗi số phút đó vào \`timeStr\` (VD: "175", hoặc "0" nếu 0 phút) — hệ thống sẽ tự chia 60 thành 2:55:00 chuẩn từng phút!
