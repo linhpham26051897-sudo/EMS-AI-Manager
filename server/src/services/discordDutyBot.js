@@ -1,4 +1,18 @@
-import { Client, EmbedBuilder, GatewayIntentBits, Partials } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Client,
+  EmbedBuilder,
+  GatewayIntentBits,
+  MessageFlags,
+  ModalBuilder,
+  Partials,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+} from 'discord.js';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { getDiscordBotConfig, sanitizeDiscordChannelId } from '../data/discordBotConfig.js';
 import { getRolesStore } from '../data/roles.js';
@@ -308,7 +322,7 @@ export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', 
 
   // Prefix commands ALWAYS work in both free_chat and prefix_only modes!
   const cmdMatch = strippedMention.match(
-    /^([!\/])(truc|dk|dangky|thay|doi|huy|xoa|lich|xemlich|bar|lichbar|quanbar|help|huongdan|hd)\b\s*([\s\S]*)$/i
+    /^([!\/])(truc|dk|dangky|thay|doi|huy|xoa|lich|xemlich|panel|bang|bar|lichbar|quanbar|help|huongdan|hd)\b\s*([\s\S]*)$/i
   );
 
   if (cmdMatch) {
@@ -326,7 +340,7 @@ export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', 
       return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
     }
 
-    if (kw === 'lich' || kw === 'xemlich') {
+    if (kw === 'lich' || kw === 'xemlich' || kw === 'panel' || kw === 'bang') {
       if (/\b(?:bar|qu[aá]n\s*bar)\b/i.test(afterDate)) {
         return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
       }
@@ -640,12 +654,14 @@ export async function executeDutyBotAction({
       };
     }
 
-    // 2. VIEW HOSPITAL SCHEDULE
+    // 2. VIEW INTERACTIVE HOSPITAL SCHEDULE PANEL (24H)
     if (parsed.action === 'schedule') {
       const { text, filledCount } = buildScheduleOverviewText(existingDay);
       return {
         ok: true,
         action: 'schedule',
+        dateKey,
+        dayEntry: existingDay,
         reaction: '📅',
         embed: {
           color: 0x0ea5e9,
@@ -1015,6 +1031,719 @@ export async function executeDutyBotAction({
 }
 
 // ============================================================================
+// INTERACTIVE 24H VIP DUTY PANEL BUILDERS & INTERACTION HANDLERS
+// ============================================================================
+export function encodeSlotsMask(slotIds = []) {
+  let mask = 0;
+  for (const id of slotIds) {
+    const m = String(id || '').match(/^ca-(\d{1,2})$/);
+    if (!m) continue;
+    const num = Number(m[1]);
+    if (num >= 1 && num <= 16) {
+      mask |= 1 << (num - 1);
+    }
+  }
+  return mask.toString(16).padStart(4, '0');
+}
+
+export function decodeSlotsMask(hexStr = '') {
+  const mask = parseInt(String(hexStr || '0'), 16);
+  if (Number.isNaN(mask) || mask <= 0) return [];
+  const slots = [];
+  for (let i = 0; i < 16; i++) {
+    if (mask & (1 << i)) {
+      slots.push(`ca-${i + 1}`);
+    }
+  }
+  return slots;
+}
+
+function formatExpiryVn(expiresAtSec) {
+  const vn = new Date(Number(expiresAtSec) * 1000 + 7 * 60 * 60 * 1000);
+  const hh = String(vn.getUTCHours()).padStart(2, '0');
+  const mm = String(vn.getUTCMinutes()).padStart(2, '0');
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mo = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} ${dd}/${mo}`;
+}
+
+export function buildInteractiveDutyPanelPayload({
+  roleId,
+  roleName,
+  dateKey,
+  dayEntry,
+  expiresAtSec,
+  expired = false,
+}) {
+  const dateVn = formatDateVn(dateKey);
+  const barDateVn = formatDateVn(addDaysDateStr(dateKey, 7));
+  const { text: scheduleText, filledCount } = buildScheduleOverviewText(dayEntry);
+  const slotsMap = dayEntry?.slots || {};
+  const expSec = Number(expiresAtSec) || Math.floor(Date.now() / 1000) + 24 * 3600;
+  const isExpired = expired || Math.floor(Date.now() / 1000) > expSec;
+
+  const headerLines = [
+    '> 📌 **HƯỚNG DẪN ĐĂNG KÝ NHANH (Hiệu lực 24 giờ)**',
+    '> • **Đăng ký ca:** Tích chọn 1 hoặc nhiều ca trống ở **Menu thả xuống** bên dưới → Chọn tên nhân sự là điền ngay!',
+    '> • **Nguyên tắc:** Ai đăng ký trước là giữ ca đó (không bị đè mất ca).',
+    '> • **Thay người / Hủy ca / Xem Bar:** Bấm trực tiếp các nút chức năng bên dưới.',
+    '',
+    `📆 **LỊCH TRỰC BỆNH VIỆN NGÀY ${dateVn}** (${filledCount}/16 ca)`,
+    scheduleText,
+  ];
+
+  const embed = new EmbedBuilder()
+    .setColor(isExpired ? 0x64748b : 0x10b981)
+    .setAuthor({ name: `BỘ PHẬN QUẢN LÝ LỊCH TRỰC • ${roleName.toUpperCase()}` })
+    .setTitle(`🏥 HỆ THỐNG ĐĂNG KÝ LỊCH TRỰC EMS • ${dateVn}`)
+    .setDescription(headerLines.join('\n'))
+    .setFooter({
+      text: isExpired
+        ? `⏰ Bảng này đã hết hiệu lực 24h • Gõ !lich để mở bảng mới`
+        : `Đã điền ${filledCount}/16 ca • Hiệu lực tới ${formatExpiryVn(expSec)} • Tự đồng bộ Bar ${barDateVn}`,
+    })
+    .setTimestamp();
+
+  // Row 1: Select menu of all 16 shifts for instant registration
+  const options = DUTY_SHIFT_SLOTS.map((slot) => {
+    const owners = Array.isArray(slotsMap[slot.id]) ? slotsMap[slot.id] : [];
+    const occupied = owners.length > 0;
+    const ownerPreview = owners.join(', ').slice(0, 45);
+    return new StringSelectMenuOptionBuilder()
+      .setLabel(
+        occupied
+          ? `🔒 Ca ${slot.number} (${slot.timeRange}) — ${ownerPreview}`
+          : `⬜ Ca ${slot.number} (${slot.timeRange}) — Còn trống`
+      )
+      .setDescription(
+        occupied
+          ? `Đã có người trực (dùng nút Thay người nếu muốn đổi)`
+          : `Bấm chọn để đăng ký ca ${slot.timeRange}`
+      )
+      .setValue(slot.id);
+  });
+
+  const shiftSelect = new StringSelectMenuBuilder()
+    .setCustomId(`edp_rs|${roleId}|${dateKey}|${expSec}`)
+    .setPlaceholder(
+      isExpired
+        ? '⏰ Bảng đã hết hạn 24h — Gõ !lich để mở bảng mới'
+        : '📌 Tích chọn 1 hoặc nhiều ca trống cần ĐĂNG KÝ...'
+    )
+    .setMinValues(1)
+    .setMaxValues(Math.min(6, options.length))
+    .setDisabled(isExpired)
+    .addOptions(options);
+
+  const row1 = new ActionRowBuilder().addComponents(shiftSelect);
+
+  // Row 2: 4 clean action buttons
+  const row2 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`edp_br|${roleId}|${dateKey}|${expSec}`)
+      .setLabel('Thay người')
+      .setEmoji('🔄')
+      .setStyle(ButtonStyle.Primary)
+      .setDisabled(isExpired),
+    new ButtonBuilder()
+      .setCustomId(`edp_bc|${roleId}|${dateKey}|${expSec}`)
+      .setLabel('Hủy ca trực')
+      .setEmoji('🗑️')
+      .setStyle(ButtonStyle.Danger)
+      .setDisabled(isExpired),
+    new ButtonBuilder()
+      .setCustomId(`edp_bb|${roleId}|${dateKey}|${expSec}`)
+      .setLabel('Lịch Quán Bar')
+      .setEmoji('🍸')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`edp_bf|${roleId}|${dateKey}|${expSec}`)
+      .setLabel('Làm mới')
+      .setEmoji('⚡')
+      .setStyle(ButtonStyle.Success)
+      .setDisabled(isExpired)
+  );
+
+  return { embeds: [embed], components: [row1, row2] };
+}
+
+function buildPersonPickerMenu({ customId, rosterNames = [], placeholder }) {
+  const uniqueNames = [];
+  const seen = new Set();
+  for (const n of rosterNames) {
+    const clean = String(n || '').trim();
+    if (!clean) continue;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    uniqueNames.push(clean);
+    if (uniqueNames.length >= 24) break;
+  }
+
+  const options = uniqueNames.map((name, idx) =>
+    new StringSelectMenuOptionBuilder()
+      .setLabel(`${idx + 1}. ${name}`.slice(0, 100))
+      .setDescription(`Chọn nhân sự ${name}`.slice(0, 100))
+      .setValue(`name:${name.slice(0, 90)}`)
+  );
+
+  options.push(
+    new StringSelectMenuOptionBuilder()
+      .setLabel('✍️ Nhập tên khác / Thêm ghi chú riêng cho ca...')
+      .setDescription('Mở khung điền tên Ingame bất kỳ + ghi chú (VD: vô trễ 5p)')
+      .setValue('__custom__')
+  );
+
+  return new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(customId)
+      .setPlaceholder(placeholder)
+      .setMinValues(1)
+      .setMaxValues(1)
+      .addOptions(options)
+  );
+}
+
+function buildDutyModal({ customId, title, defaultName = '', labelText = 'Tên Ingame người trực' }) {
+  const modal = new ModalBuilder().setCustomId(customId).setTitle(title.slice(0, 45));
+  const nameInput = new TextInputBuilder()
+    .setCustomId('staff_name')
+    .setLabel(labelText)
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('VD: Ponie Sweetie, Fam Linhzz...')
+    .setRequired(true)
+    .setMaxLength(50);
+  if (defaultName) nameInput.setValue(defaultName.slice(0, 50));
+
+  const noteInput = new TextInputBuilder()
+    .setCustomId('slot_note')
+    .setLabel('Ghi chú riêng cho ca (tùy chọn)')
+    .setStyle(TextInputStyle.Short)
+    .setPlaceholder('VD: vô trễ 5p, nhận trực thay... (chỉ hiện trên ca)')
+    .setRequired(false)
+    .setMaxLength(150);
+
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(nameInput),
+    new ActionRowBuilder().addComponents(noteInput)
+  );
+  return modal;
+}
+
+async function refreshPanelMessageInPlace(channel, panelMsgId, { roleId, roleName, dateKey, expiresAtSec }) {
+  if (!channel || !panelMsgId) return;
+  try {
+    const msg = await channel.messages.fetch(panelMsgId).catch(() => null);
+    if (!msg) return;
+    const store = await getDutySchedulesStore(false, roleId);
+    const dayEntry = store.hospital?.[dateKey] || null;
+    const payload = buildInteractiveDutyPanelPayload({
+      roleId,
+      roleName,
+      dateKey,
+      dayEntry,
+      expiresAtSec,
+    });
+    await msg.edit(payload).catch(() => {});
+  } catch {
+    // Ignore if original message was deleted
+  }
+}
+
+function checkInteractionManageOverride(interaction, managerIds = []) {
+  if (!Array.isArray(managerIds) || managerIds.length === 0) return true;
+  if (managerIds.includes(interaction.user?.id)) return true;
+  const memberRoles = interaction.member?.roles;
+  if (memberRoles?.cache) {
+    for (const rid of managerIds) {
+      if (memberRoles.cache.has(rid)) return true;
+    }
+  } else if (Array.isArray(memberRoles)) {
+    for (const rid of managerIds) {
+      if (memberRoles.includes(rid)) return true;
+    }
+  }
+  return false;
+}
+
+async function handleDiscordInteraction(interaction) {
+  try {
+    const cid = String(interaction?.customId || '');
+    if (!cid.startsWith('edp_')) return;
+
+    const parts = cid.split('|');
+    const kind = parts[0];
+    const roleId = parts[1] || 'default';
+    const dateKey = parts[2] || getTodayVnDateStr();
+
+    const [cfg, rolesStore, roleDb] = await Promise.all([
+      getDiscordBotConfig(false),
+      getRolesStore(false),
+      readDbForRoleAsync(roleId),
+    ]);
+    if (!cfg.enabled) {
+      await interaction
+        .reply({ content: '⚠️ Bot Discord AI đang tạm tắt trong `/admin`.', flags: MessageFlags.Ephemeral })
+        .catch(() => {});
+      return;
+    }
+
+    const roleObj = (rolesStore.roles || []).find((r) => r.id === roleId) || {
+      id: roleId,
+      name: 'Khoa',
+    };
+    const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+    const displayName =
+      interaction.member?.displayName || interaction.user?.globalName || interaction.user?.username || '';
+    const actorTag = `${displayName} (@${interaction.user?.username || interaction.user?.id})`;
+    const canManageOverride = checkInteractionManageOverride(interaction, cfg.managerDiscordIds);
+
+    // 1. Panel-level 24h expiry check (except Bar viewer button `edp_bb`)
+    if (kind === 'edp_rs' || kind === 'edp_br' || kind === 'edp_bc' || kind === 'edp_bf') {
+      const expSec = Number(parts[3]) || 0;
+      if (expSec > 0 && Math.floor(Date.now() / 1000) > expSec) {
+        const store = await getDutySchedulesStore(false, roleId);
+        const expiredPayload = buildInteractiveDutyPanelPayload({
+          roleId,
+          roleName: roleObj.name,
+          dateKey,
+          dayEntry: store.hospital?.[dateKey] || null,
+          expiresAtSec: expSec,
+          expired: true,
+        });
+        await interaction.message?.edit(expiredPayload).catch(() => {});
+        await interaction
+          .reply({
+            content: '⏰ Bảng đăng ký này đã hết hiệu lực **24 giờ**. Hãy gõ **`!lich`** để mở bảng mới nhé!',
+            flags: MessageFlags.Ephemeral,
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+
+    // ---- A. BUTTON: REFRESH PANEL ----
+    if (interaction.isButton() && kind === 'edp_bf') {
+      const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const store = await getDutySchedulesStore(true, roleId);
+      const payload = buildInteractiveDutyPanelPayload({
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        dayEntry: store.hospital?.[dateKey] || null,
+        expiresAtSec: expSec,
+      });
+      await interaction.update(payload);
+      return;
+    }
+
+    // ---- B. BUTTON: VIEW BAR SCHEDULE (+7 DAYS FROM THIS HOSPITAL DATE) ----
+    if (interaction.isButton() && kind === 'edp_bb') {
+      const barDateKey = addDaysDateStr(dateKey, 7);
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'bar_schedule', dateKey: barDateKey, slots: [] },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+      });
+      const embed = new EmbedBuilder()
+        .setColor(res.embed.color)
+        .setTitle(res.embed.title)
+        .setDescription(res.embed.description)
+        .setFooter({ text: res.embed.footer })
+        .setTimestamp();
+      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+
+    // ---- C. SELECT MENU ON PANEL: REGISTER SHIFT(S) -> SHOW EXCEL PERSON PICKER ----
+    if (interaction.isStringSelectMenu() && kind === 'edp_rs') {
+      const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const selectedSlots = (interaction.values || []).filter((id) => SLOT_BY_ID.has(id));
+      const store = await getDutySchedulesStore(false, roleId);
+      const slotsMap = store.hospital?.[dateKey]?.slots || {};
+
+      // Check immediately if ALL chosen shifts are already occupied
+      const emptyOnes = selectedSlots.filter((id) => !(slotsMap[id]?.length > 0));
+      const takenOnes = selectedSlots.filter((id) => slotsMap[id]?.length > 0);
+      if (emptyOnes.length === 0) {
+        const msgLines = takenOnes.map((id) => {
+          const s = SLOT_BY_ID.get(id);
+          return `• **${s.label}** đã có **${slotsMap[id].join(', ')}** đăng ký trước`;
+        });
+        await interaction.reply({
+          content: `⛔ **Các ca bạn vừa chọn đã có người đăng ký trước!**\n${msgLines.join('\n')}\n💡 Nếu muốn đổi người, hãy bấm nút **🔄 Thay người** trên bảng nhé!`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const maskHex = encodeSlotsMask(emptyOnes);
+      const panelMsgId = interaction.message?.id || '0';
+      const labelsText = emptyOnes.map((id) => SLOT_BY_ID.get(id)?.label).join(', ');
+
+      // If Role has Excel roster -> show instant 1-click Person Picker dropdown! Else open Modal directly.
+      if (rosterNames.length > 0) {
+        const row = buildPersonPickerMenu({
+          customId: `edp_rp|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          rosterNames,
+          placeholder: '👤 Chọn tên nhân sự đăng ký vào ca vừa chọn...',
+        });
+        const warnTaken =
+          takenOnes.length > 0
+            ? `\n⚠️ *(Đã bỏ qua ${takenOnes.length} ca đã có người trực)*`
+            : '';
+        await interaction.reply({
+          content: `✅ Bạn đã chọn: **${labelsText}** (ngày **${formatDateVn(dateKey)}**)${warnTaken}\n👇 Chọn **tên người trực** bên dưới để điền ngay lập tức:`,
+          components: [row],
+          flags: MessageFlags.Ephemeral,
+        });
+      } else {
+        const modal = buildDutyModal({
+          customId: `edp_mr|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          title: `Đăng ký trực ngày ${formatDateVn(dateKey)}`,
+          defaultName: resolveRosterName(displayName, rosterNames),
+        });
+        await interaction.showModal(modal);
+      }
+      return;
+    }
+
+    // ---- D. EPHEMERAL PERSON PICKER FOR REGISTER ----
+    if (interaction.isStringSelectMenu() && kind === 'edp_rp') {
+      const panelMsgId = parts[3] || '';
+      const maskHex = parts[4] || '0000';
+      const expSec = Number(parts[5]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const picked = interaction.values?.[0] || '';
+
+      if (picked === '__custom__') {
+        const modal = buildDutyModal({
+          customId: `edp_mr|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          title: `Đăng ký trực ngày ${formatDateVn(dateKey)}`,
+          defaultName: resolveRosterName(displayName, rosterNames),
+        });
+        await interaction.showModal(modal);
+        return;
+      }
+
+      const staffName = picked.startsWith('name:') ? picked.slice(5) : picked;
+      const slots = decodeSlotsMask(maskHex);
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'register', dateKey, slots, staffName, note: '' },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+        canManageOverride,
+        rawMessage: `[Panel chọn ca] ${staffName} (${slots.join(',')})`,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${roleObj.name} • ${displayName}: panel_register (${staffName})`;
+
+      await refreshPanelMessageInPlace(interaction.channel, panelMsgId, {
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        expiresAtSec: expSec,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(res.embed?.color || 0x10b981)
+        .setTitle(res.embed?.title || 'Kết quả đăng ký')
+        .setDescription(res.embed?.description || '')
+        .setFooter({ text: res.embed?.footer || roleObj.name });
+      await interaction.update({ content: null, embeds: [embed], components: [] });
+      return;
+    }
+
+    // ---- E. MODAL SUBMIT: REGISTER ----
+    if (interaction.isModalSubmit() && kind === 'edp_mr') {
+      const panelMsgId = parts[3] || '';
+      const maskHex = parts[4] || '0000';
+      const expSec = Number(parts[5]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const rawName = interaction.fields.getTextInputValue('staff_name') || '';
+      const rawNote = interaction.fields.getTextInputValue('slot_note') || '';
+      const staffName = resolveRosterName(rawName, rosterNames);
+      const slots = decodeSlotsMask(maskHex);
+
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'register', dateKey, slots, staffName, note: rawNote.trim() },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+        canManageOverride,
+        rawMessage: `[Panel Modal] ${staffName} (${slots.join(',')})`,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${roleObj.name} • ${displayName}: modal_register (${staffName})`;
+
+      await refreshPanelMessageInPlace(interaction.channel, panelMsgId, {
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        expiresAtSec: expSec,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(res.embed?.color || 0x10b981)
+        .setTitle(res.embed?.title || 'Kết quả đăng ký')
+        .setDescription(res.embed?.description || '')
+        .setFooter({ text: res.embed?.footer || roleObj.name });
+      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+
+    // ---- F. BUTTON: REPLACE PERSON -> STEP 1 PICK SHIFT ----
+    if (interaction.isButton() && kind === 'edp_br') {
+      if (!canManageOverride) {
+        await interaction.reply({
+          content: '🔒 Admin đã giới hạn quyền **Thay người** cho danh sách Quản lý trong `/admin`.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const panelMsgId = interaction.message?.id || '0';
+      const store = await getDutySchedulesStore(false, roleId);
+      const slotsMap = store.hospital?.[dateKey]?.slots || {};
+
+      const options = DUTY_SHIFT_SLOTS.map((slot) => {
+        const owners = Array.isArray(slotsMap[slot.id]) ? slotsMap[slot.id] : [];
+        return new StringSelectMenuOptionBuilder()
+          .setLabel(
+            owners.length > 0
+              ? `🔄 Ca ${slot.number} (${slot.timeRange}) — Đang trực: ${owners.join(', ').slice(0, 40)}`
+              : `⬜ Ca ${slot.number} (${slot.timeRange}) — Đang trống`
+          )
+          .setValue(slot.id);
+      });
+
+      const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`edp_ts|${roleId}|${dateKey}|${panelMsgId}|${expSec}`)
+          .setPlaceholder('🔄 Chọn ca muốn THAY NGƯỜI TRỰC...')
+          .setMinValues(1)
+          .setMaxValues(Math.min(4, options.length))
+          .addOptions(options)
+      );
+
+      await interaction.reply({
+        content: `🔄 **Thay người trực ngày ${formatDateVn(dateKey)}** — Bước 1: Chọn ca cần thay:`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // ---- G. REPLACE STEP 2: PICK NEW PERSON FROM EXCEL (OR CUSTOM MODAL) ----
+    if (interaction.isStringSelectMenu() && kind === 'edp_ts') {
+      const panelMsgId = parts[3] || '';
+      const expSec = Number(parts[4]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const selectedSlots = (interaction.values || []).filter((id) => SLOT_BY_ID.has(id));
+      const maskHex = encodeSlotsMask(selectedSlots);
+      const labelsText = selectedSlots.map((id) => SLOT_BY_ID.get(id)?.label).join(', ');
+
+      if (rosterNames.length > 0) {
+        const row = buildPersonPickerMenu({
+          customId: `edp_tp|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          rosterNames,
+          placeholder: '👤 Chọn tên người trực MỚI...',
+        });
+        await interaction.update({
+          content: `🔄 Đang thay người cho **${labelsText}** (ngày **${formatDateVn(dateKey)}**)\n👇 Bước 2: Chọn **tên nhân sự mới** bên dưới:`,
+          components: [row],
+        });
+      } else {
+        const modal = buildDutyModal({
+          customId: `edp_mt|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          title: `Thay người trực ${formatDateVn(dateKey)}`,
+          labelText: 'Tên Ingame người trực MỚI',
+        });
+        await interaction.showModal(modal);
+      }
+      return;
+    }
+
+    // ---- H. REPLACE STEP 3: APPLY SELECTED NEW PERSON ----
+    if (interaction.isStringSelectMenu() && kind === 'edp_tp') {
+      const panelMsgId = parts[3] || '';
+      const maskHex = parts[4] || '0000';
+      const expSec = Number(parts[5]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const picked = interaction.values?.[0] || '';
+
+      if (picked === '__custom__') {
+        const modal = buildDutyModal({
+          customId: `edp_mt|${roleId}|${dateKey}|${panelMsgId}|${maskHex}|${expSec}`,
+          title: `Thay người trực ${formatDateVn(dateKey)}`,
+          labelText: 'Tên Ingame người trực MỚI',
+        });
+        await interaction.showModal(modal);
+        return;
+      }
+
+      const newStaffName = picked.startsWith('name:') ? picked.slice(5) : picked;
+      const slots = decodeSlotsMask(maskHex);
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'replace', dateKey, slots, staffName: newStaffName, note: '' },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+        canManageOverride,
+        rawMessage: `[Panel Thay người] -> ${newStaffName} (${slots.join(',')})`,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${roleObj.name} • ${displayName}: panel_replace (${newStaffName})`;
+
+      await refreshPanelMessageInPlace(interaction.channel, panelMsgId, {
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        expiresAtSec: expSec,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(res.embed?.color || 0x3b82f6)
+        .setTitle(res.embed?.title || 'Đã thay người trực')
+        .setDescription(res.embed?.description || '')
+        .setFooter({ text: res.embed?.footer || roleObj.name });
+      await interaction.update({ content: null, embeds: [embed], components: [] });
+      return;
+    }
+
+    // ---- I. MODAL SUBMIT: REPLACE ----
+    if (interaction.isModalSubmit() && kind === 'edp_mt') {
+      const panelMsgId = parts[3] || '';
+      const maskHex = parts[4] || '0000';
+      const expSec = Number(parts[5]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const rawName = interaction.fields.getTextInputValue('staff_name') || '';
+      const rawNote = interaction.fields.getTextInputValue('slot_note') || '';
+      const newStaffName = resolveRosterName(rawName, rosterNames);
+      const slots = decodeSlotsMask(maskHex);
+
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'replace', dateKey, slots, staffName: newStaffName, note: rawNote.trim() },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+        canManageOverride,
+        rawMessage: `[Panel Modal Thay] -> ${newStaffName} (${slots.join(',')})`,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${roleObj.name} • ${displayName}: modal_replace (${newStaffName})`;
+
+      await refreshPanelMessageInPlace(interaction.channel, panelMsgId, {
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        expiresAtSec: expSec,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(res.embed?.color || 0x3b82f6)
+        .setTitle(res.embed?.title || 'Đã thay người trực')
+        .setDescription(res.embed?.description || '')
+        .setFooter({ text: res.embed?.footer || roleObj.name });
+      await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      return;
+    }
+
+    // ---- J. BUTTON: CANCEL SHIFT -> PICK OCCUPIED SHIFT(S) ----
+    if (interaction.isButton() && kind === 'edp_bc') {
+      if (!canManageOverride) {
+        await interaction.reply({
+          content: '🔒 Admin đã giới hạn quyền **Hủy ca** cho danh sách Quản lý trong `/admin`.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const panelMsgId = interaction.message?.id || '0';
+      const store = await getDutySchedulesStore(false, roleId);
+      const slotsMap = store.hospital?.[dateKey]?.slots || {};
+
+      const occupiedSlots = DUTY_SHIFT_SLOTS.filter((s) => slotsMap[s.id]?.length > 0);
+      if (occupiedSlots.length === 0) {
+        await interaction.reply({
+          content: `ℹ️ Lịch trực ngày **${formatDateVn(dateKey)}** hiện chưa có ca nào đăng ký để hủy.`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      const options = occupiedSlots.map((slot) =>
+        new StringSelectMenuOptionBuilder()
+          .setLabel(`🗑️ Ca ${slot.number} (${slot.timeRange}) — ${slotsMap[slot.id].join(', ').slice(0, 45)}`)
+          .setDescription('Bấm chọn để hủy ca trực này')
+          .setValue(slot.id)
+      );
+
+      const row = new ActionRowBuilder().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(`edp_cs|${roleId}|${dateKey}|${panelMsgId}|${expSec}`)
+          .setPlaceholder('🗑️ Chọn 1 hoặc nhiều ca muốn HỦY...')
+          .setMinValues(1)
+          .setMaxValues(Math.min(6, options.length))
+          .addOptions(options)
+      );
+
+      await interaction.reply({
+        content: `🗑️ **Hủy ca trực ngày ${formatDateVn(dateKey)}** — Chọn ca cần hủy bên dưới:`,
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // ---- K. CANCEL SHIFT SELECT SUBMIT ----
+    if (interaction.isStringSelectMenu() && kind === 'edp_cs') {
+      const panelMsgId = parts[3] || '';
+      const expSec = Number(parts[4]) || Math.floor(Date.now() / 1000) + 24 * 3600;
+      const selectedSlots = (interaction.values || []).filter((id) => SLOT_BY_ID.has(id));
+
+      const res = await executeDutyBotAction({
+        roleId,
+        roleName: roleObj.name,
+        parsed: { action: 'cancel', dateKey, slots: selectedSlots, staffName: '', note: '' },
+        actorDiscordTag: actorTag,
+        actorDiscordId: interaction.user?.id || '',
+        canManageOverride,
+        rawMessage: `[Panel Hủy ca] (${selectedSlots.join(',')})`,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${roleObj.name} • ${displayName}: panel_cancel (${selectedSlots.join(',')})`;
+
+      await refreshPanelMessageInPlace(interaction.channel, panelMsgId, {
+        roleId,
+        roleName: roleObj.name,
+        dateKey,
+        expiresAtSec: expSec,
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(res.embed?.color || 0xf43f5e)
+        .setTitle(res.embed?.title || 'Đã hủy ca trực')
+        .setDescription(res.embed?.description || '')
+        .setFooter({ text: res.embed?.footer || roleObj.name });
+      await interaction.update({ content: null, embeds: [embed], components: [] });
+    }
+  } catch (err) {
+    console.error('[DiscordDutyBot] Lỗi xử lý tương tác nút/menu:', err?.message || err);
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction
+        .reply({
+          content: '⚠️ Có lỗi nhỏ khi xử lý thao tác. Hãy bấm **Làm mới** trên bảng rồi thử lại nhé!',
+          flags: MessageFlags.Ephemeral,
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+// ============================================================================
 // DISCORD.JS LIVE CLIENT RUNTIME MANAGER
 // ============================================================================
 let discordClient = null;
@@ -1138,7 +1867,20 @@ async function handleIncomingDiscordMessage(message) {
     if (result?.reaction) {
       await message.react(result.reaction).catch(() => {});
     }
-    if (result?.embed) {
+    if (result?.action === 'schedule') {
+      // Send full 24h Interactive VIP Duty Panel (Dropdown + 4 Buttons!)
+      const expSec = Math.floor(Date.now() / 1000) + 24 * 3600;
+      const panelPayload = buildInteractiveDutyPanelPayload({
+        roleId: matchedRole.id,
+        roleName: matchedRole.name,
+        dateKey: result.dateKey || parsed.dateKey || getTodayVnDateStr(),
+        dayEntry: result.dayEntry || null,
+        expiresAtSec: expSec,
+      });
+      await message
+        .reply({ ...panelPayload, allowedMentions: { repliedUser: false } })
+        .catch(() => {});
+    } else if (result?.embed) {
       const embed = new EmbedBuilder()
         .setColor(result.embed.color || 0x2563eb)
         .setTitle(result.embed.title || 'EMS AI Duty Bot')
@@ -1194,6 +1936,7 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
   });
 
   client.on('messageCreate', handleIncomingDiscordMessage);
+  client.on('interactionCreate', handleDiscordInteraction);
 
   client.on('error', (err) => {
     botState.lastError = String(err?.message || err || 'Lỗi kết nối Discord Gateway');
