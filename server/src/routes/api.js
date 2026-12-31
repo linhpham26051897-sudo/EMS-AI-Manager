@@ -126,6 +126,17 @@ import {
   startGeminiVideoUploadSession,
   uploadGeminiVideoChunk,
 } from '../services/geminiService.js';
+import {
+  getDiscordBotConfig,
+  sanitizeDiscordChannelId,
+  saveDiscordBotConfig,
+  toPublicDiscordBotConfig,
+} from '../data/discordBotConfig.js';
+import {
+  getDiscordBotStatus,
+  parseDutyCommandDeterministic,
+  startOrSyncDiscordDutyBot,
+} from '../services/discordDutyBot.js';
 
 const router = express.Router();
 
@@ -744,6 +755,8 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
         hasDiscordWebhook: Boolean(r.discordWebhookUrl),
         hasDiscordTimeWebhook: Boolean(r.discordTimeWebhookUrl),
         hasDiscordPointsWebhook: Boolean(r.discordPointsWebhookUrl),
+        discordDutyChannelId: sanitizeDiscordChannelId(r.discordDutyChannelId),
+        hasDiscordDutyChannel: Boolean(sanitizeDiscordChannelId(r.discordDutyChannelId)),
         keyCount: members.length,
         onlineCount: members.filter((m) => m.isOnline).length,
         members,
@@ -764,6 +777,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     discordWebhookUrl = '',
     discordTimeWebhookUrl = '',
     discordPointsWebhookUrl = '',
+    discordDutyChannelId = '',
   } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 60);
   if (!cleanName) {
@@ -790,6 +804,13 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
       error: 'Link Discord Webhook (BXH Điểm) không hợp lệ (phải bắt đầu bằng https://discord.com/api/webhooks/...).',
     });
   }
+  const rawDutyChannel = String(discordDutyChannelId || '').trim();
+  const cleanDutyChannel = sanitizeDiscordChannelId(rawDutyChannel);
+  if (rawDutyChannel && !cleanDutyChannel) {
+    return res.status(400).json({
+      error: 'ID Kênh Discord nhận đăng ký trực không hợp lệ (hãy dán ID số 17–21 chữ số hoặc link kênh Discord).',
+    });
+  }
 
   const rolesStore = await getRolesStore();
   if (rolesStore.roles.some((r) => r.name.toLowerCase() === cleanName.toLowerCase())) {
@@ -804,6 +825,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     discordWebhookUrl: cleanWebhook,
     discordTimeWebhookUrl: cleanTimeWebhook,
     discordPointsWebhookUrl: cleanPointsWebhook,
+    discordDutyChannelId: cleanDutyChannel,
     isDefault: false,
     createdAt: new Date().toISOString(),
   };
@@ -826,6 +848,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
       hasDiscordWebhook: Boolean(newRole.discordWebhookUrl),
       hasDiscordTimeWebhook: Boolean(newRole.discordTimeWebhookUrl),
       hasDiscordPointsWebhook: Boolean(newRole.discordPointsWebhookUrl),
+      hasDiscordDutyChannel: Boolean(newRole.discordDutyChannelId),
       keyCount: 0,
       onlineCount: 0,
       members: [],
@@ -844,6 +867,7 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     discordWebhookUrl,
     discordTimeWebhookUrl,
     discordPointsWebhookUrl,
+    discordDutyChannelId,
   } = req.body || {};
   const rolesStore = await getRolesStore();
   const target = rolesStore.roles.find((r) => r.id === id);
@@ -901,6 +925,27 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     }
     target.discordPointsWebhookUrl = cleanPointsWebhook;
   }
+  if (discordDutyChannelId !== undefined) {
+    const rawDutyChannel = String(discordDutyChannelId || '').trim();
+    const cleanDutyChannel = sanitizeDiscordChannelId(rawDutyChannel);
+    if (rawDutyChannel && !cleanDutyChannel) {
+      return res.status(400).json({
+        error: 'ID Kênh Discord nhận đăng ký trực không hợp lệ (hãy dán ID số 17–21 chữ số hoặc link kênh Discord).',
+      });
+    }
+    // Prevent 2 different Roles from accidentally binding the exact same Discord Channel ID
+    if (
+      cleanDutyChannel &&
+      rolesStore.roles.some(
+        (r) => r.id !== id && sanitizeDiscordChannelId(r.discordDutyChannelId) === cleanDutyChannel
+      )
+    ) {
+      return res.status(400).json({
+        error: 'ID Kênh Discord này đang được gắn cho một Role khác! Mỗi Role hãy dùng 1 kênh riêng.',
+      });
+    }
+    target.discordDutyChannelId = cleanDutyChannel;
+  }
 
   await saveRolesStore(rolesStore);
   res.json({
@@ -910,8 +955,132 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
       hasDiscordWebhook: Boolean(target.discordWebhookUrl),
       hasDiscordTimeWebhook: Boolean(target.discordTimeWebhookUrl),
       hasDiscordPointsWebhook: Boolean(target.discordPointsWebhookUrl),
+      hasDiscordDutyChannel: Boolean(target.discordDutyChannelId),
     },
   });
+});
+
+// ================= MASTER ADMIN ONLY: DISCORD DUTY BOT AI =================
+router.get('/admin/discord-bot', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ quản trị gốc (/admin) mới có quyền cấu hình Discord Bot AI.',
+    });
+  }
+  const [cfg, rolesStore] = await Promise.all([
+    getDiscordBotConfig(req.query.refresh === '1'),
+    getRolesStore(false),
+  ]);
+  const linkedChannels = (rolesStore.roles || [])
+    .filter((r) => Boolean(sanitizeDiscordChannelId(r.discordDutyChannelId)))
+    .map((r) => ({
+      roleId: r.id,
+      roleName: r.name,
+      channelId: sanitizeDiscordChannelId(r.discordDutyChannelId),
+    }));
+  res.json({
+    ok: true,
+    config: toPublicDiscordBotConfig(cfg),
+    status: getDiscordBotStatus(),
+    linkedChannels,
+  });
+});
+
+router.put('/admin/discord-bot', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ quản trị gốc (/admin) mới có quyền cấu hình Discord Bot AI.',
+    });
+  }
+  const {
+    enabled,
+    botToken,
+    clearToken = false,
+    geminiApiKey,
+    clearGeminiApiKey = false,
+    mode,
+    managerDiscordIds,
+  } = req.body || {};
+
+  const patch = {};
+  if (enabled !== undefined) patch.enabled = Boolean(enabled);
+  if (clearToken) {
+    patch.clearToken = true;
+    patch.enabled = false;
+  } else if (botToken !== undefined && String(botToken).trim()) {
+    patch.botToken = String(botToken).trim();
+  }
+  if (clearGeminiApiKey) {
+    patch.clearGeminiApiKey = true;
+  } else if (geminiApiKey !== undefined && String(geminiApiKey).trim()) {
+    patch.geminiApiKey = String(geminiApiKey).trim();
+  }
+  if (mode !== undefined) {
+    patch.mode = mode === 'prefix_only' ? 'prefix_only' : 'free_chat';
+  }
+  if (managerDiscordIds !== undefined) {
+    patch.managerDiscordIds = managerDiscordIds;
+  }
+
+  const saved = await saveDiscordBotConfig(patch);
+  const status = await startOrSyncDiscordDutyBot(false);
+  const rolesStore = await getRolesStore(false);
+  const linkedChannels = (rolesStore.roles || [])
+    .filter((r) => Boolean(sanitizeDiscordChannelId(r.discordDutyChannelId)))
+    .map((r) => ({
+      roleId: r.id,
+      roleName: r.name,
+      channelId: sanitizeDiscordChannelId(r.discordDutyChannelId),
+    }));
+
+  logAuditEvent({
+    req,
+    category: 'admin',
+    severity: 'info',
+    action: saved.enabled ? 'Cập nhật & Bật Discord Bot AI Lịch trực' : 'Cập nhật / Tắt Discord Bot AI Lịch trực',
+    details: `Chế độ: ${saved.mode === 'free_chat' ? 'Nhắn tự do + Lệnh' : 'Chỉ lệnh !truc/!thay/!huy'} • Trạng thái: ${status.status}${status.botTag ? ` (${status.botTag})` : ''}`,
+  });
+
+  res.json({
+    ok: true,
+    config: toPublicDiscordBotConfig(saved),
+    status,
+    linkedChannels,
+  });
+});
+
+router.post('/admin/discord-bot/reconnect', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ quản trị gốc (/admin) mới có quyền khởi động lại Discord Bot AI.',
+    });
+  }
+  const status = await startOrSyncDiscordDutyBot(false);
+  res.json({ ok: true, status });
+});
+
+router.post('/admin/discord-bot/test-parse', requireAdmin, async (req, res) => {
+  if (req.adminAuth?.type !== 'master') {
+    return res.status(403).json({
+      error: 'Chỉ quản trị gốc (/admin) mới có quyền kiểm thử Discord Bot AI.',
+    });
+  }
+  const { message = '', roleId = DEFAULT_ROLE_ID } = req.body || {};
+  const cleanMsg = String(message || '').trim();
+  if (!cleanMsg) {
+    return res.status(400).json({ error: 'Hãy nhập 1 tin nhắn mẫu để thử phân tích.' });
+  }
+  const [cfg, roleDb] = await Promise.all([
+    getDiscordBotConfig(false),
+    readDbForRoleAsync(roleId),
+  ]);
+  const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+  const parsed = parseDutyCommandDeterministic(cleanMsg, {
+    mode: cfg.mode,
+    rosterNames,
+    fallbackAuthorName: 'Bác Sĩ Mẫu',
+  });
+  res.json({ ok: true, parsed, rosterCount: rosterNames.length });
 });
 
 router.delete('/admin/roles/:id', requireAdmin, async (req, res) => {

@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getSupabaseClient, syncSettingToSupabase } from './supabaseStorage.js';
+import { sanitizeDiscordChannelId } from './discordBotConfig.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,6 +39,8 @@ export function toPublicRole(role) {
     hasDiscordWebhook: Boolean(role.discordWebhookUrl),
     hasDiscordTimeWebhook: Boolean(role.discordTimeWebhookUrl),
     hasDiscordPointsWebhook: Boolean(role.discordPointsWebhookUrl),
+    discordDutyChannelId: sanitizeDiscordChannelId(role.discordDutyChannelId),
+    hasDiscordDutyChannel: Boolean(sanitizeDiscordChannelId(role.discordDutyChannelId)),
     createdAt: role.createdAt || '',
   };
 }
@@ -58,6 +61,7 @@ function createDefaultRole() {
     discordWebhookUrl: '',
     discordTimeWebhookUrl: '',
     discordPointsWebhookUrl: '',
+    discordDutyChannelId: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -74,6 +78,7 @@ function ensureDefaultRole(rolesList) {
     discordWebhookUrl: sanitizeDiscordWebhookUrl(r.discordWebhookUrl),
     discordTimeWebhookUrl: sanitizeDiscordWebhookUrl(r.discordTimeWebhookUrl),
     discordPointsWebhookUrl: sanitizeDiscordWebhookUrl(r.discordPointsWebhookUrl),
+    discordDutyChannelId: sanitizeDiscordChannelId(r.discordDutyChannelId),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

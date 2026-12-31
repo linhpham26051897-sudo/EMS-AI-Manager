@@ -55,6 +55,9 @@ import {
   ScrollText,
   AlertTriangle,
   Image as ImageIcon,
+  Bot,
+  MessageSquare,
+  Zap,
 } from 'lucide-react';
 import { useEmsData } from '../context/EmsDataContext';
 import type {
@@ -82,6 +85,7 @@ import {
   adminDeleteRoleApi,
   adminDeleteVideoApi,
   adminFetchAuditLogsApi,
+  adminFetchDiscordBotApi,
   adminFetchKeysApi,
   adminFetchNotificationsApi,
   adminFetchRolesApi,
@@ -90,10 +94,13 @@ import {
   adminLogoutApi,
   adminMoveVideoRoleApi,
   adminPruneVideosApi,
+  adminReconnectDiscordBotApi,
   adminRestoreAuditSnapshotApi,
   adminRestoreBackupApi,
+  adminSaveDiscordBotApi,
   adminSendNotificationApi,
   adminSessionApi,
+  adminTestDiscordBotParseApi,
   adminUpdateKeyApi,
   adminUpdateKeySettingsApi,
   adminUpdateRoleApi,
@@ -120,6 +127,7 @@ type AdminTab =
   | 'track-keys'
   | 'audit-logs'
   | 'notifications'
+  | 'discord-bot'
   | 'cloud'
   | 'security';
 type TrackFilter = 'all' | 'online' | 'active' | 'blocked';
@@ -278,6 +286,7 @@ export function AdminPage() {
   const [newRoleWebhook, setNewRoleWebhook] = useState('');
   const [newRoleTimeWebhook, setNewRoleTimeWebhook] = useState('');
   const [newRolePointsWebhook, setNewRolePointsWebhook] = useState('');
+  const [newRoleDutyChannelId, setNewRoleDutyChannelId] = useState('');
   const [creatingRole, setCreatingRole] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
@@ -286,7 +295,57 @@ export function AdminPage() {
   const [editRoleWebhook, setEditRoleWebhook] = useState('');
   const [editRoleTimeWebhook, setEditRoleTimeWebhook] = useState('');
   const [editRolePointsWebhook, setEditRolePointsWebhook] = useState('');
+  const [editRoleDutyChannelId, setEditRoleDutyChannelId] = useState('');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
+
+  // Master-Only Discord Duty Bot AI states
+  const [botLoading, setBotLoading] = useState(false);
+  const [botSaving, setBotSaving] = useState(false);
+  const [botReconnecting, setBotReconnecting] = useState(false);
+  const [botError, setBotError] = useState<string | null>(null);
+  const [botEnabled, setBotEnabled] = useState(false);
+  const [botHasToken, setBotHasToken] = useState(false);
+  const [botTokenMasked, setBotTokenMasked] = useState('');
+  const [botTokenInput, setBotTokenInput] = useState('');
+  const [botHasGeminiKey, setBotHasGeminiKey] = useState(false);
+  const [botGeminiKeyMasked, setBotGeminiKeyMasked] = useState('');
+  const [botGeminiKeyInput, setBotGeminiKeyInput] = useState('');
+  const [botHasEnvGeminiKey, setBotHasEnvGeminiKey] = useState(false);
+  const [botMode, setBotMode] = useState<'free_chat' | 'prefix_only'>('free_chat');
+  const [botManagerIdsText, setBotManagerIdsText] = useState('');
+  const [botStatus, setBotStatus] = useState<{
+    status: 'stopped' | 'connecting' | 'online' | 'error';
+    botTag: string;
+    botId: string;
+    guildCount: number;
+    lastError: string;
+    connectedAt: string;
+    messagesHandled: number;
+    lastEventSummary: string;
+  }>({
+    status: 'stopped',
+    botTag: '',
+    botId: '',
+    guildCount: 0,
+    lastError: '',
+    connectedAt: '',
+    messagesHandled: 0,
+    lastEventSummary: '',
+  });
+  const [botLinkedChannels, setBotLinkedChannels] = useState<
+    { roleId: string; roleName: string; channelId: string }[]
+  >([]);
+  const [botTestMsg, setBotTestMsg] = useState('Ponie Sweetie 20h-22h (vô trễ 5p)');
+  const [botTestRoleId, setBotTestRoleId] = useState('default');
+  const [botTestBusy, setBotTestBusy] = useState(false);
+  const [botTestResult, setBotTestResult] = useState<{
+    action: string;
+    dateKey?: string;
+    slots?: string[];
+    staffName?: string;
+    note?: string;
+    needsAi?: boolean;
+  } | null>(null);
 
   // Admin Video Vault states (organized by Role)
   const [videosList, setVideosList] = useState<ArchivedVideoItem[]>([]);
@@ -477,6 +536,28 @@ export function AdminPage() {
     }
   }, []);
 
+  const loadDiscordBot = useCallback(async (forceRefresh = false) => {
+    setBotLoading(true);
+    setBotError(null);
+    try {
+      const res = await adminFetchDiscordBotApi(forceRefresh);
+      setBotEnabled(res.config.enabled);
+      setBotHasToken(res.config.hasToken);
+      setBotTokenMasked(res.config.tokenMasked);
+      setBotHasGeminiKey(res.config.hasBotGeminiKey);
+      setBotGeminiKeyMasked(res.config.botGeminiKeyMasked);
+      setBotHasEnvGeminiKey(res.config.hasEnvGeminiKey);
+      setBotMode(res.config.mode);
+      setBotManagerIdsText((res.config.managerDiscordIds || []).join(', '));
+      setBotStatus(res.status);
+      setBotLinkedChannels(res.linkedChannels || []);
+    } catch (err) {
+      setBotError(err instanceof Error ? err.message : 'Không thể tải cấu hình Bot Discord.');
+    } finally {
+      setBotLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     adminSessionApi()
       .then((res) => {
@@ -495,13 +576,14 @@ export function AdminPage() {
           loadNotifications(false);
           if (isMaster) {
             loadAuditLogs(false);
+            loadDiscordBot(false);
           }
           refresh();
         }
       })
       .catch(() => {})
       .finally(() => setCheckingSession(false));
-  }, [loadRoles, loadVideos, loadKeys, loadNotifications, loadAuditLogs, refresh]);
+  }, [loadRoles, loadVideos, loadKeys, loadNotifications, loadAuditLogs, loadDiscordBot, refresh]);
 
   // Auto-refresh master-only tracking / audit tabs every 15 seconds while viewing them
   useEffect(() => {
@@ -536,6 +618,7 @@ export function AdminPage() {
         loadKeys(true),
         loadNotifications(true),
         loadAuditLogs(true),
+        loadDiscordBot(true),
         refresh(),
       ]);
     } catch (err) {
@@ -751,14 +834,20 @@ export function AdminPage() {
         discordWebhookUrl: newRoleWebhook.trim(),
         discordTimeWebhookUrl: newRoleTimeWebhook.trim(),
         discordPointsWebhookUrl: newRolePointsWebhook.trim(),
+        discordDutyChannelId: newRoleDutyChannelId.trim(),
       });
       setNewRoleName('');
       setNewRoleDesc('');
       setNewRoleWebhook('');
       setNewRoleTimeWebhook('');
       setNewRolePointsWebhook('');
+      setNewRoleDutyChannelId('');
       showToast(`Đã tạo Role "${res.role.name}" thành công!`);
-      await Promise.all([loadRoles(false), refresh()]);
+      await Promise.all([
+        loadRoles(false),
+        authType === 'master' ? loadDiscordBot(false) : Promise.resolve(),
+        refresh(),
+      ]);
     } catch (err) {
       setRoleError(err instanceof Error ? err.message : 'Không thể tạo Role mới.');
     } finally {
@@ -774,6 +863,7 @@ export function AdminPage() {
     setEditRoleWebhook(role.discordWebhookUrl || '');
     setEditRoleTimeWebhook(role.discordTimeWebhookUrl || '');
     setEditRolePointsWebhook(role.discordPointsWebhookUrl || '');
+    setEditRoleDutyChannelId(role.discordDutyChannelId || '');
     setRoleError(null);
   };
 
@@ -788,14 +878,111 @@ export function AdminPage() {
         discordWebhookUrl: editRoleWebhook.trim(),
         discordTimeWebhookUrl: editRoleTimeWebhook.trim(),
         discordPointsWebhookUrl: editRolePointsWebhook.trim(),
+        discordDutyChannelId: editRoleDutyChannelId.trim(),
       });
       setEditingRoleId(null);
       showToast('Đã cập nhật thông tin Role!');
-      await Promise.all([loadRoles(false), loadKeys(false), refresh()]);
+      await Promise.all([
+        loadRoles(false),
+        loadKeys(false),
+        authType === 'master' ? loadDiscordBot(false) : Promise.resolve(),
+        refresh(),
+      ]);
     } catch (err) {
       setRoleError(err instanceof Error ? err.message : 'Không thể cập nhật Role.');
     } finally {
       setBusyRoleId(null);
+    }
+  };
+
+  const handleSaveDiscordBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBotSaving(true);
+    setBotError(null);
+    try {
+      const res = await adminSaveDiscordBotApi({
+        enabled: botEnabled,
+        botToken: botTokenInput.trim() || undefined,
+        geminiApiKey: botGeminiKeyInput.trim() || undefined,
+        mode: botMode,
+        managerDiscordIds: botManagerIdsText,
+      });
+      setBotEnabled(res.config.enabled);
+      setBotHasToken(res.config.hasToken);
+      setBotTokenMasked(res.config.tokenMasked);
+      setBotTokenInput('');
+      setBotHasGeminiKey(res.config.hasBotGeminiKey);
+      setBotGeminiKeyMasked(res.config.botGeminiKeyMasked);
+      setBotGeminiKeyInput('');
+      setBotMode(res.config.mode);
+      setBotManagerIdsText((res.config.managerDiscordIds || []).join(', '));
+      setBotStatus(res.status);
+      setBotLinkedChannels(res.linkedChannels || []);
+      if (res.status.status === 'online') {
+        showToast(`Bot Discord AI đã kết nối Online (${res.status.botTag})!`);
+      } else if (res.status.status === 'error') {
+        setBotError(res.status.lastError || 'Không thể kết nối Bot Discord.');
+      } else {
+        showToast('Đã lưu cấu hình Bot Discord AI!');
+      }
+    } catch (err) {
+      setBotError(err instanceof Error ? err.message : 'Không thể lưu cấu hình Bot Discord.');
+    } finally {
+      setBotSaving(false);
+    }
+  };
+
+  const handleClearDiscordBotToken = async () => {
+    if (!window.confirm('Ngắt kết nối và xóa Discord Bot Token hiện tại khỏi hệ thống?')) return;
+    setBotSaving(true);
+    setBotError(null);
+    try {
+      const res = await adminSaveDiscordBotApi({ clearToken: true, enabled: false });
+      setBotEnabled(false);
+      setBotHasToken(false);
+      setBotTokenMasked('');
+      setBotTokenInput('');
+      setBotStatus(res.status);
+      showToast('Đã ngắt kết nối và xóa Discord Bot Token.');
+    } catch (err) {
+      setBotError(err instanceof Error ? err.message : 'Không thể xóa Bot Token.');
+    } finally {
+      setBotSaving(false);
+    }
+  };
+
+  const handleReconnectDiscordBot = async () => {
+    setBotReconnecting(true);
+    setBotError(null);
+    try {
+      const res = await adminReconnectDiscordBotApi();
+      setBotStatus(res.status);
+      if (res.status.status === 'online') {
+        showToast(`Đã kết nối lại Bot (${res.status.botTag})!`);
+      } else if (res.status.lastError) {
+        setBotError(res.status.lastError);
+      }
+    } catch (err) {
+      setBotError(err instanceof Error ? err.message : 'Không thể kết nối lại Bot.');
+    } finally {
+      setBotReconnecting(false);
+    }
+  };
+
+  const handleTestDiscordBotParse = async () => {
+    if (!botTestMsg.trim()) return;
+    setBotTestBusy(true);
+    setBotTestResult(null);
+    try {
+      const res = await adminTestDiscordBotParseApi({
+        message: botTestMsg.trim(),
+        roleId: botTestRoleId,
+      });
+      setBotTestResult(res.parsed);
+    } catch (err) {
+      setBotError(err instanceof Error ? err.message : 'Không thể chạy thử phân tích.');
+    } finally {
+      setBotTestBusy(false);
     }
   };
 
@@ -1604,6 +1791,31 @@ export function AdminPage() {
           {authType === 'master' && (
             <button
               type="button"
+              onClick={() => {
+                setActiveTab('discord-bot');
+                loadDiscordBot(false);
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+                activeTab === 'discord-bot'
+                  ? 'bg-[#5865F2] text-white shadow-sm'
+                  : 'text-[#475569] hover:bg-[#F1F5FD] hover:text-[#0F1B33]'
+              }`}
+            >
+              <Bot className="w-4 h-4" />
+              Bot Discord AI
+              {botStatus.status === 'online' && (
+                <span
+                  className={`w-2 h-2 rounded-full animate-pulse ${
+                    activeTab === 'discord-bot' ? 'bg-emerald-300' : 'bg-emerald-500'
+                  }`}
+                />
+              )}
+            </button>
+          )}
+
+          {authType === 'master' && (
+            <button
+              type="button"
               onClick={() => setActiveTab('cloud')}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
                 activeTab === 'cloud'
@@ -1752,6 +1964,19 @@ export function AdminPage() {
                   </div>
 
                   <div>
+                    <label className="block text-xs font-bold text-[#5865F2] mb-1.5">
+                      ID Kênh Discord Đăng ký trực (Bot AI tự điền ca)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRoleDutyChannelId}
+                      onChange={(e) => setNewRoleDutyChannelId(e.target.value)}
+                      placeholder="VD: 1324567890123456789 hoặc dán link kênh Discord"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#5865F2] outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
                     <label className="block text-xs font-bold text-[#1E293B] mb-2">
                       Màu nhận diện Role
                     </label>
@@ -1893,6 +2118,18 @@ export function AdminPage() {
                                 placeholder="https://discord.com/api/webhooks/... (kênh riêng BXH Điểm)"
                               />
                             </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-[#5865F2] mb-1">
+                                ID Kênh Discord Đăng ký trực (Bot AI tự điền ca)
+                              </label>
+                              <input
+                                type="text"
+                                value={editRoleDutyChannelId}
+                                onChange={(e) => setEditRoleDutyChannelId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-[#5865F2]"
+                                placeholder="VD: 1324567890123456789 hoặc dán link kênh Discord"
+                              />
+                            </div>
                             <div className="flex flex-wrap gap-1.5">
                               {ROLE_COLOR_LIST.map((c) => (
                                 <button
@@ -1970,6 +2207,14 @@ export function AdminPage() {
                                         title="Role này đã gắn Discord Webhook kênh riêng BXH Điểm"
                                       >
                                         <Send className="w-2.5 h-2.5" /> BXH Điểm
+                                      </span>
+                                    )}
+                                    {(role.discordDutyChannelId || role.hasDiscordDutyChannel) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] text-[#4338CA] text-[10px] font-extrabold"
+                                        title={`Kênh Bot AI đăng ký trực: ${role.discordDutyChannelId}`}
+                                      >
+                                        <Bot className="w-2.5 h-2.5" /> Bot Trực AI
                                       </span>
                                     )}
                                   </div>
@@ -4993,6 +5238,461 @@ export function AdminPage() {
                   })}
                 </div>
               )}
+            </section>
+          </div>
+        )}
+
+        {/* ==================== MASTER-ONLY TAB: DISCORD DUTY BOT AI ==================== */}
+        {authType === 'master' && activeTab === 'discord-bot' && (
+          <div className="space-y-6">
+            {/* Live Status Header */}
+            <section className="rounded-3xl bg-gradient-to-r from-[#0F172A] via-[#1E1B4B] to-[#312E81] text-white p-6 shadow-md flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-4 max-w-2xl">
+                <div className="w-12 h-12 rounded-2xl bg-[#5865F2] text-white flex items-center justify-center shrink-0 shadow-lg shadow-[#5865F2]/30">
+                  <Bot className="w-6 h-6" />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
+                      Bot AI Đăng ký Lịch trực Discord
+                    </h2>
+                    {botStatus.status === 'online' ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-xs font-extrabold">
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        Online • {botStatus.botTag} ({botStatus.guildCount} server)
+                      </span>
+                    ) : botStatus.status === 'connecting' ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-extrabold">
+                        <Loader2 className="w-3 h-3 animate-spin" /> Đang kết nối...
+                      </span>
+                    ) : botStatus.status === 'error' ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/40 text-rose-200 text-xs font-extrabold">
+                        <AlertCircle className="w-3 h-3" /> Lỗi kết nối
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/20 text-slate-300 text-xs font-bold">
+                        Đang tắt
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-300">
+                    Bác sĩ nhắn tên + giờ lên kênh Discord của Khoa → Bot AI tự nhận diện, giữ ca theo luật{' '}
+                    <strong className="text-white">ai đăng ký trước là của người đó</strong>, hỗ trợ{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-white/10 text-sky-200">!thay</code> và{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-white/10 text-rose-200">!huy</code>, tự đồng bộ thẳng lên Web &amp; Lịch Quán Bar (+7 ngày).
+                  </p>
+                  {botStatus.messagesHandled > 0 && (
+                    <p className="text-[11px] text-emerald-300/90 pt-0.5">
+                      Đã xử lý {botStatus.messagesHandled} lượt • Gần nhất: {botStatus.lastEventSummary}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={botLoading}
+                  onClick={() => loadDiscordBot(true)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-bold text-white transition cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${botLoading ? 'animate-spin' : ''}`} />
+                  Làm mới
+                </button>
+                {botHasToken && botEnabled && (
+                  <button
+                    type="button"
+                    disabled={botReconnecting}
+                    onClick={handleReconnectDiscordBot}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] text-xs font-extrabold text-white shadow-sm transition cursor-pointer disabled:opacity-50"
+                  >
+                    {botReconnecting ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Zap className="w-3.5 h-3.5" />
+                    )}
+                    Kết nối lại Bot
+                  </button>
+                )}
+              </div>
+            </section>
+
+            {(botError || botStatus.lastError) && (
+              <div className="flex items-start gap-2.5 rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs font-bold text-rose-700">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{botError || botStatus.lastError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Left (7 cols): Config Form */}
+              <form
+                onSubmit={handleSaveDiscordBot}
+                className="lg:col-span-7 rounded-3xl bg-white border border-[#DCE6F5] p-6 shadow-xs space-y-5"
+              >
+                <div className="flex items-center justify-between gap-3 border-b border-[#EAF0FA] pb-4">
+                  <div>
+                    <h3 className="text-base font-extrabold text-[#0F1B33]">
+                      Cấu hình kết nối Bot Discord (Chỉ /admin gốc)
+                    </h3>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      Lưu bảo mật trên Supabase Cloud — tự động khởi động lại khi máy chủ bật
+                    </p>
+                  </div>
+
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <span className="text-xs font-extrabold text-[#1E293B]">
+                      {botEnabled ? 'Đang BẬT' : 'Đang TẮT'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setBotEnabled((v) => !v)}
+                      className={`relative w-12 h-6 rounded-full transition cursor-pointer ${
+                        botEnabled ? 'bg-emerald-500' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                          botEnabled ? 'translate-x-6' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </label>
+                </div>
+
+                {/* Bot Token */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-extrabold text-[#1E293B]">
+                      Discord Bot Token *
+                    </label>
+                    {botHasToken && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                          Đã lưu: {botTokenMasked}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={handleClearDiscordBotToken}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Xóa Token
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    value={botTokenInput}
+                    onChange={(e) => setBotTokenInput(e.target.value)}
+                    placeholder={
+                      botHasToken
+                        ? 'Để trống để giữ nguyên Token hiện tại, hoặc dán Token mới để thay...'
+                        : 'Dán Discord Bot Token từ discord.com/developers/applications...'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#5865F2] outline-none text-xs font-mono"
+                  />
+                </div>
+
+                {/* Listening Mode */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-extrabold text-[#1E293B]">
+                    Chế độ nhận tin nhắn trong kênh trực
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setBotMode('free_chat')}
+                      className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
+                        botMode === 'free_chat'
+                          ? 'bg-[#EEF2FF] border-[#5865F2] ring-2 ring-[#5865F2]/20'
+                          : 'bg-[#F8FBFF] border-[#DCE6F5] hover:bg-white'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-[#0F1B33]">
+                        ✨ Nhắn tự do + Lệnh AI (Khuyên dùng)
+                      </p>
+                      <p className="text-[11px] text-[#64748B] mt-1">
+                        Chỉ cần nhắn <code>Ponie Sweetie 20h-22h</code> là Bot tự hiểu &amp; điền ngay, vẫn hỗ trợ đầy đủ <code>!thay</code>, <code>!huy</code>, <code>!lich</code>.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setBotMode('prefix_only')}
+                      className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
+                        botMode === 'prefix_only'
+                          ? 'bg-[#EEF2FF] border-[#5865F2] ring-2 ring-[#5865F2]/20'
+                          : 'bg-[#F8FBFF] border-[#DCE6F5] hover:bg-white'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold text-[#0F1B33]">
+                        ⌨️ Chỉ nhận theo đầu lệnh (!truc / !thay / !huy)
+                      </p>
+                      <p className="text-[11px] text-[#64748B] mt-1">
+                        Dùng khi kênh trực hay có người trò chuyện qua lại và bạn chỉ muốn Bot phản hồi khi gõ dấu <code>!</code>.
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Optional Manager Allowlist */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-extrabold text-[#1E293B]">
+                    Giới hạn ID Role / ID User Discord được dùng lệnh <code>!thay</code> &amp; <code>!huy</code> (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={botManagerIdsText}
+                    onChange={(e) => setBotManagerIdsText(e.target.value)}
+                    placeholder="Để trống = Ai trong kênh trực cũng dùng được !thay & !huy • Hoặc dán ID cách nhau dấu phẩy"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#5865F2] outline-none text-xs font-mono"
+                  />
+                </div>
+
+                {/* Optional Gemini API Key for Bot AI */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-extrabold text-[#1E293B]">
+                      Gemini API Key riêng cho Bot hiểu câu tự nhiên (tùy chọn)
+                    </label>
+                    {botHasGeminiKey ? (
+                      <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-lg">
+                        Đã lưu: {botGeminiKeyMasked}
+                      </span>
+                    ) : botHasEnvGeminiKey ? (
+                      <span className="text-[11px] font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-lg">
+                        Đang dùng Key máy chủ sẵn có
+                      </span>
+                    ) : null}
+                  </div>
+                  <input
+                    type="password"
+                    value={botGeminiKeyInput}
+                    onChange={(e) => setBotGeminiKeyInput(e.target.value)}
+                    placeholder="Để trống nếu máy chủ đã có sẵn GEMINI_API_KEY (các lệnh chuẩn vẫn chạy 0ms không cần AI)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#5865F2] outline-none text-xs font-mono"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <p className="text-[11px] text-[#64748B]">
+                    Mỗi Role gắn 1 kênh riêng ở tab{' '}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('roles')}
+                      className="font-extrabold text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Quản lý Role
+                    </button>
+                    .
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={botSaving}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-sm transition cursor-pointer"
+                  >
+                    {botSaving ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Đang lưu &amp; kết nối...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" /> Lưu &amp; Áp dụng Bot
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              {/* Right (5 cols): Linked Channels + Interactive Test Sandbox */}
+              <div className="lg:col-span-5 space-y-5">
+                {/* Linked Role Channels */}
+                <section className="rounded-3xl bg-white border border-[#DCE6F5] p-5 shadow-xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-extrabold text-[#0F1B33] flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-[#5865F2]" />
+                      Kênh Discord đã gắn theo Role ({botLinkedChannels.length})
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('roles')}
+                      className="text-xs font-bold text-[#2563EB] hover:underline cursor-pointer"
+                    >
+                      Gắn thêm kênh →
+                    </button>
+                  </div>
+                  {botLinkedChannels.length === 0 ? (
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-800">
+                      Chưa có Role nào gắn <strong>ID Kênh Discord đăng ký trực</strong>. Hãy sang tab{' '}
+                      <strong>Quản lý Role</strong> → bấm <strong>Sửa</strong> ở Khoa bạn muốn → dán ID kênh Discord vào là xong!
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {botLinkedChannels.map((ch) => (
+                        <div
+                          key={ch.roleId}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FBFF] border border-[#DCE6F5] px-3.5 py-2.5"
+                        >
+                          <span className="text-xs font-extrabold text-[#0F1B33]">{ch.roleName}</span>
+                          <span className="text-[11px] font-mono font-bold text-[#4338CA] bg-[#EEF2FF] px-2.5 py-0.5 rounded-lg">
+                            #{ch.channelId}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Interactive Test Parser Sandbox */}
+                <section className="rounded-3xl bg-white border border-[#DCE6F5] p-5 shadow-xs space-y-3">
+                  <h3 className="text-sm font-extrabold text-[#0F1B33] flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-emerald-600" />
+                    Chạy thử nhận diện tin nhắn (Không làm đổi lịch thật)
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      'Ponie Sweetie 20h-22h (vô trễ 5p)',
+                      '!thay 20h-21h Fam Linhzz',
+                      '!huy ca 13 ngày mai',
+                      '!lich ngày mai',
+                    ].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        onClick={() => setBotTestMsg(sample)}
+                        className="px-2 py-1 rounded-lg bg-[#F1F5FD] hover:bg-[#E2ECFC] text-[11px] font-semibold text-[#1E293B] transition cursor-pointer"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <select
+                      value={botTestRoleId}
+                      onChange={(e) => setBotTestRoleId(e.target.value)}
+                      className="px-2.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] text-xs font-bold text-[#0F1B33] outline-none"
+                    >
+                      {rolesList.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={botTestMsg}
+                      onChange={(e) => setBotTestMsg(e.target.value)}
+                      placeholder="Nhập thử tin nhắn Discord..."
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] text-xs outline-none focus:border-[#5865F2]"
+                    />
+                    <button
+                      type="button"
+                      disabled={botTestBusy}
+                      onClick={handleTestDiscordBotParse}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      {botTestBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Thử'}
+                    </button>
+                  </div>
+                  {botTestResult && (
+                    <div className="rounded-2xl bg-[#0F172A] text-slate-100 p-3.5 text-xs space-y-1 font-mono">
+                      <p>
+                        Hành động:{' '}
+                        <span className="text-emerald-400 font-bold">{botTestResult.action}</span>
+                        {botTestResult.needsAi ? ' (sẽ gọi Gemini AI phân tích câu tự nhiên)' : ' (0ms tức thì)'}
+                      </p>
+                      {botTestResult.dateKey && (
+                        <p>
+                          Ngày: <span className="text-sky-300">{botTestResult.dateKey}</span>
+                        </p>
+                      )}
+                      {botTestResult.staffName && (
+                        <p>
+                          Tên khớp Excel:{' '}
+                          <span className="text-amber-300 font-bold">{botTestResult.staffName}</span>
+                        </p>
+                      )}
+                      {botTestResult.slots && botTestResult.slots.length > 0 && (
+                        <p>
+                          Ca trực:{' '}
+                          <span className="text-violet-300">{botTestResult.slots.join(', ')}</span>
+                        </p>
+                      )}
+                      {botTestResult.note && (
+                        <p>
+                          Ghi chú riêng ca: <span className="text-pink-300">{botTestResult.note}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+
+            {/* Clean Setup Guide & Command Cheatsheet */}
+            <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="rounded-3xl bg-white border border-[#DCE6F5] p-5 shadow-xs space-y-3">
+                <h3 className="text-sm font-extrabold text-[#0F1B33]">
+                  🚀 Hướng dẫn tạo Bot Discord miễn phí trong 2 phút
+                </h3>
+                <ol className="list-decimal list-inside space-y-2 text-xs text-[#334155] leading-relaxed">
+                  <li>
+                    Vào{' '}
+                    <a
+                      href="https://discord.com/developers/applications"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-bold text-[#5865F2] hover:underline"
+                    >
+                      discord.com/developers/applications
+                    </a>{' '}
+                    → bấm <strong>New Application</strong> → đặt tên (VD: <em>EMS AI Lịch Trực</em>).
+                  </li>
+                  <li>
+                    Vào mục <strong>Bot</strong> bên trái → kéo xuống bật công tắc{' '}
+                    <strong className="text-rose-600">MESSAGE CONTENT INTENT</strong> → bấm <strong>Save Changes</strong> → bấm <strong>Reset Token</strong> để copy Token dán vào ô trên.
+                  </li>
+                  <li>
+                    Vào mục <strong>OAuth2 → URL Generator</strong> → tích chọn <code>bot</code> → bên dưới tích <code>View Channels</code>, <code>Send Messages</code>, <code>Embed Links</code>, <code>Add Reactions</code>, <code>Read Message History</code> → mở link vừa tạo để mời Bot vào Server.
+                  </li>
+                  <li>
+                    Trên Discord bật <em>Developer Mode</em> (Cài đặt → Nâng cao) → chuột phải kênh đăng ký trực của Khoa → <strong>Copy Channel ID</strong> → dán vào tab <strong>Quản lý Role</strong> là chạy ngay!
+                  </li>
+                </ol>
+              </div>
+
+              <div className="rounded-3xl bg-white border border-[#DCE6F5] p-5 shadow-xs space-y-3">
+                <h3 className="text-sm font-extrabold text-[#0F1B33]">
+                  📋 Bộ lệnh chuẩn trên kênh Discord của Khoa
+                </h3>
+                <div className="space-y-2 text-xs text-[#334155]">
+                  <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2">
+                    <p className="font-extrabold text-emerald-800">✅ Đăng ký ca (Ai đăng ký trước là giữ ca đó)</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-emerald-900">
+                      Ponie Sweetie 20h-22h • Fam Linhzz ca 13 ngày mai (vô trễ 5p) • !truc Chip S 10h-11h
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-3 py-2">
+                    <p className="font-extrabold text-blue-800">🔄 Thay người trực ca</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-blue-900">
+                      !thay 20h-21h Lil Tunn • !thay ca 13 ngày mai Master Luann (nhận thay)
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-rose-50/70 border border-rose-200 px-3 py-2">
+                    <p className="font-extrabold text-rose-800">🗑️ Hủy ca trực</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-rose-900">
+                      !huy 20h-21h • !huy ca 13-14 ngày mai
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2">
+                    <p className="font-extrabold text-sky-800">📅 Xem bảng 16 ca trực &amp; trợ giúp</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-sky-900">
+                      !lich • !lich ngày mai • !lich 02/01 • !huongdan
+                    </p>
+                  </div>
+                </div>
+              </div>
             </section>
           </div>
         )}

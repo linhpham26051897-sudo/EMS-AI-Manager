@@ -164,6 +164,7 @@ export async function adminCreateRoleApi(params: {
   discordWebhookUrl?: string;
   discordTimeWebhookUrl?: string;
   discordPointsWebhookUrl?: string;
+  discordDutyChannelId?: string;
 }): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles`, {
     method: 'POST',
@@ -183,6 +184,7 @@ export async function adminUpdateRoleApi(
     discordWebhookUrl?: string;
     discordTimeWebhookUrl?: string;
     discordPointsWebhookUrl?: string;
+    discordDutyChannelId?: string;
   }
 ): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
@@ -200,6 +202,124 @@ export async function adminDeleteRoleApi(
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+// ================= MASTER ADMIN ONLY: DISCORD DUTY BOT AI =================
+export async function adminFetchDiscordBotApi(refresh = false): Promise<{
+  ok: boolean;
+  config: {
+    enabled: boolean;
+    hasToken: boolean;
+    tokenMasked: string;
+    hasBotGeminiKey: boolean;
+    botGeminiKeyMasked: string;
+    hasEnvGeminiKey: boolean;
+    mode: 'free_chat' | 'prefix_only';
+    managerDiscordIds: string[];
+    updatedAt: string;
+  };
+  status: {
+    status: 'stopped' | 'connecting' | 'online' | 'error';
+    botTag: string;
+    botId: string;
+    guildCount: number;
+    lastError: string;
+    connectedAt: string;
+    messagesHandled: number;
+    lastEventSummary: string;
+  };
+  linkedChannels: { roleId: string; roleName: string; channelId: string }[];
+}> {
+  const res = await fetch(`${API_BASE}/admin/discord-bot${refresh ? '?refresh=1' : ''}`, {
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminSaveDiscordBotApi(payload: {
+  enabled?: boolean;
+  botToken?: string;
+  clearToken?: boolean;
+  geminiApiKey?: string;
+  clearGeminiApiKey?: boolean;
+  mode?: 'free_chat' | 'prefix_only';
+  managerDiscordIds?: string | string[];
+}): Promise<{
+  ok: boolean;
+  config: {
+    enabled: boolean;
+    hasToken: boolean;
+    tokenMasked: string;
+    hasBotGeminiKey: boolean;
+    botGeminiKeyMasked: string;
+    hasEnvGeminiKey: boolean;
+    mode: 'free_chat' | 'prefix_only';
+    managerDiscordIds: string[];
+    updatedAt: string;
+  };
+  status: {
+    status: 'stopped' | 'connecting' | 'online' | 'error';
+    botTag: string;
+    botId: string;
+    guildCount: number;
+    lastError: string;
+    connectedAt: string;
+    messagesHandled: number;
+    lastEventSummary: string;
+  };
+  linkedChannels: { roleId: string; roleName: string; channelId: string }[];
+}> {
+  const res = await fetch(`${API_BASE}/admin/discord-bot`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res);
+}
+
+export async function adminReconnectDiscordBotApi(): Promise<{
+  ok: boolean;
+  status: {
+    status: 'stopped' | 'connecting' | 'online' | 'error';
+    botTag: string;
+    botId: string;
+    guildCount: number;
+    lastError: string;
+    connectedAt: string;
+    messagesHandled: number;
+    lastEventSummary: string;
+  };
+}> {
+  const res = await fetch(`${API_BASE}/admin/discord-bot/reconnect`, {
+    method: 'POST',
+    credentials: 'same-origin',
+  });
+  return handleResponse(res);
+}
+
+export async function adminTestDiscordBotParseApi(params: {
+  message: string;
+  roleId?: string;
+}): Promise<{
+  ok: boolean;
+  rosterCount: number;
+  parsed: {
+    action: string;
+    dateKey?: string;
+    slots?: string[];
+    staffName?: string;
+    note?: string;
+    needsAi?: boolean;
+  };
+}> {
+  const res = await fetch(`${API_BASE}/admin/discord-bot/test-parse`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
   });
   return handleResponse(res);
 }

@@ -1,0 +1,1190 @@
+import { Client, EmbedBuilder, GatewayIntentBits, Partials } from 'discord.js';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { getDiscordBotConfig, sanitizeDiscordChannelId } from '../data/discordBotConfig.js';
+import { getRolesStore } from '../data/roles.js';
+import {
+  DUTY_SHIFT_SLOTS,
+  getDutySchedulesStore,
+  sanitizeShiftSlotsMap,
+  sanitizeSlotNotesMap,
+  saveDutySchedulesStore,
+} from '../data/dutySchedules.js';
+import { readDbForRoleAsync, formatDateVn } from '../data/store.js';
+import { logAuditEvent } from '../data/auditLogs.js';
+import { matchTargetName } from './geminiService.js';
+
+const SLOT_BY_ID = new Map(DUTY_SHIFT_SLOTS.map((s) => [s.id, s]));
+const SLOT_BY_NUM = new Map(DUTY_SHIFT_SLOTS.map((s) => [s.number, s]));
+
+// Per-role async mutex to prevent race conditions when 2 doctors register the exact same shift simultaneously
+const roleMutexChains = new Map();
+function withRoleLock(roleId, fn) {
+  const prev = roleMutexChains.get(roleId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  roleMutexChains.set(
+    roleId,
+    next.catch(() => {})
+  );
+  return next;
+}
+
+function stripAccents(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function getTodayVnDateStr(nowMs = Date.now()) {
+  const vn = new Date(nowMs + 7 * 60 * 60 * 1000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysDateStr(dateStr, days) {
+  const [y, m, d] = String(dateStr || getTodayVnDateStr())
+    .split('-')
+    .map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + Number(days || 0)));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+/**
+ * Extracts note cleanly from parentheses (...) or "ghi chú: ..." / "note: ..."
+ */
+export function extractNoteFromText(rawText) {
+  let text = String(rawText || '').trim();
+  const notes = [];
+
+  // Parentheses note: (vô trễ 5p)
+  text = text.replace(/\(([^()]{1,140})\)/g, (_m, inner) => {
+    const clean = String(inner || '').trim();
+    if (clean) notes.push(clean);
+    return ' ';
+  });
+
+  // Explicit trailing "ghi chú:" / "note:"
+  const kwMatch = text.match(/(?:^|\s)(?:ghi\s*ch[uú]|note)\s*[:\-]\s*(.+)$/i);
+  if (kwMatch) {
+    const clean = String(kwMatch[1] || '').trim();
+    if (clean) notes.push(clean);
+    text = text.slice(0, kwMatch.index).trim();
+  }
+
+  return {
+    note: notes.join(' • ').slice(0, 180),
+    remaining: text.replace(/\s+/g, ' ').trim(),
+  };
+}
+
+/**
+ * Extracts target date (Vietnam UTC+7) from text. Defaults to today VN.
+ */
+export function extractDateFromText(rawText, nowMs = Date.now()) {
+  const today = getTodayVnDateStr(nowMs);
+  const vnYear = Number(today.slice(0, 4));
+  let text = String(rawText || '');
+  let resolvedDate = today;
+  let explicitDateFound = false;
+
+  // 1. DD/MM/YYYY or DD-MM-YYYY
+  const fullMatch = text.match(/\b(?:ng[aà]y\s+)?(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\b/i);
+  if (fullMatch) {
+    const dd = Number(fullMatch[1]);
+    const mm = Number(fullMatch[2]);
+    const yyyy = Number(fullMatch[3]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      resolvedDate = `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+      explicitDateFound = true;
+      text = text.replace(fullMatch[0], ' ');
+    }
+  }
+
+  // 2. DD/MM (avoid matching hour ranges like 20-21)
+  if (!explicitDateFound) {
+    const dmMatch = text.match(/\b(?:ng[aà]y\s+)?(\d{1,2})\/(\d{1,2})\b/i);
+    if (dmMatch) {
+      const dd = Number(dmMatch[1]);
+      const mm = Number(dmMatch[2]);
+      if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+        resolvedDate = `${vnYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+        explicitDateFound = true;
+        text = text.replace(dmMatch[0], ' ');
+      }
+    }
+  }
+
+  // 3. Relative Vietnamese keywords
+  if (!explicitDateFound) {
+    if (/\b(?:ng[aà]y\s+m[oố]t|m[oố]t)\b/i.test(text)) {
+      resolvedDate = addDaysDateStr(today, 2);
+      explicitDateFound = true;
+      text = text.replace(/\b(?:ng[aà]y\s+m[oố]t|m[oố]t)\b/gi, ' ');
+    } else if (/\b(?:ng[aà]y\s+mai|s[aá]ng\s+mai|chi[eề]u\s+mai|t[oố]i\s+mai|mai)\b/i.test(text)) {
+      resolvedDate = addDaysDateStr(today, 1);
+      explicitDateFound = true;
+      text = text.replace(/\b(?:ng[aà]y\s+mai|s[aá]ng\s+mai|chi[eề]u\s+mai|t[oố]i\s+mai|mai)\b/gi, ' ');
+    } else if (/\b(?:h[oô]m\s+nay|t[oố]i\s+nay|chi[eề]u\s+nay|s[aá]ng\s+nay|tr[uư]a\s+nay|nay)\b/i.test(text)) {
+      resolvedDate = today;
+      explicitDateFound = true;
+      text = text.replace(
+        /\b(?:h[oô]m\s+nay|t[oố]i\s+nay|chi[eề]u\s+nay|s[aá]ng\s+nay|tr[uư]a\s+nay|nay)\b/gi,
+        ' '
+      );
+    }
+  }
+
+  return {
+    dateKey: resolvedDate,
+    explicitDateFound,
+    remaining: text.replace(/\s+/g, ' ').trim(),
+  };
+}
+
+/**
+ * Extracts EMS shift slots (ca-1 = 8h-9h ... ca-16 = 23h-24h) from natural Vietnamese text.
+ */
+export function extractShiftSlotsFromText(rawText) {
+  let text = String(rawText || '');
+  const slotNums = new Set();
+
+  const addHourRange = (startH, endH) => {
+    let s = Number(startH);
+    let e = Number(endH);
+    if (e === 0 && s >= 18 && s <= 23) e = 24;
+    if (Number.isNaN(s) || Number.isNaN(e)) return false;
+    if (s < 8 || s > 23 || e <= s || e > 24 || e - s > 16) return false;
+    for (let h = s; h < e; h++) {
+      const caNum = h - 7; // 8h -> ca-1, 20h -> ca-13, 23h -> ca-16
+      if (caNum >= 1 && caNum <= 16) slotNums.add(caNum);
+    }
+    return true;
+  };
+
+  // 1. Explicit shift number ranges & lists FIRST (when NOT followed by hour unit h/g/giờ/:00):
+  //    e.g. "ca 13-15" -> ca-13, ca-14, ca-15 (must run BEFORE bare "13-15" hour-range matching!)
+  text = text.replace(
+    /\bca\s*(\d{1,2})\s*(?:-|–|đ[eế]n|den|t[oớ]i|toi)\s*(\d{1,2})\b(?!\s*(?:h|g|gi[oờ]|:00))/gi,
+    (full, aStr, bStr) => {
+      const a = Number(aStr);
+      const b = Number(bStr);
+      if (a >= 1 && a <= 16 && b >= a && b <= 16) {
+        for (let k = a; k <= b; k++) slotNums.add(k);
+        return ' ';
+      }
+      return full;
+    }
+  );
+
+  // Multiple shift numbers: "ca 1, 2, 5" or "ca 13 và 14"
+  text = text.replace(
+    /\bca\s*(\d{1,2}(?:\s*(?:,|&|v[aà]|va|\+)\s*\d{1,2})+)\b(?!\s*(?:h|g|gi[oờ]|:00))/gi,
+    (full, listStr) => {
+      const nums = String(listStr)
+        .split(/\s*(?:,|&|v[aà]|va|\+)\s*/i)
+        .map((n) => Number(n.trim()))
+        .filter((n) => n >= 1 && n <= 16);
+      if (nums.length > 0) {
+        nums.forEach((n) => slotNums.add(n));
+        return ' ';
+      }
+      return full;
+    }
+  );
+
+  // 2. Explicit hour ranges: 20h-22h, 8h - 10h, 20:00-22:00, 20-22h, 20h đến 22h, 20h->22h, ca 20h-22h
+  text = text.replace(
+    /\b(?:ca\s*)?(\d{1,2})\s*(?:h|g|gi[oờ]|:00)?\s*(?:-|–|—|->|=>|đ[eế]n|den|t[oớ]i|toi|t[oô]i)\s*(\d{1,2})\s*(?:h|g|gi[oờ]|:00)?\b/gi,
+    (full, sStr, eStr) => {
+      const hasUnit = /(?:h|g|gi[oờ]|:00|đ[eế]n|den|t[oớ]i|toi|->|=>)/i.test(full);
+      const s = Number(sStr);
+      const e = Number(eStr);
+      if (!hasUnit && !(s >= 8 && (e > s || e === 0))) return full;
+      if (s < 8) return full;
+      if (addHourRange(s, e)) return ' ';
+      return full;
+    }
+  );
+
+  // 3. Single shift number: "ca 13" (NOT followed by "h" like "ca 20h")
+  text = text.replace(/\bca\s*(\d{1,2})\b(?!\s*(?:h|g|gi[oờ]|:00))/gi, (full, nStr) => {
+    const n = Number(nStr);
+    if (n >= 1 && n <= 16) {
+      slotNums.add(n);
+      return ' ';
+    }
+    return full;
+  });
+
+  // 4. Single hour mentions: "20h", "ca 20h", "20:00", "20 giờ" -> 1-hour shift starting at that hour
+  text = text.replace(/\b(?:ca\s*)?(\d{1,2})\s*(?:h|gi[oờ]|:00)\b/gi, (full, hStr) => {
+    const h = Number(hStr);
+    if (h >= 8 && h <= 23) {
+      slotNums.add(h - 7);
+      return ' ';
+    }
+    return full;
+  });
+
+  const sorted = Array.from(slotNums)
+    .sort((a, b) => a - b)
+    .map((n) => `ca-${n}`);
+
+  return {
+    slots: sorted,
+    remaining: text.replace(/\s+/g, ' ').trim(),
+  };
+}
+
+/**
+ * Resolves a typed staff name against the Role's Excel roster (exact, fuzzy, or unique partial token match).
+ */
+export function resolveRosterName(rawName, rosterNames = []) {
+  const cleaned = String(rawName || '')
+    .replace(/^[\s\-:,•|/\\]+|[\s\-:,•|/\\]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+
+  if (Array.isArray(rosterNames) && rosterNames.length > 0) {
+    // 1. Strict full-name / fuzzy match via existing EMS matcher
+    const strict = matchTargetName(cleaned, rosterNames);
+    if (strict) return strict;
+
+    // 2. Unique partial-token match (e.g. "Ponie" -> "Ponie Sweetie", "Linhzz" -> "Fam Linhzz")
+    const q = stripAccents(cleaned);
+    if (q.length >= 3) {
+      const partialMatches = rosterNames.filter((target) => {
+        const t = stripAccents(target);
+        if (t === q) return true;
+        const tokens = t.split(' ').filter(Boolean);
+        return tokens.some((tok) => tok === q || (q.length >= 4 && tok.startsWith(q)));
+      });
+      if (partialMatches.length === 1) {
+        return partialMatches[0];
+      }
+    }
+  }
+
+  return cleaned.slice(0, 50);
+}
+
+function cleanResidualStaffName(rawText) {
+  let s = String(rawText || '').trim();
+  // Strip common Vietnamese filler/command words around the name
+  s = s
+    .replace(
+      /\b(?:đăng\s*k[yý]|dang\s*k[yi]|đk|dk|xin\s+tr[uự]c|tr[uự]c\s+thay|thay\s+ng[uư][oờ]i|thay\s+b[aằ]ng|đ[oổ]i\s+sang|doi\s+sang|đ[oổ]i\s+th[aà]nh|doi\s+thanh|chuy[eể]n\s+sang|chuyen\s+sang|sang\s+cho|thay\s+cho|h[uủ]y\s+ca|huy\s+ca|x[oó]a\s+ca|xoa\s+ca|tr[uự]c|truc|thay|đ[oổ]i|doi|b[aằ]ng|bang|sang|th[aà]nh|thanh|cho|gi[uú]p|giup|v[oớ]i|voi|nh[eé]|nhe|nha|nh[aá]|ạ|a|em|m[iì]nh|minh|t[oô]i|toi|c[uủ]a|cua|v[aà]|va|l[iị]ch|lich|ca|t[uừ]|tu|l[uú]c|luc|v[aà]o|vao|ng[aà]y|ngay)\b/gi,
+      ' '
+    )
+    .replace(/[<@!>&,.;:+=\-–—/|\\]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return s;
+}
+
+/**
+ * Tier 1 Deterministic Hybrid Parser (0ms, zero API latency for crisp commands & standard formats).
+ */
+export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', rosterNames = [], fallbackAuthorName = '', nowMs = Date.now() } = {}) {
+  const original = String(rawContent || '').trim();
+  if (!original) return { action: 'ignore', needsAi: false };
+
+  // Strip bot mention prefix if user tagged @Bot
+  const strippedMention = original.replace(/^<@!?\d+>\s*/g, '').trim();
+  const lower = strippedMention.toLowerCase();
+
+  // Prefix commands ALWAYS work in both free_chat and prefix_only modes!
+  const cmdMatch = strippedMention.match(/^([!\/])(truc|dk|dangky|thay|doi|huy|xoa|lich|xemlich|help|huongdan|hd)\b\s*([\s\S]*)$/i);
+
+  if (cmdMatch) {
+    const kw = cmdMatch[2].toLowerCase();
+    const restRaw = String(cmdMatch[3] || '').trim();
+
+    if (kw === 'help' || kw === 'huongdan' || kw === 'hd') {
+      return { action: 'help', needsAi: false };
+    }
+
+    const { note, remaining: afterNote } = extractNoteFromText(restRaw);
+    const { dateKey, remaining: afterDate } = extractDateFromText(afterNote, nowMs);
+
+    if (kw === 'lich' || kw === 'xemlich') {
+      return { action: 'schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+    }
+
+    const { slots, remaining: afterSlots } = extractShiftSlotsFromText(afterDate);
+    const cleanedName = cleanResidualStaffName(afterSlots);
+
+    if (kw === 'huy' || kw === 'xoa') {
+      return {
+        action: 'cancel',
+        dateKey,
+        slots,
+        staffName: cleanedName ? resolveRosterName(cleanedName, rosterNames) : '',
+        note: '',
+        needsAi: false,
+      };
+    }
+
+    if (kw === 'thay' || kw === 'doi') {
+      return {
+        action: 'replace',
+        dateKey,
+        slots,
+        staffName: resolveRosterName(cleanedName, rosterNames),
+        note,
+        needsAi: false,
+      };
+    }
+
+    // !truc / !dk / !dangky
+    const resolvedName = cleanedName
+      ? resolveRosterName(cleanedName, rosterNames)
+      : resolveRosterName(fallbackAuthorName, rosterNames);
+    return {
+      action: 'register',
+      dateKey,
+      slots,
+      staffName: resolvedName,
+      note,
+      needsAi: false,
+    };
+  }
+
+  // If prefix_only mode and message didn't start with ! or /, ignore silently
+  if (mode === 'prefix_only') {
+    return { action: 'ignore', needsAi: false };
+  }
+
+  // FREE CHAT MODE (natural Vietnamese inside the dedicated duty channel)
+  if (/^(?:xem\s+l[iị]ch|l[iị]ch\s+tr[uự]c)(?:\s+.*)?$/i.test(strippedMention) && strippedMention.length <= 45) {
+    const { dateKey } = extractDateFromText(strippedMention, nowMs);
+    return { action: 'schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+  }
+
+  const { note, remaining: afterNote } = extractNoteFromText(strippedMention);
+  const { dateKey, remaining: afterDate } = extractDateFromText(afterNote, nowMs);
+  const { slots, remaining: afterSlots } = extractShiftSlotsFromText(afterDate);
+
+  // If no shift/hour/action keywords found at all -> casual chat, ignore silently (don't even waste AI tokens!)
+  const hasDutyKeywords =
+    slots.length > 0 ||
+    /\b(?:tr[uự]c|ca\s*\d|h[uủ]y\s+ca|x[oó]a\s+ca|thay\s+ca|đ[oổ]i\s+ca|thay\s+ng[uư][oờ]i|đăng\s*k[yý])\b/i.test(
+      lower
+    );
+  if (!hasDutyKeywords) {
+    return { action: 'ignore', needsAi: false };
+  }
+
+  // Natural cancel sentence
+  if (/\b(?:h[uủ]y|huy|x[oó]a|xoa|b[oỏ]\s+ca|bo\s+ca)\b/i.test(afterDate) && slots.length > 0) {
+    const cleanedName = cleanResidualStaffName(afterSlots);
+    return {
+      action: 'cancel',
+      dateKey,
+      slots,
+      staffName: cleanedName ? resolveRosterName(cleanedName, rosterNames) : '',
+      note: '',
+      needsAi: false,
+    };
+  }
+
+  // Natural replace sentence
+  if (/\b(?:thay|đ[oổ]i|doi|chuy[eể]n\s+sang|chuyen\s+sang)\b/i.test(afterDate) && slots.length > 0) {
+    // Prefer text AFTER "sang" / "bằng" / "thành" / "cho" if present (e.g. "thay Ponie sang Fam Linhzz")
+    const afterTargetMatch = afterSlots.match(/(?:sang|th[aà]nh|b[aằ]ng|cho|->|=>)\s+(.+)$/i);
+    const rawNewName = afterTargetMatch
+      ? cleanResidualStaffName(afterTargetMatch[1])
+      : cleanResidualStaffName(afterSlots);
+    if (rawNewName) {
+      return {
+        action: 'replace',
+        dateKey,
+        slots,
+        staffName: resolveRosterName(rawNewName, rosterNames),
+        note,
+        needsAi: false,
+      };
+    }
+    return { action: 'unknown', dateKey, slots, needsAi: true };
+  }
+
+  // Natural register sentence with clear shift slots (e.g. "Ponie Sweetie 20h-22h", "20h-21h Fam Linhzz (vô trễ 5p)")
+  if (slots.length > 0) {
+    const cleanedName = cleanResidualStaffName(afterSlots);
+    // If remaining text is very long (> 45 chars, likely complex natural sentence), let Gemini AI verify it!
+    if (cleanedName.length > 45) {
+      return { action: 'unknown', dateKey, slots, needsAi: true };
+    }
+    const resolvedName = cleanedName
+      ? resolveRosterName(cleanedName, rosterNames)
+      : resolveRosterName(fallbackAuthorName, rosterNames);
+    return {
+      action: 'register',
+      dateKey,
+      slots,
+      staffName: resolvedName,
+      note,
+      needsAi: false,
+    };
+  }
+
+  // Has duty keywords (like "tối nay từ 8 giờ tới 10 giờ") but deterministic parser didn't extract slots -> escalate to Gemini AI!
+  return { action: 'unknown', dateKey, slots: [], needsAi: true };
+}
+
+const DISCORD_DUTY_AI_SCHEMA = {
+  type: 'object',
+  properties: {
+    action: {
+      type: 'string',
+      enum: ['register', 'replace', 'cancel', 'schedule', 'ignore'],
+    },
+    dateKey: { type: 'string' },
+    slots: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+    staffName: { type: 'string' },
+    note: { type: 'string' },
+  },
+  required: ['action', 'dateKey', 'slots', 'staffName', 'note'],
+};
+
+/**
+ * Tier 2 Gemini AI Natural-Language Parser (only invoked for complex Vietnamese sentences in free_chat mode).
+ */
+async function parseDutyWithGeminiAi({ text, rosterNames = [], authorName = '', apiKey, nowMs = Date.now() }) {
+  const key = String(apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!key) return null;
+
+  const today = getTodayVnDateStr(nowMs);
+  const tomorrow = addDaysDateStr(today, 1);
+  const ai = new GoogleGenAI({ apiKey: key });
+
+  const prompt = `Bạn là Bot AI phân tích tin nhắn đăng ký Lịch trực Bệnh viện EMS trên Discord.
+Ngày hôm nay (giờ Việt Nam): ${today}. Ngày mai: ${tomorrow}.
+Hệ thống có đúng 16 ca trực theo giờ:
+ca-1: 8h-9h | ca-2: 9h-10h | ca-3: 10h-11h | ca-4: 11h-12h | ca-5: 12h-13h | ca-6: 13h-14h | ca-7: 14h-15h | ca-8: 15h-16h
+ca-9: 16h-17h | ca-10: 17h-18h | ca-11: 18h-19h | ca-12: 19h-20h | ca-13: 20h-21h | ca-14: 21h-22h | ca-15: 22h-23h | ca-16: 23h-24h
+
+DANH SÁCH NHÂN SỰ EXCEL CỦA KHOA (${rosterNames.length} tên — ưu tiên khớp đúng chính tả tên trong danh sách này):
+${rosterNames.length ? rosterNames.slice(0, 60).join(', ') : '(Không có danh sách)'}
+
+Người gửi Discord: "${authorName}"
+Nội dung tin nhắn: "${text}"
+
+QUY TẮC:
+- Nếu chỉ là chat bình thường không liên quan đăng ký/thay/hủy/xem lịch trực -> action = "ignore".
+- "register": đăng ký ca trực (nếu người nhắn không ghi tên thì dùng tên khớp từ Người gửi Discord).
+- "replace": thay đổi người trực sang người mới (staffName = tên NGƯỜI MỚI).
+- "cancel": hủy ca trực.
+- "schedule": muốn xem lịch trực ngày nào đó.
+- "slots": mảng mã ca chuẩn (chỉ nằm trong "ca-1" .. "ca-16"). VD "8 giờ tối tới 10 giờ tối" = ["ca-13", "ca-14"].
+- "dateKey": định dạng "YYYY-MM-DD" (mặc định "${today}").
+- "note": ghi chú riêng cho ca (VD "vô trễ 5p"), không dính vào staffName. Không có thì để "".`;
+
+  const models = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-helium', 'gemini-3.5-flash-lite'];
+  for (const model of models) {
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseJsonSchema: DISCORD_DUTY_AI_SCHEMA,
+          },
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 12000)),
+      ]);
+
+      const parsed = JSON.parse(String(response?.text || '{}').trim());
+      const validSlots = Array.isArray(parsed.slots)
+        ? Array.from(new Set(parsed.slots.filter((id) => SLOT_BY_ID.has(id)))).sort(
+            (a, b) => Number(a.slice(3)) - Number(b.slice(3))
+          )
+        : [];
+      const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(String(parsed.dateKey || ''))
+        ? String(parsed.dateKey)
+        : today;
+      return {
+        action: parsed.action || 'ignore',
+        dateKey,
+        slots: validSlots,
+        staffName: parsed.staffName ? resolveRosterName(parsed.staffName, rosterNames) : '',
+        note: String(parsed.note || '').trim().slice(0, 180),
+        aiUsed: true,
+      };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Formats a clean 16-shift Discord schedule block for a given date.
+ */
+export function buildScheduleOverviewText(dayEntry) {
+  const slotsMap = dayEntry?.slots || {};
+  const notesMap = dayEntry?.slotNotes || {};
+  const lines = DUTY_SHIFT_SLOTS.map((s) => {
+    const names = Array.isArray(slotsMap[s.id]) ? slotsMap[s.id] : [];
+    const note = notesMap[s.id] ? ` *(${notesMap[s.id]})*` : '';
+    if (names.length > 0) {
+      return `🔹 **Ca ${s.number}** (${s.timeRange}): **${names.join(', ')}**${note}`;
+    }
+    return `⬜ Ca ${s.number} (${s.timeRange}): *Còn trống*`;
+  });
+  const filledCount = DUTY_SHIFT_SLOTS.filter(
+    (s) => Array.isArray(slotsMap[s.id]) && slotsMap[s.id].length > 0
+  ).length;
+  return { text: lines.join('\n'), filledCount };
+}
+
+/**
+ * Core First-Come-First-Served + Replace + Cancel + Schedule Execution Engine.
+ * Exported cleanly so automated unit tests can verify every single rule directly!
+ */
+export async function executeDutyBotAction({
+  roleId,
+  roleName = 'Khoa',
+  parsed,
+  actorDiscordTag = 'Discord',
+  actorDiscordId = '',
+  canManageOverride = true,
+  rawMessage = '',
+}) {
+  return withRoleLock(roleId, async () => {
+    const dateKey = parsed.dateKey || getTodayVnDateStr();
+    const dateVn = formatDateVn(dateKey);
+    const barDateVn = formatDateVn(addDaysDateStr(dateKey, 7));
+
+    const store = await getDutySchedulesStore(false, roleId);
+    if (!store.hospital) store.hospital = {};
+    if (!store.hospitalHistory) store.hospitalHistory = {};
+
+    const existingDay = store.hospital[dateKey] || null;
+    const prevSnapshot = existingDay ? JSON.parse(JSON.stringify(existingDay)) : null;
+    const currentSlots = sanitizeShiftSlotsMap(existingDay?.slots || {});
+    const currentNotes = sanitizeSlotNotesMap(existingDay?.slotNotes || {});
+    const currentDayNote = String(existingDay?.note || '');
+
+    // 1. HELP
+    if (parsed.action === 'help') {
+      return {
+        ok: true,
+        action: 'help',
+        reaction: '📘',
+        embed: {
+          color: 0x2563eb,
+          title: `📘 Hướng dẫn Bot AI Đăng ký Lịch trực — ${roleName}`,
+          description: [
+            '**Nguyên tắc công bằng:** Ai đăng ký trước là giữ ca đó (không bị người khác đè ca).',
+            '',
+            '✅ **Đăng ký ca trực** *(nhắn tự do hoặc dùng `!truc`)*:',
+            '• `Ponie Sweetie 20h-22h` *(đăng ký 2 ca 20h-21h & 21h-22h hôm nay)*',
+            '• `Fam Linhzz ca 13 ngày mai (vô trễ 5p)` *(kèm ghi chú riêng cho ca)*',
+            '• `!truc Master Luann 10h-11h 02/01`',
+            '',
+            '🔄 **Thay người trực ca** *(lệnh `!thay` hoặc `!doi`)*:',
+            '• `!thay 20h-21h Lil Tunn`',
+            '• `!thay ca 13 ngày mai Chip S (trực thay)`',
+            '',
+            '🗑️ **Hủy ca trực** *(lệnh `!huy` hoặc `!xoa`)*:',
+            '• `!huy 20h-21h` hoặc `!huy ca 13-14 ngày mai`',
+            '',
+            '📅 **Xem bảng lịch trực 16 ca**:',
+            '• `!lich` • `!lich ngày mai` • `!lich 02/01`',
+          ].join('\n'),
+          footer: 'Tự động đồng bộ Web EMS AI + Lịch trực Quán Bar tuần sau (+7 ngày)',
+        },
+      };
+    }
+
+    // 2. VIEW SCHEDULE
+    if (parsed.action === 'schedule') {
+      const { text, filledCount } = buildScheduleOverviewText(existingDay);
+      return {
+        ok: true,
+        action: 'schedule',
+        reaction: '📅',
+        embed: {
+          color: 0x0ea5e9,
+          title: `📅 Lịch trực Bệnh viện ngày ${dateVn} • ${roleName}`,
+          description: text,
+          footer: `Đã có ${filledCount}/16 ca • Tự đồng bộ Quán Bar ngày ${barDateVn}`,
+        },
+      };
+    }
+
+    const reqSlots = Array.isArray(parsed.slots)
+      ? parsed.slots.filter((id) => SLOT_BY_ID.has(id))
+      : [];
+
+    if (reqSlots.length === 0) {
+      return {
+        ok: false,
+        action: parsed.action,
+        reaction: '❓',
+        embed: {
+          color: 0xf59e0b,
+          title: '⚠️ Chưa nhận diện được khung giờ ca trực',
+          description:
+            'Bạn hãy ghi rõ giờ trong khoảng **8h–24h** hoặc số ca (**Ca 1 – Ca 16**).\nVí dụ: `Ponie Sweetie 20h-22h`, `!thay 20h-21h Fam Linhzz`, hoặc `!huy 20h-21h`.',
+        },
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorLabel = `Discord: ${actorDiscordTag}`;
+
+    // 3. REGISTER (STRICT FIRST-COME FIRST-SERVED!)
+    if (parsed.action === 'register') {
+      const staffName = String(parsed.staffName || '').trim();
+      if (!staffName) {
+        return {
+          ok: false,
+          action: 'register',
+          reaction: '⚠️',
+          embed: {
+            color: 0xf59e0b,
+            title: '⚠️ Thiếu tên người trực',
+            description:
+              'Vui lòng ghi kèm tên Ingame của bạn. Ví dụ: `Ponie Sweetie 20h-21h` hoặc `!truc Ponie Sweetie 20h-22h`.',
+          },
+        };
+      }
+
+      const assigned = [];
+      const conflicts = [];
+
+      for (const slotId of reqSlots) {
+        const slotMeta = SLOT_BY_ID.get(slotId);
+        const existingNames = currentSlots[slotId] || [];
+        if (existingNames.length > 0) {
+          conflicts.push({
+            slotId,
+            label: `${slotMeta.label}`,
+            timeRange: slotMeta.timeRange,
+            owners: existingNames.join(', '),
+          });
+        } else {
+          currentSlots[slotId] = [staffName];
+          if (parsed.note) {
+            currentNotes[slotId] = parsed.note;
+          }
+          assigned.push({
+            slotId,
+            label: slotMeta.label,
+            timeRange: slotMeta.timeRange,
+          });
+        }
+      }
+
+      if (assigned.length === 0) {
+        const conflictLines = conflicts.map(
+          (c) => `• **${c.label}** đã có **${c.owners}** đăng ký trước`
+        );
+        return {
+          ok: false,
+          action: 'register',
+          assigned: [],
+          conflicts,
+          reaction: '⛔',
+          embed: {
+            color: 0xef4444,
+            title: `⛔ Ca trực ngày ${dateVn} đã có người đăng ký trước`,
+            description: [
+              ...conflictLines,
+              '',
+              '💡 *Ai đăng ký trước là của người đó.* Nếu muốn đổi người hãy gõ:',
+              `\`!thay ${conflicts[0].timeRange} ${staffName}\` hoặc hủy bằng \`!huy ${conflicts[0].timeRange}\`.`,
+            ].join('\n'),
+            footer: `${roleName} • Gõ !lich để xem các ca còn trống`,
+          },
+        };
+      }
+
+      // Persist changes to Hospital + Hospital History + Supabase Cloud
+      const entry = {
+        date: dateKey,
+        slots: sanitizeShiftSlotsMap(currentSlots),
+        slotNotes: sanitizeSlotNotesMap(currentNotes),
+        note: currentDayNote,
+        updatedBy: actorLabel,
+        updatedAt: nowIso,
+      };
+      store.hospital[dateKey] = entry;
+      store.hospitalHistory[dateKey] = entry;
+      await saveDutySchedulesStore(store, roleId);
+
+      logAuditEvent({
+        category: 'duty',
+        severity: 'info',
+        actorName: actorLabel,
+        actorType: 'discord_bot',
+        actorCode: actorDiscordId,
+        roleId,
+        roleName,
+        action: `Discord Bot đăng ký trực ngày ${dateVn} (${staffName})`,
+        details: `Đã điền ${assigned.map((a) => a.label).join(', ')}${parsed.note ? ` • Ghi chú: ${parsed.note}` : ''} • Tin nhắn: "${String(rawMessage).slice(0, 100)}"`,
+      });
+
+      const descLines = [
+        `👤 Nhân sự: **${staffName}**`,
+        `✅ Đã điền thành công **${assigned.length} ca**:`,
+        ...assigned.map((a) => `• **${a.label}**${parsed.note ? ` — *${parsed.note}*` : ''}`),
+      ];
+      if (conflicts.length > 0) {
+        descLines.push('', '⚠️ **Ca bị trùng (giữ nguyên người đăng ký trước):**');
+        conflicts.forEach((c) => descLines.push(`• ${c.label}: đang thuộc về **${c.owners}**`));
+      }
+
+      const filledCount = Object.keys(entry.slots).length;
+      return {
+        ok: true,
+        action: 'register',
+        assigned,
+        conflicts,
+        reaction: conflicts.length > 0 ? '⚠️' : '✅',
+        embed: {
+          color: conflicts.length > 0 ? 0xf59e0b : 0x10b981,
+          title: `✅ Đã ghi Lịch trực ngày ${dateVn} • ${roleName}`,
+          description: descLines.join('\n'),
+          footer: `Tổng ${filledCount}/16 ca • Tự đồng bộ Quán Bar ngày ${barDateVn}`,
+        },
+      };
+    }
+
+    // Check optional manager permission for REPLACE & CANCEL
+    if (!canManageOverride) {
+      return {
+        ok: false,
+        action: parsed.action,
+        reaction: '🔒',
+        embed: {
+          color: 0xef4444,
+          title: '🔒 Không có quyền thay/hủy ca trực',
+          description:
+            'Admin đã giới hạn quyền dùng lệnh `!thay` / `!huy` cho danh sách Quản lý được cấp phép trong `/admin`.',
+        },
+      };
+    }
+
+    // 4. REPLACE (!thay / !doi)
+    if (parsed.action === 'replace') {
+      const newStaffName = String(parsed.staffName || '').trim();
+      if (!newStaffName) {
+        return {
+          ok: false,
+          action: 'replace',
+          reaction: '⚠️',
+          embed: {
+            color: 0xf59e0b,
+            title: '⚠️ Thiếu tên người trực mới',
+            description:
+              'Cú pháp đúng: `!thay <giờ/ca> <Tên người mới>`\nVí dụ: `!thay 20h-21h Fam Linhzz` hoặc `!thay ca 13 ngày mai Lil Tunn (trực thay)`.',
+          },
+        };
+      }
+
+      const replaced = [];
+      for (const slotId of reqSlots) {
+        const slotMeta = SLOT_BY_ID.get(slotId);
+        const oldOwner = (currentSlots[slotId] || []).join(', ') || '*(Trống)*';
+        currentSlots[slotId] = [newStaffName];
+        if (parsed.note) {
+          currentNotes[slotId] = parsed.note;
+        } else {
+          delete currentNotes[slotId];
+        }
+        replaced.push({
+          slotId,
+          label: slotMeta.label,
+          oldOwner,
+          newOwner: newStaffName,
+        });
+      }
+
+      const entry = {
+        date: dateKey,
+        slots: sanitizeShiftSlotsMap(currentSlots),
+        slotNotes: sanitizeSlotNotesMap(currentNotes),
+        note: currentDayNote,
+        updatedBy: actorLabel,
+        updatedAt: nowIso,
+      };
+      store.hospital[dateKey] = entry;
+      store.hospitalHistory[dateKey] = entry;
+      await saveDutySchedulesStore(store, roleId);
+
+      logAuditEvent({
+        category: 'duty',
+        severity: 'warning',
+        actorName: actorLabel,
+        actorType: 'discord_bot',
+        actorCode: actorDiscordId,
+        roleId,
+        roleName,
+        action: `Discord Bot thay người trực ngày ${dateVn}`,
+        details: replaced.map((r) => `${r.label}: ${r.oldOwner} -> ${r.newOwner}`).join(' | '),
+        snapshot: prevSnapshot
+          ? { kind: 'duty', dutyKind: 'hospital', date: dateKey, schedule: prevSnapshot }
+          : null,
+      });
+
+      const filledCount = Object.keys(entry.slots).length;
+      return {
+        ok: true,
+        action: 'replace',
+        replaced,
+        reaction: '🔄',
+        embed: {
+          color: 0x3b82f6,
+          title: `🔄 Đã thay người trực ngày ${dateVn} • ${roleName}`,
+          description: [
+            ...replaced.map(
+              (r) =>
+                `• **${r.label}**: ~~${r.oldOwner}~~ → **${r.newOwner}**${
+                  parsed.note ? ` *(${parsed.note})*` : ''
+                }`
+            ),
+          ].join('\n'),
+          footer: `Tổng ${filledCount}/16 ca • Tự đồng bộ Quán Bar ngày ${barDateVn}`,
+        },
+      };
+    }
+
+    // 5. CANCEL (!huy / !xoa)
+    if (parsed.action === 'cancel') {
+      const cancelled = [];
+      const alreadyEmpty = [];
+
+      for (const slotId of reqSlots) {
+        const slotMeta = SLOT_BY_ID.get(slotId);
+        const existingNames = currentSlots[slotId] || [];
+        if (existingNames.length === 0 && !currentNotes[slotId]) {
+          alreadyEmpty.push(slotMeta.label);
+        } else {
+          cancelled.push({
+            slotId,
+            label: slotMeta.label,
+            oldOwner: existingNames.join(', ') || '(chỉ có ghi chú)',
+          });
+          delete currentSlots[slotId];
+          delete currentNotes[slotId];
+        }
+      }
+
+      if (cancelled.length === 0) {
+        return {
+          ok: false,
+          action: 'cancel',
+          cancelled: [],
+          reaction: 'ℹ️',
+          embed: {
+            color: 0x64748b,
+            title: `ℹ️ Các ca này ngày ${dateVn} vốn đang trống`,
+            description: `Ca **${alreadyEmpty.join(', ')}** hiện chưa có ai đăng ký nên không cần hủy.`,
+          },
+        };
+      }
+
+      const cleanSlots = sanitizeShiftSlotsMap(currentSlots);
+      const cleanNotes = sanitizeSlotNotesMap(currentNotes);
+
+      if (
+        Object.keys(cleanSlots).length === 0 &&
+        Object.keys(cleanNotes).length === 0 &&
+        !currentDayNote
+      ) {
+        delete store.hospital[dateKey];
+      } else {
+        const entry = {
+          date: dateKey,
+          slots: cleanSlots,
+          slotNotes: cleanNotes,
+          note: currentDayNote,
+          updatedBy: actorLabel,
+          updatedAt: nowIso,
+        };
+        store.hospital[dateKey] = entry;
+        store.hospitalHistory[dateKey] = entry;
+      }
+      await saveDutySchedulesStore(store, roleId);
+
+      logAuditEvent({
+        category: 'duty',
+        severity: 'warning',
+        actorName: actorLabel,
+        actorType: 'discord_bot',
+        actorCode: actorDiscordId,
+        roleId,
+        roleName,
+        isDestructive: true,
+        action: `Discord Bot hủy ${cancelled.length} ca trực ngày ${dateVn}`,
+        details: cancelled.map((c) => `${c.label} (trước đó: ${c.oldOwner})`).join(' | '),
+        snapshot: prevSnapshot
+          ? { kind: 'duty', dutyKind: 'hospital', date: dateKey, schedule: prevSnapshot }
+          : null,
+      });
+
+      const filledCount = Object.keys(cleanSlots).length;
+      return {
+        ok: true,
+        action: 'cancel',
+        cancelled,
+        reaction: '🗑️',
+        embed: {
+          color: 0xf43f5e,
+          title: `🗑️ Đã hủy ca trực ngày ${dateVn} • ${roleName}`,
+          description: [
+            ...cancelled.map((c) => `• **${c.label}** — đã gỡ ~~${c.oldOwner}~~ *(hiện đã trống)*`),
+            ...(alreadyEmpty.length ? [`\nℹ️ Vốn đang trống: ${alreadyEmpty.join(', ')}`] : []),
+          ].join('\n'),
+          footer: `Còn ${filledCount}/16 ca • Tự đồng bộ Quán Bar ngày ${barDateVn}`,
+        },
+      };
+    }
+
+    return { ok: false, action: 'ignore' };
+  });
+}
+
+// ============================================================================
+// DISCORD.JS LIVE CLIENT RUNTIME MANAGER
+// ============================================================================
+let discordClient = null;
+let botState = {
+  status: 'stopped', // 'stopped' | 'connecting' | 'online' | 'error'
+  botTag: '',
+  botId: '',
+  guildCount: 0,
+  lastError: '',
+  connectedAt: '',
+  messagesHandled: 0,
+  lastEventSummary: '',
+};
+
+export function getDiscordBotStatus() {
+  return {
+    ...botState,
+    guildCount: discordClient?.isReady() ? discordClient.guilds.cache.size : botState.guildCount,
+  };
+}
+
+export async function stopDiscordDutyBot() {
+  const existing = discordClient;
+  discordClient = null;
+  if (existing) {
+    try {
+      await existing.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  botState = {
+    ...botState,
+    status: 'stopped',
+    botTag: '',
+    botId: '',
+    guildCount: 0,
+    connectedAt: '',
+  };
+}
+
+function checkCanManageOverride(message, managerIds = []) {
+  if (!Array.isArray(managerIds) || managerIds.length === 0) return true;
+  if (managerIds.includes(message.author?.id)) return true;
+  const memberRoles = message.member?.roles?.cache;
+  if (memberRoles) {
+    for (const rid of managerIds) {
+      if (memberRoles.has(rid)) return true;
+    }
+  }
+  return false;
+}
+
+async function handleIncomingDiscordMessage(message) {
+  try {
+    if (!message || message.author?.bot || !message.channelId) return;
+    const content = String(message.content || '').trim();
+    if (!content) return;
+
+    const cfg = await getDiscordBotConfig(false);
+    if (!cfg.enabled) return;
+
+    // Look up which EMS Role owns this Discord Channel ID (strict Role isolation!)
+    const rolesStore = await getRolesStore(false);
+    const channelId = sanitizeDiscordChannelId(message.channelId);
+    if (!channelId) return;
+
+    const matchedRole = (rolesStore.roles || []).find(
+      (r) => sanitizeDiscordChannelId(r.discordDutyChannelId) === channelId
+    );
+    if (!matchedRole) return;
+
+    // Fetch Role's Excel roster for accurate name normalization
+    const roleDb = await readDbForRoleAsync(matchedRole.id);
+    const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+    const authorDisplayName =
+      message.member?.displayName || message.author?.globalName || message.author?.username || '';
+    const authorTag = `${authorDisplayName} (@${message.author?.username || message.author?.id})`;
+
+    // Tier 1: Zero-latency deterministic parse
+    let parsed = parseDutyCommandDeterministic(content, {
+      mode: cfg.mode,
+      rosterNames,
+      fallbackAuthorName: authorDisplayName,
+    });
+
+    // Tier 2: Gemini AI natural-language fallback (only when needed in free_chat mode)
+    if (parsed.needsAi && cfg.mode === 'free_chat') {
+      const aiParsed = await parseDutyWithGeminiAi({
+        text: content,
+        rosterNames,
+        authorName: authorDisplayName,
+        apiKey: cfg.geminiApiKey,
+      });
+      if (aiParsed) {
+        parsed = aiParsed;
+      } else {
+        parsed = { action: 'ignore' };
+      }
+    }
+
+    if (!parsed || parsed.action === 'ignore' || parsed.action === 'unknown') {
+      return;
+    }
+
+    const canManageOverride = checkCanManageOverride(message, cfg.managerDiscordIds);
+
+    const result = await executeDutyBotAction({
+      roleId: matchedRole.id,
+      roleName: matchedRole.name,
+      parsed,
+      actorDiscordTag: authorTag,
+      actorDiscordId: message.author?.id || '',
+      canManageOverride,
+      rawMessage: content,
+    });
+
+    botState.messagesHandled += 1;
+    botState.lastEventSummary = `${matchedRole.name} • ${authorDisplayName}: ${parsed.action} (${parsed.dateKey || ''})`;
+
+    if (result?.reaction) {
+      await message.react(result.reaction).catch(() => {});
+    }
+    if (result?.embed) {
+      const embed = new EmbedBuilder()
+        .setColor(result.embed.color || 0x2563eb)
+        .setTitle(result.embed.title || 'EMS AI Duty Bot')
+        .setDescription(result.embed.description || '')
+        .setTimestamp();
+      if (result.embed.footer) {
+        embed.setFooter({ text: result.embed.footer });
+      }
+      await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } }).catch(() => {});
+    }
+  } catch (err) {
+    console.error('[DiscordDutyBot] Lỗi xử lý tin nhắn:', err?.message || err);
+  }
+}
+
+export async function startOrSyncDiscordDutyBot(forceCloud = false) {
+  const cfg = await getDiscordBotConfig(forceCloud);
+  if (!cfg.enabled || !cfg.botToken) {
+    await stopDiscordDutyBot();
+    botState.lastError = '';
+    return getDiscordBotStatus();
+  }
+
+  // Tear down previous connection cleanly before reconnecting
+  await stopDiscordDutyBot();
+
+  botState = {
+    ...botState,
+    status: 'connecting',
+    lastError: '',
+  };
+
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+    ],
+    partials: [Partials.Channel, Partials.Message],
+  });
+
+  client.once('ready', () => {
+    botState = {
+      ...botState,
+      status: 'online',
+      botTag: client.user?.tag || client.user?.username || 'EMS Bot',
+      botId: client.user?.id || '',
+      guildCount: client.guilds.cache.size,
+      lastError: '',
+      connectedAt: new Date().toISOString(),
+    };
+    console.log(`[DiscordDutyBot] Đã kết nối Online: ${botState.botTag} (${botState.guildCount} server)`);
+  });
+
+  client.on('messageCreate', handleIncomingDiscordMessage);
+
+  client.on('error', (err) => {
+    botState.lastError = String(err?.message || err || 'Lỗi kết nối Discord Gateway');
+    console.error('[DiscordDutyBot] Client error:', botState.lastError);
+  });
+
+  client.on('shardDisconnect', () => {
+    if (discordClient === client) {
+      botState.status = 'connecting';
+    }
+  });
+
+  client.on('shardResume', () => {
+    if (discordClient === client) {
+      botState.status = 'online';
+      botState.lastError = '';
+    }
+  });
+
+  discordClient = client;
+
+  try {
+    await client.login(cfg.botToken);
+    // Wait briefly (up to 4s) for 'ready' event so API call returns immediate online status
+    const deadline = Date.now() + 4000;
+    while (botState.status === 'connecting' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return getDiscordBotStatus();
+  } catch (err) {
+    const rawMsg = String(err?.message || err || '');
+    let friendly = rawMsg;
+    if (/disallowed intents/i.test(rawMsg)) {
+      friendly =
+        'Bot thiếu quyền "Message Content Intent"! Hãy vào Discord Developer Portal → mục Bot → bật công tắc "MESSAGE CONTENT INTENT" rồi bấm Lưu & Kết nối lại.';
+    } else if (/invalid token/i.test(rawMsg) || /token/i.test(rawMsg)) {
+      friendly = 'Discord Bot Token không hợp lệ hoặc đã bị thu hồi. Hãy copy lại Token mới từ Discord Developer Portal.';
+    }
+    await stopDiscordDutyBot();
+    botState.status = 'error';
+    botState.lastError = friendly;
+    return getDiscordBotStatus();
+  }
+}

@@ -10,6 +10,7 @@ import { getAccessKeyStore } from './data/accessKeys.js';
 import { loadAdminPasswordFromCloud } from './data/adminAuth.js';
 import { getNotificationsStore } from './data/notifications.js';
 import { getDutySchedulesStore } from './data/dutySchedules.js';
+import { startOrSyncDiscordDutyBot } from './services/discordDutyBot.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -67,5 +68,7 @@ app.listen(PORT, HOST, () => {
     loadAdminPasswordFromCloud(),
     getNotificationsStore(true),
     getDutySchedulesStore(true),
-  ]).catch(() => {});
+  ])
+    .then(() => startOrSyncDiscordDutyBot(true))
+    .catch(() => {});
 });
