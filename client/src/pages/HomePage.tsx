@@ -937,7 +937,8 @@ export function HomePage() {
         );
       }
 
-      if (autoSaveAfterScan && ((finalResult.staff?.length || 0) > 0 || activeTargetNames.length > 0)) {
+      // CRITICAL SAFETY GUARD: NEVER auto-save 22 zeros over an existing day if AI extracted 0 staff!
+      if (autoSaveAfterScan && (finalResult.staff?.length || 0) > 0) {
         const fullStaffToSave = buildFullStaffForSave(finalResult.staff || [], activeTargetNames);
         const fileNameToSave = selectedFiles[0]?.name || lastFileName || 'AI Scan';
         const mediaTypeToSave = mediaType || lastMediaType || 'image';
@@ -954,6 +955,10 @@ export function HomePage() {
           },
         });
         setLastSavedScanId(savedId);
+      } else if ((finalResult.staff?.length || 0) === 0) {
+        setErrorMsg(
+          `AI (${finalResult.modelUsed}) chưa trích xuất được dòng nhân sự nào nên hệ thống ĐÃ CHẶN TỰ ĐỘNG LƯU để tránh ghi đè 0 vào ngày ${formatDateVn(finalDate)}. Hãy thử bấm "AI Phân tích ngay" lại nhé!`
+        );
       } else {
         showToast(
           activeTargetNames.length > 0
