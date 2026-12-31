@@ -78,10 +78,10 @@ function isRankEligibleForTimeRanking(chucVu: string): boolean {
 }
 
 export function TimeOnlinePage() {
-  const { activeRole, apiKey, model, setSettingsOpen, showToast } = useEmsData();
+  const { selectedDate, activeRole, apiKey, model, setSettingsOpen, showToast } = useEmsData();
 
   const today = getTodayDateStr();
-  const [activeDate, setActiveDate] = useState<string>(today);
+  const [activeDate, setActiveDate] = useState<string>(selectedDate || today);
   const [daysMap, setDaysMap] = useState<Record<string, OndutyDayRecord>>({});
   const [entries, setEntries] = useState<OndutyEntry[]>([]);
   const [dirty, setDirty] = useState(false);
@@ -116,10 +116,14 @@ export function TimeOnlinePage() {
       const res = await fetchOndutyApi(forceRefresh);
       const loadedDays = res.days || {};
       setDaysMap(loadedDays);
-      // Jump to latest saved date on first load if today has no data yet
+      // On initial load, prioritize the exact date currently selected/scanned in HomePage, then today, then latest saved date!
       if (!forceRefresh) {
         const keys = Object.keys(loadedDays).sort().reverse();
-        if (keys.length > 0 && !loadedDays[getTodayDateStr()]) {
+        if (selectedDate && loadedDays[selectedDate]) {
+          setActiveDate(selectedDate);
+        } else if (loadedDays[getTodayDateStr()]) {
+          setActiveDate(getTodayDateStr());
+        } else if (keys.length > 0) {
           setActiveDate(keys[0]);
         }
       }
@@ -128,7 +132,7 @@ export function TimeOnlinePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedDate]);
 
   useEffect(() => {
     loadData(false);

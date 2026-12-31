@@ -1087,49 +1087,65 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
       if (!existing) {
         map.set(key, enriched);
       } else {
-        const mergedPhut =
-          enriched.phutHomNay !== null && existing.phutHomNay !== null
-            ? Math.max(enriched.phutHomNay, existing.phutHomNay)
-            : enriched.phutHomNay !== null
+        // Choose whichever reading passes EMS math verification / has higher quality score!
+        // When both segments have phutHomNay >= 0, trust the HIGHER-QUALITY (fee-verified) reading instead of blind Math.max!
+        if (enriched._quality > existing._quality) {
+          const bestPhut =
+            enriched.phutHomNay !== null
               ? enriched.phutHomNay
               : existing.phutHomNay !== null
                 ? existing.phutHomNay
                 : null;
-        const mergedOnduty =
-          mergedPhut !== null
-            ? formatSecondsToHms(mergedPhut * 60, mergedPhut === 0)
-            : enriched.gioOnduty || existing.gioOnduty || '';
-
-        // Choose whichever reading passes EMS math verification / has higher quality score!
-        if (enriched._quality > existing._quality) {
+          const bestOnduty =
+            bestPhut !== null
+              ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
+              : enriched.gioOnduty || existing.gioOnduty || '';
           map.set(key, {
             ...enriched,
             hoTen: existing.hoTen.length >= enriched.hoTen.length ? existing.hoTen : enriched.hoTen,
-            phutHomNay: mergedPhut,
-            gioOnduty: mergedOnduty,
+            phutHomNay: bestPhut,
+            gioOnduty: bestOnduty,
             excelMatch: existing.excelMatch || enriched.excelMatch,
             ghiChu: enriched.ghiChu || existing.ghiChu,
           });
         } else {
-          existing.phutHomNay = mergedPhut;
-          existing.gioOnduty = mergedOnduty;
+          const bestPhut =
+            existing.phutHomNay !== null
+              ? existing.phutHomNay
+              : enriched.phutHomNay !== null
+                ? enriched.phutHomNay
+                : null;
+          const bestOnduty =
+            bestPhut !== null
+              ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
+              : existing.gioOnduty || enriched.gioOnduty || '';
+          existing.phutHomNay = bestPhut;
+          existing.gioOnduty = bestOnduty;
         }
         if (enriched._quality === existing._quality) {
           // Tie-breaker: prefer non-zero cuoc911 or more complete fields
           const candNonZero =
             (enriched.cuoc911 > 0 ? 1 : 0) +
             (enriched.gioCoLuong > 0 ? 1 : 0) +
-            (enriched.vienPhi > 0 ? 1 : 0);
+            (enriched.vienPhi > 0 ? 1 : 0) +
+            (enriched.phutHomNay !== null && enriched.phutHomNay > 0 ? 1 : 0);
           const existNonZero =
             (existing.cuoc911 > 0 ? 1 : 0) +
             (existing.gioCoLuong > 0 ? 1 : 0) +
-            (existing.vienPhi > 0 ? 1 : 0);
+            (existing.vienPhi > 0 ? 1 : 0) +
+            (existing.phutHomNay !== null && existing.phutHomNay > 0 ? 1 : 0);
           if (candNonZero > existNonZero) {
+            const bestPhut =
+              enriched.phutHomNay !== null ? enriched.phutHomNay : existing.phutHomNay;
+            const bestOnduty =
+              bestPhut !== null
+                ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
+                : enriched.gioOnduty || existing.gioOnduty || '';
             map.set(key, {
               ...enriched,
               hoTen: existing.hoTen,
-              phutHomNay: mergedPhut,
-              gioOnduty: mergedOnduty,
+              phutHomNay: bestPhut,
+              gioOnduty: bestOnduty,
               excelMatch: existing.excelMatch || enriched.excelMatch,
               ghiChu: enriched.ghiChu || existing.ghiChu,
             });
@@ -1355,7 +1371,11 @@ export async function analyzeImageBatch({
     (b) => b.screenTab !== 'week' && b.screenTab !== 'month'
   );
   const activeBatches = todayBatches.length > 0 ? todayBatches : batchResults;
-  const mergedAllStaff = mergeStaffLists(activeBatches.map((b) => b.staff));
+  const isPayrollBatch = activeBatches.some((b) => b.screenTab === 'payroll_daily');
+  const mergedAllStaff = mergeStaffLists(
+    activeBatches.map((b) => b.staff),
+    { isPayrollModal: isPayrollBatch }
+  );
   const { filteredStaff, missingTargetNames, unmatchedCandidates, ignoredCount } = applyExcelNameFilter(
     mergedAllStaff,
     targetNames
@@ -1370,9 +1390,10 @@ export async function analyzeImageBatch({
         b.overview.gioTruc !== null
     ) || activeBatches[0];
 
-  const resolvedScreenTab =
-    todayBatches.length > 0
-      ? 'today'
+  const resolvedScreenTab = isPayrollBatch
+    ? 'payroll_daily'
+    : todayBatches.length > 0
+      ? todayBatches.find((b) => b.screenTab === 'today')?.screenTab || todayBatches[0].screenTab
       : batchResults.find((b) => b.screenTab && b.screenTab !== 'unknown')?.screenTab || 'today';
   const firstWithDate = activeBatches.find((b) => b.detectedDate)?.detectedDate || recordDate || '';
   const uniqueDetectedItems = Array.from(
@@ -1984,15 +2005,18 @@ export async function analyzeUploadedVideoUri({
     throw firstErr || new Error('Không thể phân tích video. Vui lòng thử lại.');
   }
 
-  // Keep BOTH "today" (Hiệu suất Hôm nay) AND "salary_duty" (Lương & ca trực / Phút hôm nay)!
+  // Keep ALL valid daily tabs: "today" (Hiệu suất Hôm nay), "payroll_daily" (Hiệu quả ngày DD/MM • Bảng lương EMS), AND "salary_duty" (Lương & ca trực / Phút hôm nay)!
   // Only filter out pure "week" / "month" segments.
   const validSegs = segmentResults.filter(
     (r) => r.screenTab !== 'week' && r.screenTab !== 'month'
   );
   const activeSegs = validSegs.length > 0 ? validSegs : segmentResults;
-  const resolvedScreenTab =
-    validSegs.length > 0
-      ? 'today'
+  const isPayrollVideo = activeSegs.some((r) => r.screenTab === 'payroll_daily');
+  const isDailyVideo = validSegs.length > 0;
+  const resolvedScreenTab = isPayrollVideo
+    ? 'payroll_daily'
+    : isDailyVideo
+      ? validSegs.find((r) => r.screenTab === 'today')?.screenTab || validSegs[0].screenTab
       : segmentResults.find((r) => r.screenTab && r.screenTab !== 'unknown')?.screenTab || 'today';
 
   const firstWithOverview =
@@ -2005,12 +2029,15 @@ export async function analyzeUploadedVideoUri({
     ) || activeSegs[0];
   const firstWithDate = activeSegs.find((b) => b.detectedDate)?.detectedDate || recordDate || '';
 
-  let combinedStaff = mergeStaffLists(activeSegs.map((b) => b.staff));
+  let combinedStaff = mergeStaffLists(
+    activeSegs.map((b) => b.staff),
+    { isPayrollModal: isPayrollVideo }
+  );
   let filterPass1 = applyExcelNameFilter(combinedStaff, targetNames);
   let fixedCount = 0;
 
-  // ZERO-BLANK SAFETY NET: only if Pass 1 returned 0 matched staff on a valid "today" video
-  if (resolvedScreenTab === 'today' && filterPass1.filteredStaff.length === 0) {
+  // ZERO-BLANK SAFETY NET: only if Pass 1 returned 0 matched staff on a valid daily video
+  if (isDailyVideo && filterPass1.filteredStaff.length === 0) {
     onProgress?.({
       stage: 'pass2_start',
       model: usedModel,
@@ -2083,7 +2110,7 @@ export async function analyzeUploadedVideoUri({
 
   const microTargets = Array.from(new Set([...missingToCheck, ...severelyWrongNames]));
 
-  if (resolvedScreenTab === 'today' && microTargets.length > 0) {
+  if (isDailyVideo && microTargets.length > 0) {
     onProgress?.({
       stage: 'pass2_start',
       model: usedModel,
