@@ -307,7 +307,9 @@ export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', 
   const lower = strippedMention.toLowerCase();
 
   // Prefix commands ALWAYS work in both free_chat and prefix_only modes!
-  const cmdMatch = strippedMention.match(/^([!\/])(truc|dk|dangky|thay|doi|huy|xoa|lich|xemlich|help|huongdan|hd)\b\s*([\s\S]*)$/i);
+  const cmdMatch = strippedMention.match(
+    /^([!\/])(truc|dk|dangky|thay|doi|huy|xoa|lich|xemlich|bar|lichbar|quanbar|help|huongdan|hd)\b\s*([\s\S]*)$/i
+  );
 
   if (cmdMatch) {
     const kw = cmdMatch[2].toLowerCase();
@@ -320,7 +322,14 @@ export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', 
     const { note, remaining: afterNote } = extractNoteFromText(restRaw);
     const { dateKey, remaining: afterDate } = extractDateFromText(afterNote, nowMs);
 
+    if (kw === 'bar' || kw === 'lichbar' || kw === 'quanbar') {
+      return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+    }
+
     if (kw === 'lich' || kw === 'xemlich') {
+      if (/\b(?:bar|qu[aá]n\s*bar)\b/i.test(afterDate)) {
+        return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+      }
       return { action: 'schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
     }
 
@@ -369,8 +378,21 @@ export function parseDutyCommandDeterministic(rawContent, { mode = 'free_chat', 
   }
 
   // FREE CHAT MODE (natural Vietnamese inside the dedicated duty channel)
+  if (
+    /^(?:xem\s+)?(?:l[iị]ch\s*(?:tr[uự]c\s*)?(?:tr[aạ]m\s*)?(?:qu[aá]n\s*)?bar|qu[aá]n\s*bar)(?:\s+.*)?$/i.test(
+      strippedMention
+    ) &&
+    strippedMention.length <= 55
+  ) {
+    const { dateKey } = extractDateFromText(strippedMention, nowMs);
+    return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+  }
+
   if (/^(?:xem\s+l[iị]ch|l[iị]ch\s+tr[uự]c)(?:\s+.*)?$/i.test(strippedMention) && strippedMention.length <= 45) {
     const { dateKey } = extractDateFromText(strippedMention, nowMs);
+    if (/\b(?:bar|qu[aá]n\s*bar)\b/i.test(strippedMention)) {
+      return { action: 'bar_schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
+    }
     return { action: 'schedule', dateKey, slots: [], staffName: '', note: '', needsAi: false };
   }
 
@@ -450,7 +472,7 @@ const DISCORD_DUTY_AI_SCHEMA = {
   properties: {
     action: {
       type: 'string',
-      enum: ['register', 'replace', 'cancel', 'schedule', 'ignore'],
+      enum: ['register', 'replace', 'cancel', 'schedule', 'bar_schedule', 'ignore'],
     },
     dateKey: { type: 'string' },
     slots: {
@@ -491,7 +513,8 @@ QUY TẮC:
 - "register": đăng ký ca trực (nếu người nhắn không ghi tên thì dùng tên khớp từ Người gửi Discord).
 - "replace": thay đổi người trực sang người mới (staffName = tên NGƯỜI MỚI).
 - "cancel": hủy ca trực.
-- "schedule": muốn xem lịch trực ngày nào đó.
+- "schedule": muốn xem lịch trực Bệnh viện ngày nào đó.
+- "bar_schedule": muốn xem lịch trực Quán Bar ngày nào đó.
 - "slots": mảng mã ca chuẩn (chỉ nằm trong "ca-1" .. "ca-16"). VD "8 giờ tối tới 10 giờ tối" = ["ca-13", "ca-14"].
 - "dateKey": định dạng "YYYY-MM-DD" (mặc định "${today}").
 - "note": ghi chú riêng cho ca (VD "vô trễ 5p"), không dính vào staffName. Không có thì để "".`;
@@ -609,14 +632,15 @@ export async function executeDutyBotAction({
             '• `!huy 20h-21h` hoặc `!huy ca 13-14 ngày mai`',
             '',
             '📅 **Xem bảng lịch trực 16 ca**:',
-            '• `!lich` • `!lich ngày mai` • `!lich 02/01`',
+            '• Bệnh viện: `!lich` • `!lich ngày mai` • `!lich 02/01`',
+            '• Quán Bar: `!bar` • `!bar ngày mai` • `!bar 07/01`',
           ].join('\n'),
           footer: 'Tự động đồng bộ Web EMS AI + Lịch trực Quán Bar tuần sau (+7 ngày)',
         },
       };
     }
 
-    // 2. VIEW SCHEDULE
+    // 2. VIEW HOSPITAL SCHEDULE
     if (parsed.action === 'schedule') {
       const { text, filledCount } = buildScheduleOverviewText(existingDay);
       return {
@@ -628,6 +652,30 @@ export async function executeDutyBotAction({
           title: `📅 Lịch trực Bệnh viện ngày ${dateVn} • ${roleName}`,
           description: text,
           footer: `Đã có ${filledCount}/16 ca • Tự đồng bộ Quán Bar ngày ${barDateVn}`,
+        },
+      };
+    }
+
+    // 2B. VIEW BAR SCHEDULE (+7 DAYS FROM HOSPITAL OR OVERRIDE)
+    if (parsed.action === 'bar_schedule') {
+      const sourceHospitalDateKey = addDaysDateStr(dateKey, -7);
+      const sourceHospitalDateVn = formatDateVn(sourceHospitalDateKey);
+      const barOverride = store.barOverrides?.[dateKey] || null;
+      const inheritedHospital = store.hospital?.[sourceHospitalDateKey] || null;
+      const barDayEntry = barOverride || inheritedHospital;
+      const { text, filledCount } = buildScheduleOverviewText(barDayEntry);
+      const originNote = barOverride
+        ? 'Đã chỉnh riêng trên lịch Quán Bar'
+        : `Tự động lấy từ Lịch Bệnh viện ngày ${sourceHospitalDateVn} (+7 ngày)`;
+      return {
+        ok: true,
+        action: 'bar_schedule',
+        reaction: '🍸',
+        embed: {
+          color: 0xa855f7,
+          title: `🍸 DANH SÁCH TRỰC TRẠM QUÁN BAR NGÀY ${dateVn} • ${roleName}`,
+          description: text,
+          footer: `Đã có ${filledCount}/16 ca • ${originNote}`,
         },
       };
     }

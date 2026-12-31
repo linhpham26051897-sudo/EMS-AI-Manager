@@ -5686,9 +5686,9 @@ export function AdminPage() {
                     </p>
                   </div>
                   <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2">
-                    <p className="font-extrabold text-sky-800">📅 Xem bảng 16 ca trực &amp; trợ giúp</p>
+                    <p className="font-extrabold text-sky-800">📅 Xem bảng 16 ca Bệnh viện, Quán Bar &amp; trợ giúp</p>
                     <p className="font-mono text-[11px] mt-0.5 text-sky-900">
-                      !lich • !lich ngày mai • !lich 02/01 • !huongdan
+                      !lich • !lich ngày mai • !bar • !bar ngày mai • !bar 07/01 • !huongdan
                     </p>
                   </div>
                 </div>
