@@ -50,7 +50,10 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
         type: 'object',
         properties: {
           hoTen: { type: 'string' },
-          sourceTab: { type: 'string' },
+          sourceTab: {
+            type: 'string',
+            enum: ['today', 'payroll_daily', 'salary_duty', 'week', 'month'],
+          },
           gioCoLuong: { type: 'integer' },
           phutHomNay: { type: 'integer' },
           gioOnduty: { type: 'string' },
@@ -62,6 +65,7 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
         },
         required: [
           'hoTen',
+          'sourceTab',
           'gioCoLuong',
           'phutHomNay',
           'caCuu',
@@ -586,14 +590,15 @@ async function generateContentStreamResilient(
 
           if (info.isRateLimit) break;
 
-          if (info.isOverloaded && overloadRetries < 1) {
+          const maxOverloadRetries = LIGHTWEIGHT_FALLBACK_MODELS.has(candidate) ? 1 : 2;
+          if (info.isOverloaded && overloadRetries < maxOverloadRetries) {
             overloadRetries++;
             onProgress?.({
               stage: 'retrying',
               model: candidate,
               reason: 'overloaded',
             });
-            await sleep(500);
+            await sleep(overloadRetries * 600);
             continue;
           }
 
@@ -676,9 +681,10 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
 
           if (info.isRateLimit) break;
 
-          if (info.isOverloaded && overloadRetries < 1) {
+          const maxOverloadRetries = LIGHTWEIGHT_FALLBACK_MODELS.has(candidate) ? 1 : 2;
+          if (info.isOverloaded && overloadRetries < maxOverloadRetries) {
             overloadRetries++;
-            await sleep(500);
+            await sleep(overloadRetries * 600);
             continue;
           }
 
@@ -704,10 +710,16 @@ async function generateContentResilient(ai, requestedModel, contents, config, ap
 }
 
 /**
- * Computes exact mathematical consistency score for an LS.gov EMS table row.
+ * Computes exact mathematical consistency & performance tier score for an LS.gov EMS table row.
  * In LS.gov EMS:
  *   - vienPhi === caCuu * 8000 + caBang * 4000
  *   - diem === caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong
+ *
+ * AI Engine v7.0 — ORTHOGONAL DUAL-LAYER QUALITY TIERS:
+ *   Tier 1 (400..626): Real performance row (caCuu > 0 || caBang > 0 || vienPhi > 0)
+ *   Tier 2 (40..65)  : Genuine 0-case row actually read from Hiệu suất (gioCoLuong > 0 || cuoc911 > 0 || diem > 0)
+ *   Tier 3 (5)       : Pure "Lương & ca trực" (salary_duty) time-only row — NEVER allowed to outrank or overwrite Hiệu suất!
+ *   Time Online (phutHomNay) is merged orthogonally and NEVER adds quality bonus here.
  */
 export function evaluateEmsRowVerification(row) {
   const caCuu = Number(row.caCuu) || 0;
@@ -716,56 +728,85 @@ export function evaluateEmsRowVerification(row) {
   const cuoc911 = Number(row.cuoc911) || 0;
   const gioCoLuong = Number(row.gioCoLuong) || 0;
   const diem = Number(row.diem) || 0;
+  const srcTab = String(row.sourceTab || '').trim().toLowerCase();
 
   const expectedFee = caCuu * 8000 + caBang * 4000;
   const expectedScore = caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong;
 
-  const isZeroCaseSalaryRow =
-    caCuu === 0 && caBang === 0 && vienPhi === 0 && (gioCoLuong > 0 || cuoc911 > 0);
-  const feeExact = (expectedFee > 0 && vienPhi === expectedFee) || isZeroCaseSalaryRow;
+  const hasRealActivity = caCuu > 0 || caBang > 0 || vienPhi > 0;
+  const isSalaryDutyOnly =
+    !hasRealActivity &&
+    cuoc911 === 0 &&
+    (srcTab === 'salary_duty' || row.hasPerfData === false);
+  const isZeroCasePerfRow =
+    !isSalaryDutyOnly && !hasRealActivity && (gioCoLuong > 0 || cuoc911 > 0 || diem > 0);
+
+  const feeExact = expectedFee > 0 && vienPhi === expectedFee;
   // GTA5VN EMS tablet legitimately adds 0..+4 bonus points on some staff rows (e.g. Hoii Nong +1, Lil Tunn +1)
   const feeNear = expectedFee > 0 && Math.abs(vienPhi - expectedFee) <= 8000;
   const scoreExact = expectedScore > 0 && diem === expectedScore;
   const scoreNear = expectedScore > 0 && diem >= expectedScore && diem - expectedScore <= 4;
 
-  // Higher quality score wins when merging multiple overlapping video frames / segments
-  // Exact fee match (caCuu*8000 + caBang*4000 === vienPhi) gets top priority so fee-verified frames ALWAYS beat slightly misread digits!
-  let quality = 0;
-  if (feeExact) quality += 110;
-  else if (feeNear) quality += 35;
-
-  if (scoreExact) quality += 55;
-  else if (scoreNear) quality += 35;
-
-  if (vienPhi > 0) quality += 5;
-  if (diem > 0) quality += 5;
-  if (caCuu > 0 || caBang > 0) quality += 5;
-  if (gioCoLuong > 0) quality += 3;
-  if (typeof row.phutHomNay === 'number' && row.phutHomNay >= 0) quality += 8;
-
-  const bothExact = (feeExact && scoreExact) || (feeExact && scoreNear) || (feeNear && scoreExact);
-  const verified = feeExact || scoreExact || (feeNear && scoreNear);
-  // True severe OCR misread indicator OR fee formula mismatch (>= $4,000 off)
   const feeMismatch = vienPhi > 0 && expectedFee > 0 && Math.abs(vienPhi - expectedFee) >= 4000;
   const isSeverelyWrong =
-    (caCuu > 0 || caBang > 0 || vienPhi > 0 || diem > 0) &&
-    !isZeroCaseSalaryRow &&
+    hasRealActivity &&
     Math.abs(vienPhi - expectedFee) > 16000 &&
     Math.abs(diem - expectedScore) > 8;
 
+  // Strictly separated quality tiers so an empty Lương & ca trực row can NEVER overwrite real Hiệu suất numbers!
+  let quality = 0;
+  if (hasRealActivity) {
+    quality = 400;
+    if (feeExact) quality += 150;
+    else if (feeNear) quality += 55;
+
+    if (scoreExact) quality += 60;
+    else if (scoreNear) quality += 40;
+
+    if (vienPhi > 0) quality += 5;
+    if (diem > 0) quality += 5;
+    if (cuoc911 > 0) quality += 3;
+    if (gioCoLuong > 0) quality += 3;
+
+    if (isSeverelyWrong) quality -= 250;
+  } else if (isZeroCasePerfRow) {
+    quality = 40;
+    if (scoreExact) quality += 15;
+    else if (scoreNear) quality += 10;
+    if (gioCoLuong > 0) quality += 5;
+    if (cuoc911 > 0) quality += 5;
+  } else if (isSalaryDutyOnly) {
+    quality = 5;
+  }
+
+  const bothExact =
+    hasRealActivity &&
+    ((feeExact && scoreExact) || (feeExact && scoreNear) || (feeNear && scoreExact));
+  const verified = hasRealActivity
+    ? feeExact || scoreExact || (feeNear && scoreNear)
+    : isZeroCasePerfRow
+      ? scoreExact || scoreNear
+      : false;
+
   let verifyNote = '';
-  if (feeExact && scoreExact) {
-    verifyNote = 'Chuẩn 100% (khớp Viện phí & Điểm)';
-  } else if (feeExact && scoreNear) {
-    verifyNote = 'Chuẩn (khớp Viện phí)';
-  } else if (feeExact) {
-    verifyNote = 'Khớp Viện phí';
-  } else if (scoreExact) {
-    verifyNote = 'Khớp Điểm';
-  } else if (feeNear && scoreNear) {
-    verifyNote = 'Khớp chuẩn game';
-  } else if (caCuu > 0 || caBang > 0 || vienPhi > 0 || diem > 0) {
-    verifyNote = 'Nên kiểm tra lại số liệu';
+  if (isSalaryDutyOnly) {
+    verifyNote = 'Chỉ có Time Online (chưa thấy ở Hiệu suất)';
+  } else if (hasRealActivity) {
+    if (feeExact && scoreExact) {
+      verifyNote = 'Chuẩn 100% (khớp Viện phí & Điểm)';
+    } else if (feeExact && scoreNear) {
+      verifyNote = 'Chuẩn (khớp Viện phí)';
+    } else if (feeExact) {
+      verifyNote = 'Khớp Viện phí';
+    } else if (scoreExact) {
+      verifyNote = 'Khớp Điểm';
+    } else if (feeNear && scoreNear) {
+      verifyNote = 'Khớp chuẩn game';
+    } else {
+      verifyNote = 'Nên kiểm tra lại số liệu';
+    }
+  } else if (isZeroCasePerfRow) {
+    verifyNote = scoreExact ? 'Khớp Điểm (0 ca)' : '0 ca (đã thấy ở Hiệu suất)';
   }
 
   return {
@@ -773,6 +814,8 @@ export function evaluateEmsRowVerification(row) {
     bothExact,
     feeMismatch,
     isSeverelyWrong,
+    isSalaryDutyOnly,
+    hasRealActivity,
     feeExact,
     scoreExact,
     quality,
@@ -780,27 +823,46 @@ export function evaluateEmsRowVerification(row) {
   };
 }
 
-function buildSystemPrompt(targetNames = [], deepHunt = false, recordDate = '') {
+function buildSystemPrompt(targetNames = [], deepHunt = false, recordDate = '', { perfOnly = false } = {}) {
   const hasWhitelist = Array.isArray(targetNames) && targetNames.length > 0;
   const dateDisplay = /^\d{4}-\d{2}-\d{2}$/.test(recordDate)
     ? `${recordDate.slice(8, 10)}/${recordDate.slice(5, 7)}/${recordDate.slice(0, 4)}`
     : recordDate || 'hôm nay';
 
   const targetBlock = hasWhitelist
-    ? deepHunt
-      ? `CHỈ TÌM ĐÚNG ${targetNames.length} TÊN SAU (ai thực sự có mặt trong bảng ở tab Hôm nay thì ghi đúng 7 cột; ai KHÔNG xuất hiện thì TUYỆT ĐỐI KHÔNG đưa vào mảng staff và KHÔNG bịa số):
+    ? deepHunt || perfOnly
+      ? `CHỈ TÌM ĐÚNG ${targetNames.length} TÊN SAU (ai thực sự có mặt trong bảng Hiệu suất / Bảng lương EMS ở tab Hôm nay thì ghi ĐỦ 7 cột; ai KHÔNG xuất hiện thì TUYỆT ĐỐI KHÔNG đưa vào mảng staff và KHÔNG bịa số):
 ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
-      : `DANH SÁCH ${targetNames.length} TÊN EXCEL CẦN TÌM (rà kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn video này — bất kỳ ai trong danh sách này xuất hiện trên bảng 7 cột ở tab Hôm nay đều PHẢI trích xuất đủ; ai không thấy thì KHÔNG bịa):
+      : `DANH SÁCH ${targetNames.length} TÊN EXCEL CẦN TÌM (rà kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn video này — bất kỳ ai trong danh sách này xuất hiện trên bảng Hiệu suất Hôm nay HOẶC Lương & ca trực đều PHẢI trích xuất đủ; ai không thấy thì KHÔNG bịa):
 ${targetNames.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
-    : 'Trích xuất TẤT CẢ các dòng nhân sự xuất hiện trong bảng 7 cột ở đoạn tab Hôm nay từ khung đầu đến khung cuối.';
+    : 'Trích xuất TẤT CẢ các dòng nhân sự xuất hiện trong bảng ở đoạn tab Hôm nay từ khung đầu đến khung cuối.';
+
+  if (perfOnly) {
+    return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc BẢNG HIỆU SUẤT máy tính bảng "Quản lý ngành • EMS" (Ngày ${dateDisplay}).
+
+NHIỆM VỤ DUY NHẤT (CHẾ ĐỘ SOI HIỆU SUẤT CHUYÊN SÂU — BỎ QUA HOÀN TOÀN TAB "LƯƠNG & CA TRỰC"):
+- **BỎ QUA HOÀN TOÀN** tab "Lương & ca trực" (cột Phút hôm nay) và bỏ qua tab "Tuần này" / "Tháng này"!
+- CHỈ đọc 1 trong 2 bảng HIỆU SUẤT sau:
+  1) TAB "HIỆU SUẤT" → nút **"Hôm nay"** đang bật (nền TRẮNG, chữ XANH DƯƠNG) — đọc đúng 7 cột:
+     [Họ tên] | [Giờ có lương (0..24)] | [Ca cứu] | [Ca băng] | [Viện phí (dòng tiền lớn phía trên, CẤM đọc "thu $...")] | [Cuộc 911] | [Điểm].
+     Đặt \`sourceTab: "today"\`, \`phutHomNay: -1\`.
+  2) MODAL "Hiệu quả ngày DD/MM • Bảng lương EMS" (có nút "Duyệt lương") — đọc đúng 7 cột:
+     [Họ tên] | [Phút trực → gioCoLuong = floor(Phút trực / 60)] | [Ca cứu] | [Ca băng] | [Viện phí] | [Cuộc 911] | [Lương → ĐẶT \`diem: 0\`, CẤM đọc tiền lương vào diem!].
+     Đặt \`sourceTab: "payroll_daily"\`, \`phutHomNay: -1\`.
+- TỰ KIỂM CHỨNG TỪNG DÒNG BẰNG CÔNG THỨC GAME: **\`caCuu × 8000 + caBang × 4000 === vienPhi\`**! Nếu thấy lệch dù chỉ 1 chữ số (3↔5, 1↔7, 6↔8, 2↔3) phải SOI KỸ LẠI ĐÚNG HÀNG NGANG cho khớp 100%!
+- Đặt \`gioOnduty: ""\`. TUYỆT ĐỐI KHÔNG bịa số, không copy số người khác!
+
+PHẠM VI TÊN CẦN TÌM:
+${targetBlock}`;
+  }
 
   return `Bạn là chuyên gia OCR thị giác siêu chính xác đọc máy tính bảng "Quản lý ngành • EMS" (Ngày ${dateDisplay}).
 
-QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (CÓ 3 DẠNG):
+QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (CÓ 3 DẠNG — VIDEO GỘP CÓ THỂ QUAY CẢ DẠNG B + DẠNG C):
 
 1. DẠNG A — BẢNG DUYỆT LƯƠNG / HIỆU QUẢ NGÀY ("Ngân sách" → tiêu đề "Hiệu quả ngày DD/MM • Bảng lương EMS", có nút "Duyệt lương"):
 - Gồm 7 cột: [Họ tên] | [Phút trực] | [Ca cứu] | [Ca băng] | [Viện phí] | [Cuộc 911] | [Lương (thanh trượt xanh + $XXX.XXX)].
-- ĐẶT \`screenTab: "payroll_daily"\` và \`detectedDate\` theo tiêu đề ngày (VD "Hiệu quả ngày 27/12" -> "${recordDate && /^\d{4}/.test(recordDate) ? recordDate.slice(0, 4) : '2026'}-12-27").
+- ĐẶT \`screenTab: "payroll_daily"\`, từng dòng đặt \`sourceTab: "payroll_daily"\` và \`detectedDate\` theo tiêu đề ngày (VD "Hiệu quả ngày 27/12" -> "${recordDate && /^\d{4}/.test(recordDate) ? recordDate.slice(0, 4) : '2026'}-12-27").
 - ĐỌC TỪNG CỘT THẬT CHUẨN:
   + hoTen: Cột 1 (tên gốc trên màn hình — không nhầm Lil Tunn ≠ Lil Rolex, Boy Two ≠ Boy One).
   + gioCoLuong: lấy từ Cột 2 (**Phút trực**) chia nguyên 60 (\`floor(Phút trực / 60)\`, VD 360->6, 263->4, 182->3, 120->2, 36->0) — TUYỆT ĐỐI KHÔNG ghi số phút 360 hay 263 vào gioCoLuong!
@@ -809,21 +871,22 @@ QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (
   + vienPhi: Cột 5 — CHỈ đọc dòng số tiền lớn phía trên (VD "$1.940.000" -> 1940000), CẤM đọc dòng nhỏ "thu $..." bên dưới!
   + cuoc911: Cột 6.
   + diem: **CỘT 7 LÀ LƯƠNG ($212.400, $36.000...) — TUYỆT ĐỐI KHÔNG ĐỌC TIỀN LƯƠNG VÀO TRƯỜNG \`diem\`!** Hãy đặt \`diem: 0\` (hệ thống sẽ tự tính chuẩn).
-- TỰ KIỂM CHỨNG NGAY BẰNG CÔNG THỨC GAME: **\`caCuu × 8000 + caBang × 4000 === vienPhi\`** (VD: 213×8000 + 59×4000 = 1.940.000; 121×8000 + 47×4000 = 1.156.000; 114×8000 + 34×4000 = 1.048.000). Nếu thấy lệch dù chỉ 1 chữ số (VD nhìn nhầm 3↔5, 1↔3, 4↔6, 2↔3, 8↔9) phải SOI KỸ LẠI ĐÚNG HÀNG NGANG cho khớp 100% Viện phí!
+- TỰ KIỂM CHỨNG NGAY BẰNG CÔNG THỨC GAME: **\`caCuu × 8000 + caBang × 4000 === vienPhi\`** (VD: 213×8000 + 59×4000 = 1.940.000; 121×8000 + 47×4000 = 1.156.000). Nếu thấy lệch dù chỉ 1 chữ số (VD nhìn nhầm 3↔5, 1↔3, 4↔6, 2↔3, 8↔9) phải SOI KỸ LẠI ĐÚNG HÀNG NGANG cho khớp 100% Viện phí!
 
 2. DẠNG B — TAB "HIỆU SUẤT" (CHỈ ĐỌC TAB "HÔM NAY"):
-- Góc trên phải có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG. Bỏ qua "Tuần này"/"Tháng này".
+- Góc trên phải có 3 nút: [Hôm nay] | [Tuần này] | [Tháng này]. Nút đang chọn có nền TRẮNG, chữ XANH DƯƠNG. Bỏ qua hoàn toàn "Tuần này"/"Tháng này".
 - Đọc đúng 7 cột bảng phía dưới (KHÔNG lấy từ khung Top 3 "Nhân viên ưu tú"):
   + hoTen: Cột 1 | gioCoLuong: Cột 2 (số giờ 0..24) | caCuu: Cột 3 | caBang: Cột 4 | vienPhi: Cột 5 (dòng trên, không đọc "thu $...") | cuoc911: Cột 6 | diem: Cột 7 (số in đậm).
-  + Đặt \`phutHomNay: -1\` nếu không thấy đúng cột tiêu đề **"Phút hôm nay"**. Đặt \`screenTab: "today"\`.
+  + Đặt \`sourceTab: "today"\`, \`phutHomNay: -1\` (nếu không thấy cột "Phút hôm nay"). Đặt \`screenTab: "today"\`.
 
 3. DẠNG C — TAB "LƯƠNG & CA TRỰC" / BẢNG CÓ ĐÚNG CỘT TIÊU ĐỀ "Phút hôm nay" (KHÔNG GIỚI HẠN 360):
-- Đọc \`hoTen\` + số nguyên CHÍNH XÁC ở đúng cột tiêu đề **"Phút hôm nay"** (VD: 175, 304, 283, 148, 466, 510, 0) ghi vào \`phutHomNay\`.
+- Đọc \`hoTen\` + số nguyên CHÍNH XÁC ở đúng cột tiêu đề **"Phút hôm nay"** (VD: 175, 304, 283, 401, 424, 0) ghi vào \`phutHomNay\`.
 - CHỈ đọc đúng cột **"Phút hôm nay"** — CẤM đọc "Phút trực", CẤM đọc "Phút tuần này", CẤM đọc "Giờ có lương"!
-- Đặt \`screenTab: "salary_duty"\`.
+- Với dòng đọc từ tab "Lương & ca trực", đặt \`sourceTab: "salary_duty"\`, và đặt \`gioCoLuong: 0, caCuu: 0, caBang: 0, vienPhi: 0, cuoc911: 0, diem: 0\`.
+- **QUAN TRỌNG VỚI VIDEO QUAY CẢ 2 TAB ("Lương & ca trực" + "Hiệu suất")**: Nếu đoạn video này quay CẢ 2 TAB, KHÔNG ĐƯỢC DỪNG LẠI sau khi đọc xong "Lương & ca trực"! PHẢI đọc tiếp toàn bộ bảng **Hiệu suất • Hôm nay** — hãy xuất 1 dòng \`sourceTab: "salary_duty"\` (có \`phutHomNay\`) VÀ 1 dòng \`sourceTab: "today"\` (có đủ 7 cột Hiệu suất) cho cùng 1 người, hệ thống sẽ tự hợp nhất 2 lớp chuẩn 100%!
+- Nếu cả 2 tab đều xuất hiện trong đoạn này thì đặt \`screenTab: "today"\`; chỉ đặt \`screenTab: "salary_duty"\` nếu đoạn này CHỈ có tab "Lương & ca trực".
 
 - gioOnduty: CHỈ ghi nếu trên màn hình có chuỗi H:MM:SS (VD "2:22:00"), không thì để "".
-- sourceTab: "today".
 - CẤM BỊA SỐ: Chỉ ghi những người thật sự xuất hiện rõ trong đoạn video/ảnh này.
 
 4. PHẠM VI:
@@ -1025,25 +1088,50 @@ export function matchTargetName(candidateName, targetNames) {
 }
 
 /**
- * Smart multi-frame consensus merger:
- * Instead of blindly taking Math.max (which can adopt a misread hallucinated digit),
- * picks the reading with the highest EMS mathematical verification quality score!
+ * AI Engine v7.0 — ORTHOGONAL DUAL-LAYER FUSION MERGER:
+ *   Layer 1 (Performance / Hiệu suất): selects the highest-tier EMS-verified performance row
+ *     (Tier 1 Real Activity >> Tier 2 Genuine 0-case Hiệu suất >> Tier 3 Pure Lương & ca trực).
+ *   Layer 2 (Time Online / Phút hôm nay): merges uncapped "Phút hôm nay" independently onto
+ *     the winning person without EVER affecting performance quality or overwriting Hiệu suất!
+ *   Guaranteed invariant: an empty "Lương & ca trực" row can NEVER wipe or outrank a real "Hiệu suất" row!
  */
-export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
+export function mergeStaffLists(lists, { isPayrollModal = false, isSalaryDutyScreen = false } = {}) {
   const map = new Map();
+
+  const pickBestPhut = (a, b) => {
+    const aHas = a.phutHomNay !== null && a.phutHomNay !== undefined;
+    const bHas = b.phutHomNay !== null && b.phutHomNay !== undefined;
+    if (aHas && !bHas) return a.phutHomNay;
+    if (!aHas && bHas) return b.phutHomNay;
+    if (!aHas && !bHas) return null;
+    // Both have uncapped phutHomNay: prefer dedicated salary_duty source or non-zero reading
+    const aFromDuty = a._timeFromSalaryDuty;
+    const bFromDuty = b._timeFromSalaryDuty;
+    if (aFromDuty && !bFromDuty && a.phutHomNay > 0) return a.phutHomNay;
+    if (bFromDuty && !aFromDuty && b.phutHomNay > 0) return b.phutHomNay;
+    if (a.phutHomNay > 0 && b.phutHomNay === 0) return a.phutHomNay;
+    if (b.phutHomNay > 0 && a.phutHomNay === 0) return b.phutHomNay;
+    return a._quality >= b._quality ? a.phutHomNay : b.phutHomNay;
+  };
 
   for (const list of lists) {
     if (!Array.isArray(list)) continue;
     for (const raw of list) {
       // Strictly reject any row tagged as coming from "week" or "month" tab!
-      const srcTab = String(raw?.sourceTab || 'today').trim().toLowerCase();
-      if (srcTab === 'week' || srcTab === 'month' || srcTab.includes('tuần') || srcTab.includes('tháng')) {
+      const srcTabRaw = String(raw?.sourceTab || 'today').trim().toLowerCase();
+      if (
+        srcTabRaw === 'week' ||
+        srcTabRaw === 'month' ||
+        srcTabRaw.includes('tuần') ||
+        srcTabRaw.includes('tháng')
+      ) {
         continue;
       }
       const hoTen = String(raw?.hoTen || '').trim();
       if (!hoTen) continue;
       const key = normalizeName(hoTen);
 
+      const isRowPayroll = isPayrollModal || srcTabRaw === 'payroll_daily';
       let gioCoLuong = parseNumber(raw.gioCoLuong, 0);
       const rawPhut =
         raw?.phutHomNay !== undefined && raw?.phutHomNay !== null && raw?.phutHomNay !== ''
@@ -1051,12 +1139,12 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
           : -1;
       // STRICT RULE: Time Online ("phutHomNay") MUST ONLY come from the true uncapped "Phút hôm nay" column!
       // NEVER let "Phút trực" (capped at 360 in Bảng lương EMS / payroll_daily) pollute or overwrite Time Online!
-      let phutHomNay = isPayrollModal ? null : rawPhut >= 0 ? Math.round(rawPhut) : null;
+      const phutHomNay = isRowPayroll ? null : rawPhut >= 0 ? Math.round(rawPhut) : null;
 
       // Safety guard: in 1 day, gioCoLuong can NEVER exceed 24 hours — if AI accidentally put "Phút trực" (e.g. 360, 209, 120) in gioCoLuong, convert to floor(mins/60) for Hiệu suất WITHOUT writing into Time Online!
       if (gioCoLuong > 24) {
         gioCoLuong = Math.floor(gioCoLuong / 60);
-      } else if (isPayrollModal && rawPhut >= 0 && gioCoLuong === 0) {
+      } else if (isRowPayroll && rawPhut >= 0 && gioCoLuong === 0) {
         gioCoLuong = Math.floor(rawPhut / 60);
       }
 
@@ -1066,17 +1154,40 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
       const cuoc911 = parseNumber(raw.cuoc911, 0);
       let diem = parseNumber(raw.diem, 0);
 
-      // On "Hiệu quả ngày DD/MM • Bảng lương EMS" modal, column 7 is Salary ($212.400, $36.000), NOT Điểm!
-      // Auto-compute exact Điểm = caCuu*2 + caBang*2 + cuoc911 + gioCoLuong if payroll modal OR if salary leaked into diem!
-      const expectedScore = caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong;
-      const salaryLeakedIntoDiem =
-        diem >= 4000 && expectedScore > 0 && diem > Math.max(4000, expectedScore * 5);
-      if (
-        isPayrollModal ||
-        salaryLeakedIntoDiem ||
-        (diem === 0 && (caCuu > 0 || caBang > 0 || cuoc911 > 0 || gioCoLuong > 0))
-      ) {
-        diem = expectedScore;
+      const hasRealActivity = caCuu > 0 || caBang > 0 || vienPhi > 0;
+      // Detect pure "Lương & ca trực" time-only rows (even if an older prompt tagged sourceTab='today')
+      const isPureSalaryDuty =
+        !hasRealActivity &&
+        cuoc911 === 0 &&
+        (isSalaryDutyScreen ||
+          srcTabRaw === 'salary_duty' ||
+          raw?.hasPerfData === false ||
+          (phutHomNay !== null &&
+            diem === 0 &&
+            (gioCoLuong === 0 || gioCoLuong === Math.floor(phutHomNay / 60))));
+
+      let effectiveSourceTab = isRowPayroll ? 'payroll_daily' : srcTabRaw || 'today';
+      let hasPerfData = true;
+
+      if (isPureSalaryDuty) {
+        // CRITICAL: NEVER fabricate diem = floor(phut/60) onto a pure Lương & ca trực row!
+        effectiveSourceTab = 'salary_duty';
+        hasPerfData = false;
+        gioCoLuong = 0;
+        diem = 0;
+      } else {
+        // On "Hiệu quả ngày DD/MM • Bảng lương EMS" modal, column 7 is Salary ($212.400, $36.000), NOT Điểm!
+        // Auto-compute exact Điểm = caCuu*2 + caBang*2 + cuoc911 + gioCoLuong if payroll modal OR if salary leaked into diem!
+        const expectedScore = caCuu * 2 + caBang * 2 + cuoc911 + gioCoLuong;
+        const salaryLeakedIntoDiem =
+          diem >= 4000 && expectedScore > 0 && diem > Math.max(4000, expectedScore * 5);
+        if (
+          isRowPayroll ||
+          salaryLeakedIntoDiem ||
+          (diem === 0 && (caCuu > 0 || caBang > 0 || cuoc911 > 0 || gioCoLuong > 0))
+        ) {
+          diem = expectedScore;
+        }
       }
 
       const computedOnduty =
@@ -1089,6 +1200,8 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
         videoName: String(raw?.videoName || hoTen).trim(),
         matchType: raw?.matchType === 'fuzzy' ? 'fuzzy' : 'exact',
         excelMatch: String(raw?.excelMatch || '').trim(),
+        sourceTab: effectiveSourceTab,
+        hasPerfData,
         gioCoLuong,
         phutHomNay,
         gioOnduty: computedOnduty,
@@ -1105,84 +1218,58 @@ export function mergeStaffLists(lists, { isPayrollModal = false } = {}) {
         ...candidate,
         verified: candEval.verified,
         verifyNote: candEval.verifyNote,
-        // Exact name match always dominates a fuzzy match (+200 bonus) so a fuzzy match can never overwrite an exact person!
+        // Exact name match adds +200 bonus, while Real Activity adds +400 — so a real performance row ALWAYS beats a pure salary_duty row!
         _quality: candEval.quality + (candidate.matchType === 'exact' ? 200 : 0),
+        _timeFromSalaryDuty: effectiveSourceTab === 'salary_duty' && phutHomNay !== null,
       };
 
       const existing = map.get(key);
       if (!existing) {
         map.set(key, enriched);
       } else {
-        // Choose whichever reading passes EMS math verification / has higher quality score!
-        // When both segments have phutHomNay >= 0, trust the HIGHER-QUALITY (fee-verified) reading instead of blind Math.max!
+        // Layer 2 (Time Online): merge orthogonally regardless of which row wins Performance!
+        const bestPhut = pickBestPhut(enriched, existing);
+        const bestOnduty =
+          bestPhut !== null
+            ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
+            : enriched.gioOnduty || existing.gioOnduty || '';
+        const mergedTimeFromDuty = existing._timeFromSalaryDuty || enriched._timeFromSalaryDuty;
+
+        // Layer 1 (Performance): strictly pick highest-quality Hiệu suất reading!
+        let pickCandidate = false;
         if (enriched._quality > existing._quality) {
-          const bestPhut =
-            enriched.phutHomNay !== null
-              ? enriched.phutHomNay
-              : existing.phutHomNay !== null
-                ? existing.phutHomNay
-                : null;
-          const bestOnduty =
-            bestPhut !== null
-              ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
-              : enriched.gioOnduty || existing.gioOnduty || '';
-          map.set(key, {
-            ...enriched,
-            hoTen: existing.hoTen.length >= enriched.hoTen.length ? existing.hoTen : enriched.hoTen,
-            phutHomNay: bestPhut,
-            gioOnduty: bestOnduty,
-            excelMatch: existing.excelMatch || enriched.excelMatch,
-            ghiChu: enriched.ghiChu || existing.ghiChu,
-          });
-        } else {
-          const bestPhut =
-            existing.phutHomNay !== null
-              ? existing.phutHomNay
-              : enriched.phutHomNay !== null
-                ? enriched.phutHomNay
-                : null;
-          const bestOnduty =
-            bestPhut !== null
-              ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
-              : existing.gioOnduty || enriched.gioOnduty || '';
-          existing.phutHomNay = bestPhut;
-          existing.gioOnduty = bestOnduty;
-        }
-        if (enriched._quality === existing._quality) {
-          // Tie-breaker: prefer non-zero cuoc911 or more complete fields
-          const candNonZero =
+          pickCandidate = true;
+        } else if (enriched._quality === existing._quality) {
+          const candScore =
+            (enriched.hasPerfData ? 10 : 0) +
             (enriched.cuoc911 > 0 ? 1 : 0) +
             (enriched.gioCoLuong > 0 ? 1 : 0) +
-            (enriched.vienPhi > 0 ? 1 : 0) +
-            (enriched.phutHomNay !== null && enriched.phutHomNay > 0 ? 1 : 0);
-          const existNonZero =
+            (enriched.vienPhi > 0 ? 1 : 0);
+          const existScore =
+            (existing.hasPerfData ? 10 : 0) +
             (existing.cuoc911 > 0 ? 1 : 0) +
             (existing.gioCoLuong > 0 ? 1 : 0) +
-            (existing.vienPhi > 0 ? 1 : 0) +
-            (existing.phutHomNay !== null && existing.phutHomNay > 0 ? 1 : 0);
-          if (candNonZero > existNonZero) {
-            const bestPhut =
-              enriched.phutHomNay !== null ? enriched.phutHomNay : existing.phutHomNay;
-            const bestOnduty =
-              bestPhut !== null
-                ? formatSecondsToHms(bestPhut * 60, bestPhut === 0)
-                : enriched.gioOnduty || existing.gioOnduty || '';
-            map.set(key, {
-              ...enriched,
-              hoTen: existing.hoTen,
-              phutHomNay: bestPhut,
-              gioOnduty: bestOnduty,
-              excelMatch: existing.excelMatch || enriched.excelMatch,
-              ghiChu: enriched.ghiChu || existing.ghiChu,
-            });
-          }
+            (existing.vienPhi > 0 ? 1 : 0);
+          if (candScore > existScore) pickCandidate = true;
         }
+
+        const winner = pickCandidate ? enriched : existing;
+        const loser = pickCandidate ? existing : enriched;
+        map.set(key, {
+          ...winner,
+          hoTen: existing.hoTen.length >= enriched.hoTen.length ? existing.hoTen : enriched.hoTen,
+          phutHomNay: bestPhut,
+          gioOnduty: bestOnduty,
+          _timeFromSalaryDuty: mergedTimeFromDuty,
+          excelMatch: winner.excelMatch || loser.excelMatch,
+          ghiChu: winner.ghiChu || loser.ghiChu,
+        });
       }
     }
   }
 
   return Array.from(map.values())
-    .map(({ _quality, ...rest }) => rest)
+    .map(({ _quality, _timeFromSalaryDuty, ...rest }) => rest)
     .sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
 }
 
@@ -1313,7 +1400,12 @@ function normalizeResult(parsed) {
               ? parseNumber(overviewRaw.gioTruc, null)
               : null,
         },
-    staff: isWrongTabOnly ? [] : mergeStaffLists([parsed?.staff || []], { isPayrollModal }),
+    staff: isWrongTabOnly
+      ? []
+      : mergeStaffLists([parsed?.staff || []], {
+          isPayrollModal,
+          isSalaryDutyScreen: screenTab === 'salary_duty',
+        }),
   };
 }
 
@@ -1940,10 +2032,10 @@ export async function analyzeUploadedVideoUri({
     }
 
     const segPrompt = hasTargets
-      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — nhận diện chuẩn loại bảng (Bảng duyệt lương "Hiệu quả ngày DD/MM" có cột Phút trực + Lương, hoặc tab Hiệu suất "Hôm nay", hoặc tab Lương & ca trực "Phút hôm nay") và xuất ĐỦ + ĐÚNG công thức Viện phí cho TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Cấm bịa tên hoặc đọc tiền Lương vào cột Điểm.${
+      ? `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này! Nếu đoạn này có CẢ tab "Lương & ca trực" (Phút hôm nay) LẪN tab "Hiệu suất • Hôm nay" / "Bảng lương EMS", PHẢI đọc đủ CẢ 2 TAB (xuất riêng dòng sourceTab:"salary_duty" và dòng sourceTab:"today"/"payroll_daily") — tuyệt đối không bỏ sót bảng Hiệu suất! Xuất ĐỦ + ĐÚNG công thức Viện phí cho TẤT CẢ nhân sự thuộc danh sách ${targetNames.length} tên Excel xuất hiện trong đoạn này. Cấm bịa tên hoặc đọc tiền Lương vào cột Điểm.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`
-      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — nhận diện đúng loại bảng (Bảng duyệt lương "Phút trực" / Hiệu suất "Hôm nay" / "Phút hôm nay") và xuất đủ mọi dòng nhân sự khớp công thức Viện phí.${
+      : `${promptHeader}\n\nĐang quét đoạn video (${seg.label}): xem kỹ TỪ KHUNG ĐẦU ĐẾN KHUNG CUỐI đoạn này — nếu có cả 2 tab "Lương & ca trực" và "Hiệu suất • Hôm nay" / "Bảng lương EMS", phải đọc đủ cả 2 tab (gắn đúng sourceTab) và xuất đủ mọi dòng nhân sự khớp công thức Viện phí.${
           customPrompt ? `\nGhi chú thêm: ${customPrompt}` : ''
         }`;
 
@@ -2111,105 +2203,173 @@ export async function analyzeUploadedVideoUri({
     }
   }
 
-  // FAST TARGETED MICRO-RESCUE (~4-5s, ZERO re-upload):
-  // Runs if 1..6 Excel names are still missing OR any row has a Fee-formula mismatch (caCuu*8000 + caBang*4000 !== vienPhi)!
-  // Strict anti-hallucination & anti-clone guards ensure we NEVER invent a person who didn't play today!
+  // AI ENGINE v7.0 — SMART DUAL-LAYER PERFORMANCE RESCUE (ZERO re-upload!):
+  // Automatically detects ALL 3 failure modes after Pass 1:
+  //   1. timeOnlyMissingPerfNames: Staff who have real Time Online (phutHomNay >= 15 from Lương & ca trực)
+  //      YET still have 0 Hiệu suất numbers (caCuu===0 && caBang===0 && vienPhi===0 && cuoc911===0)!
+  //   2. severelyWrongNames: Staff with a Fee-formula mismatch (caCuu*8000 + caBang*4000 !== vienPhi) or severe OCR misread!
+  //   3. missingToCheck: 1..10 Excel names not seen at all in Pass 1!
   const suspectRows = filterPass1.filteredStaff.filter((row) => {
     const ev = evaluateEmsRowVerification(row);
     return ev.isSeverelyWrong || ev.feeMismatch;
   });
-  const severelyWrongNames = suspectRows.slice(0, 6).map((r) => r.hoTen);
+  const severelyWrongNames = suspectRows.slice(0, 8).map((r) => r.hoTen);
+
+  const timeOnlyMissingPerfNames = filterPass1.filteredStaff
+    .filter((row) => {
+      const noPerfNums =
+        (Number(row.caCuu) || 0) === 0 &&
+        (Number(row.caBang) || 0) === 0 &&
+        (Number(row.vienPhi) || 0) === 0 &&
+        (Number(row.cuoc911) || 0) === 0;
+      const hasSignificantTime = typeof row.phutHomNay === 'number' && row.phutHomNay >= 15;
+      return noPerfNums && (row.hasPerfData === false || hasSignificantTime);
+    })
+    .slice(0, 14)
+    .map((r) => r.hoTen);
 
   const missingToCheck =
     hasTargets &&
     filterPass1.filteredStaff.length > 0 &&
     filterPass1.missingTargetNames.length > 0 &&
-    filterPass1.missingTargetNames.length <= 6
+    filterPass1.missingTargetNames.length <= 10
       ? filterPass1.missingTargetNames
       : [];
 
-  const microTargets = Array.from(new Set([...missingToCheck, ...severelyWrongNames]));
+  const microTargets = Array.from(
+    new Set([...timeOnlyMissingPerfNames, ...severelyWrongNames, ...missingToCheck])
+  );
 
   if (isDailyVideo && microTargets.length > 0) {
+    const isPerfRescueMode = timeOnlyMissingPerfNames.length > 0 || severelyWrongNames.length > 0;
     onProgress?.({
       stage: 'pass2_start',
       model: usedModel,
-      missingCount: missingToCheck.length,
+      missingCount: missingToCheck.length + timeOnlyMissingPerfNames.length,
       suspectCount: severelyWrongNames.length,
       missingPreview: microTargets.slice(0, 3).join(', '),
     });
     try {
       const feeHint =
         severelyWrongNames.length > 0
-          ? `\nĐẶC BIỆT LƯU Ý: Các tên (${severelyWrongNames.join(', ')}) ở lượt 1 bị lệch công thức Viện phí (Ca cứu × 8000 + Ca băng × 4000 PHẢI BẰNG ĐÚNG Viện phí in đậm phía trên). Hãy phóng to nhìn kỹ từng chữ số Phút trực, Ca cứu, Ca băng, Viện phí và Cuộc 911 cho khớp 100%!`
+          ? `\nĐẶC BIỆT LƯU Ý LỆCH CÔNG THỨC: Các tên (${severelyWrongNames.join(', ')}) ở lượt 1 bị lệch Viện phí (Ca cứu × 8000 + Ca băng × 4000 PHẢI BẰNG ĐÚNG Viện phí in đậm phía trên). Hãy soi kỹ từng chữ số!`
           : '';
-      const rescuePrompt = `${buildSystemPrompt(microTargets, true, recordDate)}\n\nSOI THẬT KỸ TOÀN BỘ VIDEO ở mật độ 3fps HD để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.${feeHint}\nCHỈ xuất người THẬT SỰ thấy rõ trên bảng. Nếu người đó không có trong video, trả mảng staff rỗng — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
+      const timeOnlyHint =
+        timeOnlyMissingPerfNames.length > 0
+          ? `\nĐẶC BIỆT LƯU Ý THIẾU HIỆU SUẤT: Các tên (${timeOnlyMissingPerfNames.join(', ')}) đã có mặt onduty hôm nay nhưng lượt 1 mới đọc được Time Online ở tab "Lương & ca trực". Hãy BỎ QUA tab "Lương & ca trực", CHỈ tập trung soi thật kỹ bảng HIỆU SUẤT (tab Hôm nay / Bảng lương EMS) để lấy ĐỦ 7 cột Ca cứu, Ca băng, Viện phí, Cuộc 911, Điểm cho họ!`
+          : '';
+      const rescueHeader = buildSystemPrompt(microTargets, true, recordDate, {
+        perfOnly: isPerfRescueMode,
+      });
 
-      const rescueFps = videoDurationSec <= 30 ? 2.0 : videoDurationSec <= 60 ? 1.5 : 1.0;
-      const rescueRes = await generateContentStreamResilient(
-        ai,
-        usedModel,
-        [
+      const runRescueWindow = async (winLabel, videoMeta) => {
+        const rescuePrompt = `${rescueHeader}\n\nSOI THẬT KỸ ${winLabel} ở độ nét cao HD để tìm ĐÚNG ${microTargets.length} tên: ${microTargets.join(', ')}.${timeOnlyHint}${feeHint}\nCHỈ xuất người THẬT SỰ thấy rõ trong bảng HIỆU SUẤT. Ai không có trong bảng Hiệu suất đoạn này thì bỏ qua — TUYỆT ĐỐI KHÔNG BỊA SỐ HAY COPY SỐ NGƯỜI KHÁC!`;
+
+        const rescueRes = await generateContentStreamResilient(
+          ai,
+          usedModel,
+          [
+            {
+              role: 'user',
+              parts: [
+                {
+                  fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
+                  videoMetadata: videoMeta,
+                },
+                { text: rescuePrompt },
+              ],
+            },
+          ],
           {
-            role: 'user',
-            parts: [
-              {
-                fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
-                videoMetadata: { fps: rescueFps },
-              },
-              { text: rescuePrompt },
-            ],
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            responseMimeType: 'application/json',
+            responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
           },
-        ],
-        {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
-          responseMimeType: 'application/json',
-          responseJsonSchema: EMS_ANALYSIS_JSON_SCHEMA,
-        },
-        (ev) => {
-          if (ev.stage === 'streaming_staff') {
-            onProgress?.({
-              stage: 'pass2_streaming',
-              model: ev.model,
-              count: ev.count,
-              latestName: ev.latestName,
-            });
-          }
-        },
-        resolvedKey
+          (ev) => {
+            if (ev.stage === 'streaming_staff') {
+              onProgress?.({
+                stage: 'pass2_streaming',
+                model: ev.model,
+                count: ev.count,
+                latestName: ev.latestName,
+              });
+            }
+          },
+          resolvedKey
+        );
+        return normalizeResult(safeParseJson(rescueRes.text));
+      };
+
+      // Use parallel 2-segment HD rescue for longer combined videos with >= 4 targets so NO scrolled Hiệu suất row is missed!
+      const useParallelRescue = videoDurationSec > 32 && microTargets.length >= 4;
+      const rescueParsedList = [];
+      if (useParallelRescue) {
+        const rescueSegs = buildParallelVideoSegments(videoDurationSec);
+        const rescueSettled = await Promise.allSettled(
+          rescueSegs.map(async (seg, idx) => {
+            if (idx > 0) await sleep(idx * 250);
+            const vm = { fps: Math.min(2.2, seg.fps) };
+            if (seg.startSec !== null) vm.startOffset = `${seg.startSec}s`;
+            if (seg.endSec !== null) vm.endOffset = `${seg.endSec}s`;
+            return runRescueWindow(`đoạn video (${seg.label})`, vm);
+          })
+        );
+        for (const s of rescueSettled) {
+          if (s.status === 'fulfilled' && s.value) rescueParsedList.push(s.value);
+        }
+      } else {
+        const rescueFps = videoDurationSec <= 30 ? 2.2 : videoDurationSec <= 60 ? 1.6 : 1.1;
+        const singleRes = await runRescueWindow('TOÀN BỘ VIDEO', { fps: rescueFps });
+        if (singleRes) rescueParsedList.push(singleRes);
+      }
+
+      const rescueCandidates = mergeStaffLists(
+        rescueParsedList
+          .filter((r) => r.screenTab !== 'week' && r.screenTab !== 'month')
+          .map((r) => r.staff)
       );
-      const rescueParsed = normalizeResult(safeParseJson(rescueRes.text));
-      const rescueValidTab =
-        rescueParsed.screenTab === 'today' ||
-        rescueParsed.screenTab === 'payroll_daily' ||
-        rescueParsed.screenTab === 'salary_duty';
-      if (rescueValidTab && rescueParsed.staff.length > 0) {
+
+      if (rescueCandidates.length > 0) {
         const existingFingerprints = new Set(
           filterPass1.filteredStaff
-            .filter((r) => r.caCuu > 0 || r.caBang > 0 || r.diem > 0)
+            .filter((r) => r.caCuu > 0 || r.caBang > 0 || r.vienPhi > 0)
             .map((r) => `${r.caCuu}|${r.caBang}|${r.vienPhi}|${r.diem}`)
         );
-        const severeKeySet = new Set(severelyWrongNames.map((n) => stripAccents(n)));
+        const overwriteAllowedSet = new Set(
+          [...severelyWrongNames, ...timeOnlyMissingPerfNames].map((n) => stripAccents(n))
+        );
+        const acceptedRescue = [];
 
-        for (const cand of rescueParsed.staff) {
+        for (const cand of rescueCandidates) {
           const matchedTarget = matchTargetName(cand.hoTen, microTargets);
           if (!matchedTarget) continue;
           const ev = evaluateEmsRowVerification(cand);
-          if (ev.isSeverelyWrong) continue;
+          if (ev.isSeverelyWrong || ev.isSalaryDutyOnly) continue;
 
-          const isSevereFix = severeKeySet.has(stripAccents(matchedTarget));
-          const hasActivity = cand.caCuu > 0 || cand.caBang > 0 || cand.vienPhi > 0 || cand.diem > 0;
+          const allowOverwrite = overwriteAllowedSet.has(stripAccents(matchedTarget));
+          const hasActivity = cand.caCuu > 0 || cand.caBang > 0 || cand.vienPhi > 0;
           const fp = `${cand.caCuu}|${cand.caBang}|${cand.vienPhi}|${cand.diem}`;
-          if (!isSevereFix && hasActivity && existingFingerprints.has(fp)) continue;
+          if (!allowOverwrite && hasActivity && existingFingerprints.has(fp)) continue;
 
-          combinedStaff.push({ ...cand, hoTen: matchedTarget, videoName: cand.hoTen });
+          acceptedRescue.push({
+            ...cand,
+            hoTen: matchedTarget,
+            videoName: cand.hoTen,
+            matchType: 'exact',
+            hasPerfData: true,
+          });
           if (hasActivity) existingFingerprints.add(fp);
           fixedCount++;
         }
+
+        if (acceptedRescue.length > 0) {
+          // Dual-Layer Fusion: automatically fuses Pass 2's exact Hiệu suất + Pass 1's exact Phút hôm nay!
+          combinedStaff = mergeStaffLists([combinedStaff, acceptedRescue]);
+        }
       }
     } catch (rescueErr) {
-      console.warn('Vòng soi bù 3fps gặp lỗi nhẹ, giữ nguyên lượt 1:', rescueErr?.message || rescueErr);
+      console.warn('Vòng soi bù Hiệu suất HD gặp lỗi nhẹ, giữ nguyên lượt 1:', rescueErr?.message || rescueErr);
     }
   }
 
@@ -2291,7 +2451,7 @@ export async function deepHuntVideoUri({
   }
 
   const segments = buildParallelVideoSegments(videoDurationSec);
-  const promptHeader = buildSystemPrompt(targets, true, recordDate);
+  const promptHeader = buildSystemPrompt(targets, true, recordDate, { perfOnly: true });
 
   const runHuntSeg = async (seg) => {
     if (seg.index > 0) await sleep(seg.index * 200);
