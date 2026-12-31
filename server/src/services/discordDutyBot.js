@@ -110,14 +110,16 @@ export function extractDateFromText(rawText, nowMs = Date.now()) {
     }
   }
 
-  // 2. DD/MM (avoid matching hour ranges like 20-21)
+  // 2. DD/MM (smart year rollover: typing 01/01 or 02/01 in Dec automatically resolves to next year!)
   if (!explicitDateFound) {
     const dmMatch = text.match(/\b(?:ng[aà]y\s+)?(\d{1,2})\/(\d{1,2})\b/i);
     if (dmMatch) {
       const dd = Number(dmMatch[1]);
       const mm = Number(dmMatch[2]);
       if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
-        resolvedDate = `${vnYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+        const vnMonth = Number(today.slice(5, 7));
+        const inferredYear = vnMonth >= 11 && mm <= 2 ? vnYear + 1 : vnYear;
+        resolvedDate = `${inferredYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
         explicitDateFound = true;
         text = text.replace(dmMatch[0], ' ');
       }
