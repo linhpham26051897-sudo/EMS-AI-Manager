@@ -316,6 +316,25 @@ function escapeCsvCell(val) {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
+function cleanCsvPlain(val) {
+  const s = String(val ?? '').trim();
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+/**
+ * Compact time format matching the user's table style:
+ *   6h04, 4h20, 0h22, 20h07 (or "x" when 0)
+ */
+function formatSecondsShortHm(totalSeconds = 0) {
+  const secs = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  if (secs <= 0) return 'x';
+  const totalMins = Math.round(secs / 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return `${h}h${String(m).padStart(2, '0')}`;
+}
+
 async function computePointsCheckExcelOrder({
   roleId,
   argText = '',
@@ -390,11 +409,8 @@ async function computePointsCheckExcelOrder({
 
 function buildPointsCheckCsvAttachment({ roleName, dates, rows }) {
   const csvLines = [
-    '\uFEFFSTT,MaHieu,HoTen,ChucVu,Diem',
-    ...rows.map(
-      (r, i) =>
-        `${i + 1},${escapeCsvCell(r.maHieu)},${escapeCsvCell(r.hoTen)},${escapeCsvCell(r.chucVu)},${Math.round(r.diem)}`
-    ),
+    '\uFEFFHoTen,Diem',
+    ...rows.map((r) => `${cleanCsvPlain(r.hoTen)},${Math.round(r.diem)}`),
   ];
   const fileName = `kiem-tra-diem-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.csv`;
   return {
@@ -490,20 +506,11 @@ export async function buildPointsCsvExport({
   }
 
   const { fileName, attachment } = buildPointsCheckCsvAttachment({ roleName, dates, rows });
-  const embed = new EmbedBuilder()
-    .setColor(0xf59e0b)
-    .setAuthor({ name: `XUẤT CSV ĐIỂM (THEO STT EXCEL) • ${roleName.toUpperCase()}` })
-    .setTitle(`📥 FILE CSV KIỂM TRA ĐIỂM • ${label}`)
-    .setDescription(
-      [
-        `✅ File **\`${fileName}\`** — giữ nguyên **đúng thứ tự STT trong Excel** (${rows.length} nhân sự).`,
-        `👥 Có điểm: **${activeCount}/${rows.length}** • 📅 **${dates.length} ngày** • ⭐ Tổng điểm: **${formatInt(totalPoints)} điểm**`,
-      ].join('\n')
-    )
-    .setFooter({ text: `Copy trực tiếp khung CSV bên dưới hoặc tải file về • EMS AI` })
-    .setTimestamp();
-
-  return { embed, attachment };
+  return {
+    content: `📥 **CSV Điểm (${roleName} • ${label})** — ${rows.length} nhân sự *(theo đúng STT Excel)*:`,
+    embed: null,
+    attachment,
+  };
 }
 
 async function computeTimeCheckExcelOrder({
@@ -575,11 +582,8 @@ async function computeTimeCheckExcelOrder({
 
 function buildTimeCheckCsvAttachment({ roleName, dates, rows }) {
   const csvLines = [
-    '\uFEFFSTT,MaHieu,HoTen,ChucVu,TimeOnline',
-    ...rows.map(
-      (r, i) =>
-        `${i + 1},${escapeCsvCell(r.maHieu)},${escapeCsvCell(r.hoTen)},${escapeCsvCell(r.chucVu)},${escapeCsvCell(r.totalSeconds > 0 ? formatSecondsToHms(r.totalSeconds, false) : 'x')}`
-    ),
+    '\uFEFFHoTen,Time',
+    ...rows.map((r) => `${cleanCsvPlain(r.hoTen)},${formatSecondsShortHm(r.totalSeconds)}`),
   ];
   const fileName = `kiem-tra-time-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.csv`;
   return {
@@ -622,8 +626,8 @@ export async function buildTimeCheckEmbed({
     const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
     const metaStr = meta ? ` *(${meta})*` : '';
     const timeText =
-      r.totalSeconds > 0 ? `**${formatSecondsToHms(r.totalSeconds, false)}**` : '`x`';
-    return `${stt} **${r.hoTen}**${metaStr} — ${timeText}`;
+      r.totalSeconds > 0 ? `**(${formatSecondsShortHm(r.totalSeconds)})**` : '`x`';
+    return `${stt} **${r.hoTen}**${metaStr} ${timeText}`;
   });
 
   const csvOut = includeCsv ? buildTimeCheckCsvAttachment({ roleName, dates, rows }) : null;
@@ -634,15 +638,15 @@ export async function buildTimeCheckEmbed({
     .setTitle(`⏱️ KIỂM TRA TIME ONLINE • ${label}`)
     .setDescription(
       [
-        `👥 Danh sách: **${rows.length} nhân sự** (${activeCount} có giờ) • ⏱️ Tổng: **${formatSecondsToHms(totalSecs, false)}**`,
+        `👥 Danh sách: **${rows.length} nhân sự** (${activeCount} có giờ) • ⏱️ Tổng: **${formatSecondsShortHm(totalSecs)}**`,
         '',
         ...lines,
       ].join('\n').slice(0, 4050)
     )
     .setFooter({
       text: includeCsv
-        ? `Đã đính kèm file CSV để copy • Hệ thống EMS AI • ${roleName}`
-        : `Đúng thứ tự STT Excel • Gõ !csv (hoặc !csv 28/12-3/1) khi cần xuất CSV để copy`,
+        ? `Đã đính kèm file CSV (Tên & Time) • Hệ thống EMS AI • ${roleName}`
+        : `Đúng thứ tự STT Excel • Gõ !excel hoặc !csv khi cần xuất file copy (chỉ Tên & Time)`,
     })
     .setTimestamp();
 
@@ -655,7 +659,7 @@ export async function buildTimeCsvExport({
   argText = '',
   explicitDate = '',
 }) {
-  const { dates, label, rows, totalSecs, activeCount } = await computeTimeCheckExcelOrder({
+  const { dates, label, rows } = await computeTimeCheckExcelOrder({
     roleId,
     argText,
     explicitDate,
@@ -663,33 +667,25 @@ export async function buildTimeCsvExport({
 
   if (dates.length === 0 || rows.length === 0) {
     return {
+      content: '',
       embed: new EmbedBuilder()
         .setColor(0x0ea5e9)
         .setAuthor({ name: `XUẤT CSV TIME ONLINE • ${roleName.toUpperCase()}` })
         .setTitle(`📋 Không có dữ liệu để xuất CSV`)
         .setDescription(
-          `⚠️ Chưa có dữ liệu Time Online nào cho **${label}**.\nThử lại với khoảng ngày khác (VD: \`!csv 28/12-3/1\` hoặc \`!csv 7ngay\`).`
+          `⚠️ Chưa có dữ liệu Time Online nào cho **${label}**.\nThử lại với khoảng ngày khác (VD: \`!excel 28/12-3/1\` hoặc \`!excel 7ngay\`).`
         )
         .setTimestamp(),
       attachment: null,
     };
   }
 
-  const { fileName, attachment } = buildTimeCheckCsvAttachment({ roleName, dates, rows });
-  const embed = new EmbedBuilder()
-    .setColor(0x0ea5e9)
-    .setAuthor({ name: `XUẤT CSV TIME ONLINE (THEO STT EXCEL) • ${roleName.toUpperCase()}` })
-    .setTitle(`📥 FILE CSV KIỂM TRA TIME • ${label}`)
-    .setDescription(
-      [
-        `✅ File **\`${fileName}\`** — giữ nguyên **đúng thứ tự STT trong Excel** (${rows.length} nhân sự).`,
-        `👥 Có giờ: **${activeCount}/${rows.length}** • 📅 **${dates.length} ngày** • ⏱️ Tổng: **${formatSecondsToHms(totalSecs, false)}**`,
-      ].join('\n')
-    )
-    .setFooter({ text: `Copy trực tiếp khung CSV bên dưới hoặc tải file về • EMS AI` })
-    .setTimestamp();
-
-  return { embed, attachment };
+  const { attachment } = buildTimeCheckCsvAttachment({ roleName, dates, rows });
+  return {
+    content: `📥 **CSV Time Online (${roleName} • ${label})** — ${rows.length} nhân sự *(theo đúng STT Excel)*:`,
+    embed: null,
+    attachment,
+  };
 }
 
 async function computePointsRankingData({
@@ -998,17 +994,14 @@ export async function buildTimeOnlineRankingEmbed({
     const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
     const metaStr = meta ? ` (${meta})` : '';
     const daysHint = dates.length > 1 ? ` *(${r.activeDays} ngày)*` : '';
-    return `${badge} **${r.hoTen}**${metaStr} — **${formatSecondsToHms(r.totalSeconds, false)}**${daysHint}`;
+    return `${badge} **${r.hoTen}**${metaStr} — **(${formatSecondsShortHm(r.totalSeconds)})**${daysHint}`;
   });
 
   let attachment = null;
   if (includeExcel && rows.length > 0) {
     const csvLines = [
-      '\uFEFFHang,MaHieu,HoTen,ChucVu,TimeOnline',
-      ...rows.map(
-        (r, i) =>
-          `${i + 1},${escapeCsvCell(r.maHieu)},${escapeCsvCell(r.hoTen)},${escapeCsvCell(r.chucVu)},${escapeCsvCell(formatSecondsToHms(r.totalSeconds, false))}`
-      ),
+      '\uFEFFHoTen,Time',
+      ...rows.map((r) => `${cleanCsvPlain(r.hoTen)},${formatSecondsShortHm(r.totalSeconds)}`),
     ];
     const fileName = `bxh-time-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.csv`;
     attachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {

@@ -2139,7 +2139,8 @@ async function handleIncomingDiscordMessage(message) {
           });
           await message
             .reply({
-              embeds: [report.embed],
+              ...(report.content ? { content: report.content } : {}),
+              ...(report.embed ? { embeds: [report.embed] } : {}),
               files: report.attachment ? [report.attachment] : [],
               allowedMentions: { repliedUser: false },
             })
@@ -2237,7 +2238,8 @@ async function handleIncomingDiscordMessage(message) {
           });
           await message
             .reply({
-              embeds: [report.embed],
+              ...(report.content ? { content: report.content } : {}),
+              ...(report.embed ? { embeds: [report.embed] } : {}),
               files: report.attachment ? [report.attachment] : [],
               allowedMentions: { repliedUser: false },
             })
@@ -2262,7 +2264,8 @@ async function handleIncomingDiscordMessage(message) {
           });
           await message
             .reply({
-              embeds: [report.embed],
+              ...(report.content ? { content: report.content } : {}),
+              ...(report.embed ? { embeds: [report.embed] } : {}),
               files: report.attachment ? [report.attachment] : [],
               allowedMentions: { repliedUser: false },
             })
