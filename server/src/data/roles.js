@@ -41,6 +41,12 @@ export function toPublicRole(role) {
     hasDiscordPointsWebhook: Boolean(role.discordPointsWebhookUrl),
     discordDutyChannelId: sanitizeDiscordChannelId(role.discordDutyChannelId),
     hasDiscordDutyChannel: Boolean(sanitizeDiscordChannelId(role.discordDutyChannelId)),
+    discordScanInputChannelId: sanitizeDiscordChannelId(role.discordScanInputChannelId),
+    hasDiscordScanInputChannel: Boolean(sanitizeDiscordChannelId(role.discordScanInputChannelId)),
+    discordScanResultChannelId: sanitizeDiscordChannelId(role.discordScanResultChannelId),
+    hasDiscordScanResultChannel: Boolean(sanitizeDiscordChannelId(role.discordScanResultChannelId)),
+    discordRankChannelId: sanitizeDiscordChannelId(role.discordRankChannelId),
+    hasDiscordRankChannel: Boolean(sanitizeDiscordChannelId(role.discordRankChannelId)),
     createdAt: role.createdAt || '',
   };
 }
@@ -62,6 +68,9 @@ function createDefaultRole() {
     discordTimeWebhookUrl: '',
     discordPointsWebhookUrl: '',
     discordDutyChannelId: '',
+    discordScanInputChannelId: '',
+    discordScanResultChannelId: '',
+    discordRankChannelId: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -79,6 +88,9 @@ function ensureDefaultRole(rolesList) {
     discordTimeWebhookUrl: sanitizeDiscordWebhookUrl(r.discordTimeWebhookUrl),
     discordPointsWebhookUrl: sanitizeDiscordWebhookUrl(r.discordPointsWebhookUrl),
     discordDutyChannelId: sanitizeDiscordChannelId(r.discordDutyChannelId),
+    discordScanInputChannelId: sanitizeDiscordChannelId(r.discordScanInputChannelId),
+    discordScanResultChannelId: sanitizeDiscordChannelId(r.discordScanResultChannelId),
+    discordRankChannelId: sanitizeDiscordChannelId(r.discordRankChannelId),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

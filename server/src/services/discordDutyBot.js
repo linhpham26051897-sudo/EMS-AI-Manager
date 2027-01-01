@@ -26,6 +26,13 @@ import {
 import { readDbForRoleAsync, formatDateVn } from '../data/store.js';
 import { logAuditEvent } from '../data/auditLogs.js';
 import { matchTargetName } from './geminiService.js';
+import {
+  buildPointsRankingEmbed,
+  buildRankQuickMenuPayload,
+  buildTimeOnlineRankingEmbed,
+  generateDutyFormExport,
+  handleDiscordScanCommand,
+} from './discordAiFeatures.js';
 
 const SLOT_BY_ID = new Map(DUTY_SHIFT_SLOTS.map((s) => [s.id, s]));
 const SLOT_BY_NUM = new Map(DUTY_SHIFT_SLOTS.map((s) => [s.number, s]));
@@ -646,8 +653,12 @@ export async function executeDutyBotAction({
             '• `!huy 20h-21h` hoặc `!huy ca 13-14 ngày mai`',
             '',
             '📅 **Xem bảng lịch trực 16 ca**:',
-            '• Bệnh viện: `!lich` • `!lich ngày mai` • `!lich 02/01`',
+            '• Bệnh viện (Bảng 24h): `!lich` • `!lich ngày mai` • `!lich 02/01`',
             '• Quán Bar: `!bar` • `!bar ngày mai` • `!bar 07/01`',
+            '',
+            '📋 **Xuất khung Lịch trực y hệt Web (để copy / lưu)**:',
+            '• Bệnh viện: `!xuatbv` • `!xuatbv ngày mai` • `!xuatbv 02/01`',
+            '• Quán Bar: `!xuatbar` • `!xuatbar ngày mai` • `!xuatbar 07/01`',
           ].join('\n'),
           footer: 'Tự động đồng bộ Web EMS AI + Lịch trực Quán Bar tuần sau (+7 ngày)',
         },
@@ -1164,7 +1175,22 @@ export function buildInteractiveDutyPanelPayload({
       .setDisabled(isExpired)
   );
 
-  return { embeds: [embed], components: [row1, row2] };
+  const barDateKey = addDaysDateStr(dateKey, 7);
+  // Row 3: 2 exact Web-format export buttons (Hospital & Bar +7 days)
+  const row3 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`edp_xf|${roleId}|hospital|${dateKey}`)
+      .setLabel(`Xuất khung BV (${dateVn.slice(0, 5)})`)
+      .setEmoji('📋')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`edp_xf|${roleId}|bar|${barDateKey}`)
+      .setLabel(`Xuất khung Bar (${barDateVn.slice(0, 5)})`)
+      .setEmoji('📄')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  return { embeds: [embed], components: [row1, row2, row3] };
 }
 
 function buildPersonPickerMenu({ customId, rosterNames = [], placeholder }) {
@@ -1320,6 +1346,51 @@ async function handleDiscordInteraction(interaction) {
           .catch(() => {});
         return;
       }
+    }
+
+    // ---- A0. BUTTON: QUICK BXH ĐIỂM / BXH TIME ONLINE (`edp_rk|roleId|pts/time|rangeOrDate`) ----
+    if (interaction.isButton() && kind === 'edp_rk') {
+      const rankType = parts[2] === 'time' ? 'time' : 'pts';
+      const rangeToken = String(parts[3] || 'latest');
+      const explicitDate = /^\d{4}-\d{2}-\d{2}$/.test(rangeToken) ? rangeToken : '';
+      const argText = explicitDate ? '' : rangeToken;
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const report =
+        rankType === 'time'
+          ? await buildTimeOnlineRankingEmbed({
+              roleId,
+              roleName: roleObj.name,
+              argText,
+              explicitDate,
+            })
+          : await buildPointsRankingEmbed({
+              roleId,
+              roleName: roleObj.name,
+              argText,
+              explicitDate,
+            });
+      await interaction.editReply({
+        embeds: [report.embed],
+        files: report.attachment ? [report.attachment] : [],
+      });
+      return;
+    }
+
+    // ---- A1. BUTTON: EXPORT EXACT WEB DUTY FORM (`edp_xf|roleId|hospital/bar|dateKey`) ----
+    if (interaction.isButton() && kind === 'edp_xf') {
+      const formKind = parts[2] === 'bar' ? 'bar' : 'hospital';
+      const targetDate = parts[3] || getTodayVnDateStr();
+      const exported = await generateDutyFormExport({
+        roleId,
+        roleName: roleObj.name,
+        kind: formKind,
+        dateKey: targetDate,
+      });
+      await interaction.reply({
+        content: `📋 **Khung lịch chuẩn Web (${exported.filledCount}/16 ca • ${exported.originNote})**:\n\`\`\`\n${exported.formText}\n\`\`\``,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
     }
 
     // ---- A. BUTTON: REFRESH PANEL ----
@@ -1806,21 +1877,165 @@ async function handleIncomingDiscordMessage(message) {
     const cfg = await getDiscordBotConfig(false);
     if (!cfg.enabled) return;
 
-    // Look up which EMS Role owns this Discord Channel ID (strict Role isolation!)
+    // Look up which EMS Role owns this Discord Channel ID across ALL 3 Bot input channel types!
     const rolesStore = await getRolesStore(false);
     const channelId = sanitizeDiscordChannelId(message.channelId);
     if (!channelId) return;
 
-    const matchedRole = (rolesStore.roles || []).find(
+    const allRoles = rolesStore.roles || [];
+    const scanRole = allRoles.find(
+      (r) => sanitizeDiscordChannelId(r.discordScanInputChannelId) === channelId
+    );
+    const rankRole = allRoles.find(
+      (r) => sanitizeDiscordChannelId(r.discordRankChannelId) === channelId
+    );
+    const dutyRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordDutyChannelId) === channelId
     );
+
+    if (!scanRole && !rankRole && !dutyRole) return;
+
+    const authorDisplayName =
+      message.member?.displayName || message.author?.globalName || message.author?.username || '';
+    const strippedMention = content.replace(/^<@!?\d+>\s*/g, '').trim();
+
+    // 1. DEDICATED AI VIDEO / IMAGE SCAN CHANNEL (!quet [DD/MM])
+    if (scanRole) {
+      const quetMatch = strippedMention.match(/^([!\/])(quet|scan|ai)\b([\s\S]*)$/i);
+      if (quetMatch) {
+        const rest = String(quetMatch[3] || '').trim();
+        const { dateKey, explicitDateFound } = extractDateFromText(rest);
+        botState.messagesHandled += 1;
+        botState.lastEventSummary = `${scanRole.name} • ${authorDisplayName}: !quet`;
+        await handleDiscordScanCommand({
+          message,
+          role: scanRole,
+          explicitDate: explicitDateFound ? dateKey : '',
+          botConfig: cfg,
+          discordClient,
+        });
+        return;
+      }
+      if (/^[!\/](help|huongdan|hd)\b/i.test(strippedMention) && !dutyRole && !rankRole) {
+        await message.reply(
+          '🤖 **Kênh Quét Video / Ảnh AI**: Hãy đính kèm file **Video MP4 / Ảnh** (hoặc dán **link Google Drive**, hoặc **Reply** vào tin nhắn có video) kèm lệnh **`!quet`** hoặc **`!quet DD/MM`**!'
+        );
+        return;
+      }
+    }
+
+    // 2. DEDICATED BXH ĐIỂM & BXH TIME ONLINE CHANNEL (!bxhdiem / !bxhtime / !bxh)
+    if (rankRole) {
+      const rankCmd = strippedMention.match(
+        /^([!\/])(bxhdiem|topdiem|diem|bxhtime|bxhonline|toptime|time|bxh|top|xuatbv|formbv|xuatbar|formbar|help|huongdan|hd)\b([\s\S]*)$/i
+      );
+      if (rankCmd) {
+        const kw = rankCmd[2].toLowerCase();
+        const rest = String(rankCmd[3] || '').trim();
+        const { dateKey, explicitDateFound } = extractDateFromText(rest);
+        botState.messagesHandled += 1;
+        botState.lastEventSummary = `${rankRole.name} • ${authorDisplayName}: !${kw}`;
+
+        if (kw === 'bxh' || kw === 'top' || kw === 'help' || kw === 'huongdan' || kw === 'hd') {
+          await message.react('🏆').catch(() => {});
+          await message
+            .reply({
+              ...buildRankQuickMenuPayload({ roleId: rankRole.id, roleName: rankRole.name }),
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
+          await message.react('🏆').catch(() => {});
+          const report = await buildPointsRankingEmbed({
+            roleId: rankRole.id,
+            roleName: rankRole.name,
+            argText: rest,
+            explicitDate: explicitDateFound ? dateKey : '',
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhtime' || kw === 'bxhonline' || kw === 'toptime' || kw === 'time') {
+          await message.react('⏱️').catch(() => {});
+          const report = await buildTimeOnlineRankingEmbed({
+            roleId: rankRole.id,
+            roleName: rankRole.name,
+            argText: rest,
+            explicitDate: explicitDateFound ? dateKey : '',
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'xuatbv' || kw === 'formbv' || kw === 'xuatbar' || kw === 'formbar') {
+          const isBar = kw === 'xuatbar' || kw === 'formbar';
+          const onlyFilled = /\b(?:chi|co\s*nguoi|da\s*dien)\b/i.test(stripAccents(rest));
+          const exported = await generateDutyFormExport({
+            roleId: rankRole.id,
+            roleName: rankRole.name,
+            kind: isBar ? 'bar' : 'hospital',
+            dateKey,
+            onlyFilled,
+          });
+          await message.react('📋').catch(() => {});
+          await message
+            .reply({
+              content: `\`\`\`\n${exported.formText}\n\`\`\``,
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+      }
+    }
+
+    // 3. DEDICATED DUTY SCHEDULE CHANNEL (!lich, !thay, !huy, !bar, !xuatbv, !xuatbar, free chat)
+    const matchedRole = dutyRole;
     if (!matchedRole) return;
+
+    // Handle exact Web-format export commands (!xuatbv / !xuatbar) in Duty Channel!
+    const exportMatch = strippedMention.match(/^([!\/])(xuatbv|formbv|xuatbar|formbar)\b([\s\S]*)$/i);
+    if (exportMatch) {
+      const kw = exportMatch[2].toLowerCase();
+      const rest = String(exportMatch[3] || '').trim();
+      const { dateKey } = extractDateFromText(rest);
+      const isBar = kw === 'xuatbar' || kw === 'formbar';
+      const onlyFilled = /\b(?:chi|co\s*nguoi|da\s*dien)\b/i.test(stripAccents(rest));
+      const exported = await generateDutyFormExport({
+        roleId: matchedRole.id,
+        roleName: matchedRole.name,
+        kind: isBar ? 'bar' : 'hospital',
+        dateKey,
+        onlyFilled,
+      });
+      botState.messagesHandled += 1;
+      botState.lastEventSummary = `${matchedRole.name} • ${authorDisplayName}: !${kw} (${dateKey})`;
+      await message.react('📋').catch(() => {});
+      await message
+        .reply({
+          content: `\`\`\`\n${exported.formText}\n\`\`\``,
+          allowedMentions: { repliedUser: false },
+        })
+        .catch(() => {});
+      return;
+    }
 
     // Fetch Role's Excel roster for accurate name normalization
     const roleDb = await readDbForRoleAsync(matchedRole.id);
     const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
-    const authorDisplayName =
-      message.member?.displayName || message.author?.globalName || message.author?.username || '';
     const authorTag = `${authorDisplayName} (@${message.author?.username || message.author?.id})`;
 
     // Tier 1: Zero-latency deterministic parse

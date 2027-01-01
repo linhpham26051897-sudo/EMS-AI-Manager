@@ -1,0 +1,977 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import {
+  ActionRowBuilder,
+  AttachmentBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+} from 'discord.js';
+import { GoogleGenAI } from '@google/genai';
+import {
+  DUTY_SHIFT_SLOTS,
+  getDutySchedulesStore,
+} from '../data/dutySchedules.js';
+import {
+  ensureDay,
+  formatDateVn,
+  makeId,
+  normalizeName,
+  readDbForRoleAsync,
+  saveRoleDbToCloudAsync,
+  writeDb,
+} from '../data/store.js';
+import { DEFAULT_ROLE_ID } from '../data/roles.js';
+import {
+  insertScanToSupabase,
+  syncDayToSupabase,
+  syncSettingToSupabase,
+} from '../data/supabaseStorage.js';
+import {
+  formatSecondsToHms,
+  getOndutyStore,
+  syncOndutyFromStaffList,
+} from '../data/ondutyStore.js';
+import { logAuditEvent } from '../data/auditLogs.js';
+import {
+  analyzeImageBatch,
+  analyzeUploadedVideoUri,
+  formatFriendlyError,
+} from './geminiService.js';
+
+function stripAccents(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatMoney(n) {
+  return `$${Math.round(Number(n) || 0).toLocaleString('en-US')}`;
+}
+
+function formatInt(n) {
+  return Math.round(Number(n) || 0).toLocaleString('en-US');
+}
+
+function getTodayVnDateStr(nowMs = Date.now()) {
+  const vn = new Date(nowMs + 7 * 60 * 60 * 1000);
+  const y = vn.getUTCFullYear();
+  const m = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(vn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function addDaysDateStr(dateStr, days) {
+  const [y, m, d] = String(dateStr || getTodayVnDateStr())
+    .split('-')
+    .map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + Number(days || 0)));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
+function extractDateFromFileName(fileName = '') {
+  const m1 = String(fileName).match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
+  if (m1) {
+    const mm = Number(m1[2]);
+    const dd = Number(m1[3]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return `${m1[1]}-${m1[2]}-${m1[3]}`;
+    }
+  }
+  const m2 = String(fileName).match(/(\d{2})[-_.](\d{2})[-_.](20\d{2})/);
+  if (m2) {
+    const dd = Number(m2[1]);
+    const mm = Number(m2[2]);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) {
+      return `${m2[3]}-${m2[2]}-${m2[1]}`;
+    }
+  }
+  return '';
+}
+
+// ============================================================================
+// 1. EXACT WEB-FORMAT DUTY SCHEDULE FORM EXPORTERS (!xuatbv / !xuatbar)
+// ============================================================================
+export function buildExactWebDutyFormText(kind, dateStr, slotsMap = {}, onlyFilled = false) {
+  const header =
+    kind === 'hospital'
+      ? `DANH SÁCH TRỰC BỆNH VIỆN THÀNH PHỐ NGÀY ${formatDateVn(dateStr)}`
+      : `DANH SÁCH TRỰC TRẠM QUÁN BAR NGÀY ${formatDateVn(dateStr)}`;
+  const divider = '--------------------';
+  const lines = [header, divider];
+
+  const list = onlyFilled
+    ? DUTY_SHIFT_SLOTS.filter((s) => (slotsMap?.[s.id]?.length || 0) > 0)
+    : DUTY_SHIFT_SLOTS;
+
+  for (const shift of list) {
+    lines.push(shift.label);
+    const names = Array.isArray(slotsMap?.[shift.id]) ? slotsMap[shift.id] : [];
+    for (const name of names) {
+      // Strictly NO leading dash, NO slot notes leaked into the official form text!
+      lines.push(String(name).trim());
+    }
+    lines.push(divider);
+  }
+
+  return lines.join('\n');
+}
+
+export async function generateDutyFormExport({
+  roleId,
+  roleName,
+  kind = 'hospital',
+  dateKey,
+  onlyFilled = false,
+}) {
+  const store = await getDutySchedulesStore(false, roleId);
+  let effectiveSlots = {};
+  let originNote = '';
+
+  if (kind === 'hospital') {
+    effectiveSlots = store.hospital?.[dateKey]?.slots || {};
+    originNote = `Lịch trực Bệnh viện • ${roleName}`;
+  } else {
+    const sourceHospitalDate = addDaysDateStr(dateKey, -7);
+    const override = store.barOverrides?.[dateKey];
+    const inherited = store.hospital?.[sourceHospitalDate];
+    effectiveSlots = (override || inherited)?.slots || {};
+    originNote = override
+      ? `Lịch Quán Bar (đã chỉnh riêng) • ${roleName}`
+      : `Tự động từ Lịch Bệnh viện ngày ${formatDateVn(sourceHospitalDate)} (+7 ngày) • ${roleName}`;
+  }
+
+  const filledCount = DUTY_SHIFT_SLOTS.filter(
+    (s) => Array.isArray(effectiveSlots[s.id]) && effectiveSlots[s.id].length > 0
+  ).length;
+
+  const formText = buildExactWebDutyFormText(kind, dateKey, effectiveSlots, onlyFilled);
+  return {
+    formText,
+    filledCount,
+    originNote,
+    dateVn: formatDateVn(dateKey),
+  };
+}
+
+// ============================================================================
+// 2. DEDICATED BXH ĐIỂM & BXH TIME ONLINE (!bxhdiem / !bxhtime / !bxh)
+// ============================================================================
+function isRankEligibleForTimeRanking(chucVu) {
+  const n = stripAccents(chucVu);
+  return n === 'bac si' || n === 'thuc tap';
+}
+
+function resolveRankingDates(availableDates = [], mode = 'latest', explicitDate = '') {
+  const sortedDesc = Array.from(new Set(availableDates)).filter(Boolean).sort().reverse();
+  if (sortedDesc.length === 0) return { dates: [], label: 'Chưa có dữ liệu' };
+
+  if (explicitDate) {
+    return {
+      dates: sortedDesc.includes(explicitDate) ? [explicitDate] : [],
+      label: `Ngày ${formatDateVn(explicitDate)}`,
+    };
+  }
+
+  if (mode === '7d') {
+    const latest = sortedDesc[0];
+    const cutoff = addDaysDateStr(latest, -6);
+    const picked = sortedDesc.filter((d) => d >= cutoff && d <= latest);
+    const oldest = picked[picked.length - 1] || latest;
+    return {
+      dates: picked,
+      label: `7 ngày (${formatDateVn(oldest)} – ${formatDateVn(latest)})`,
+    };
+  }
+
+  if (mode === '30d' || mode === 'month') {
+    const latest = sortedDesc[0];
+    const cutoff = addDaysDateStr(latest, -29);
+    const picked = sortedDesc.filter((d) => d >= cutoff && d <= latest);
+    const oldest = picked[picked.length - 1] || latest;
+    return {
+      dates: picked,
+      label: `30 ngày (${formatDateVn(oldest)} – ${formatDateVn(latest)})`,
+    };
+  }
+
+  if (mode === 'all') {
+    const latest = sortedDesc[0];
+    const oldest = sortedDesc[sortedDesc.length - 1];
+    return {
+      dates: sortedDesc,
+      label: `Toàn bộ (${formatDateVn(oldest)} – ${formatDateVn(latest)})`,
+    };
+  }
+
+  const latest = sortedDesc[0];
+  return {
+    dates: [latest],
+    label: `Ngày ${formatDateVn(latest)}`,
+  };
+}
+
+function parseRankRangeMode(text = '') {
+  const low = stripAccents(text);
+  if (/\b(?:tat\s*ca|all|tong)\b/.test(low)) return 'all';
+  if (/\b(?:30\s*ngay|30d|thang)\b/.test(low)) return '30d';
+  if (/\b(?:7\s*ngay|7d|tuan)\b/.test(low)) return '7d';
+  return 'latest';
+}
+
+export async function buildPointsRankingEmbed({
+  roleId,
+  roleName,
+  argText = '',
+  explicitDate = '',
+}) {
+  const [db, ondutyStore] = await Promise.all([
+    readDbForRoleAsync(roleId),
+    getOndutyStore(false, roleId),
+  ]);
+
+  const savedDates = Object.keys(db.days || {}).filter(
+    (d) => Array.isArray(db.days[d]?.staff) && db.days[d].staff.length > 0
+  );
+  const mode = explicitDate ? 'day' : parseRankRangeMode(argText);
+  const onlyDoctorIntern = /\b(?:bac\s*si|bs|thuc\s*tap|tt)\b/.test(stripAccents(argText));
+  const { dates, label } = resolveRankingDates(savedDates, mode, explicitDate);
+
+  if (dates.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM • ${roleName}`)
+        .setDescription(`⚠️ Chưa có dữ liệu Hiệu suất cho **${label}**.\nHãy quét video bằng lệnh \`!quet\` hoặc trên Web trước nhé!`)
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
+
+  // Build profile lookup for Mã hiệu & Chức vụ
+  const profiles = ondutyStore?.profiles || {};
+  const acc = new Map();
+  for (const d of dates) {
+    const list = db.days[d]?.staff || [];
+    for (const s of list) {
+      const name = String(s?.hoTen || '').trim();
+      if (!name) continue;
+      const k = stripAccents(name);
+      const prof = profiles[k] || {};
+      const cur = acc.get(k) || {
+        hoTen: name,
+        maHieu: prof.maHieu || '',
+        chucVu: prof.chucVu || '',
+        diem: 0,
+        caCuu: 0,
+        caBang: 0,
+        cuoc911: 0,
+        vienPhi: 0,
+        activeDays: 0,
+      };
+      const diem = Number(s.diem) || 0;
+      const caCuu = Number(s.caCuu) || 0;
+      const caBang = Number(s.caBang) || 0;
+      cur.diem += diem;
+      cur.caCuu += caCuu;
+      cur.caBang += caBang;
+      cur.cuoc911 += Number(s.cuoc911) || 0;
+      cur.vienPhi += Number(s.vienPhi) || 0;
+      if (diem > 0 || caCuu > 0 || caBang > 0) cur.activeDays += 1;
+      acc.set(k, cur);
+    }
+  }
+
+  let rows = Array.from(acc.values()).filter((r) => r.diem > 0 || r.caCuu > 0 || r.caBang > 0);
+  if (onlyDoctorIntern) {
+    rows = rows.filter((r) => isRankEligibleForTimeRanking(r.chucVu));
+  }
+  rows.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu || b.vienPhi - a.vienPhi);
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = rows.slice(0, 25).map((r, i) => {
+    const badge = i < 3 ? medals[i] : `**#${i + 1}**`;
+    const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
+    const metaStr = meta ? ` *(${meta})*` : '';
+    return `${badge} **${r.hoTen}**${metaStr} — **${formatInt(r.diem)} điểm** • ${formatInt(r.caCuu)} cứu • ${formatInt(r.caBang)} băng • ${formatMoney(r.vienPhi)}`;
+  });
+
+  const totalPoints = rows.reduce((s, r) => s + r.diem, 0);
+  const totalCuu = rows.reduce((s, r) => s + r.caCuu, 0);
+  const totalBang = rows.reduce((s, r) => s + r.caBang, 0);
+
+  const embed = new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setAuthor({ name: `EMS AI MANAGER • ${roleName.toUpperCase()}` })
+    .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM EMS • ${label}`)
+    .setDescription(
+      [
+        `📌 Phạm vi: **${label}** (${dates.length} ngày) • **${rows.length} nhân sự**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
+        `📊 Tổng: **${formatInt(totalPoints)} điểm** • **${formatInt(totalCuu)}** ca cứu • **${formatInt(totalBang)}** băng gạc`,
+        '',
+        ...(lines.length ? lines : ['*(Chưa có nhân sự nào có điểm trong khoảng thời gian này)*']),
+        ...(rows.length > 25 ? [`\n*...và ${rows.length - 25} nhân sự khác trong file đính kèm*`] : []),
+      ].join('\n')
+    )
+    .setFooter({ text: 'Gõ !bxhdiem 7ngay • !bxhdiem 30ngay • !bxhdiem DD/MM • !bxhtime' })
+    .setTimestamp();
+
+  let attachment = null;
+  if (rows.length > 0) {
+    const csvLines = [
+      '\uFEFFHang,MaHieu,HoTen,ChucVu,TongDiem,CaCuu,BangGac,Cuoc911,VienPhi,SoNgay',
+      ...rows.map(
+        (r, idx) =>
+          `${idx + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}",${r.diem},${r.caCuu},${r.caBang},${r.cuoc911},${r.vienPhi},${r.activeDays}`
+      ),
+    ];
+    attachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
+      name: `bxh-diem-${dates[0]}.csv`,
+    });
+  }
+
+  return { embed, attachment };
+}
+
+export async function buildTimeOnlineRankingEmbed({
+  roleId,
+  roleName,
+  argText = '',
+  explicitDate = '',
+}) {
+  const ondutyStore = await getOndutyStore(false, roleId);
+  const daysMap = ondutyStore?.days || {};
+  const savedDates = Object.keys(daysMap).filter(
+    (d) =>
+      Array.isArray(daysMap[d]?.entries) &&
+      daysMap[d].entries.some((e) => Number(e.seconds) > 0)
+  );
+  const mode = explicitDate ? 'day' : parseRankRangeMode(argText);
+  const { dates, label } = resolveRankingDates(savedDates, mode, explicitDate);
+
+  if (dates.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0x0ea5e9)
+        .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${roleName}`)
+        .setDescription(
+          `⚠️ Chưa có dữ liệu Time Online (Phút hôm nay) cho **${label}**.\nHãy quét video có cột **Phút hôm nay** bằng lệnh \`!quet\` hoặc trên Web trước nhé!`
+        )
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
+
+  const acc = new Map();
+  const excludedSet = new Set();
+  for (const d of dates) {
+    for (const e of daysMap[d]?.entries || []) {
+      const name = String(e?.hoTen || '').trim();
+      if (!name) continue;
+      const k = stripAccents(name);
+      const chucVu = String(e?.chucVu || ondutyStore.profiles?.[k]?.chucVu || '').trim();
+      // STRICT WEB RULE: ONLY rank Bác Sĩ & Thực Tập!
+      if (!isRankEligibleForTimeRanking(chucVu)) {
+        excludedSet.add(k);
+        continue;
+      }
+      const cur = acc.get(k) || {
+        hoTen: name,
+        maHieu: String(e?.maHieu || ondutyStore.profiles?.[k]?.maHieu || '').trim(),
+        chucVu,
+        totalSeconds: 0,
+        activeDays: 0,
+      };
+      const secs = Number(e?.seconds) || 0;
+      cur.totalSeconds += secs;
+      if (secs > 0) cur.activeDays += 1;
+      acc.set(k, cur);
+    }
+  }
+
+  const rows = Array.from(acc.values())
+    .filter((r) => r.totalSeconds > 0)
+    .sort((a, b) => b.totalSeconds - a.totalSeconds);
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = rows.slice(0, 25).map((r, i) => {
+    const badge = i < 3 ? medals[i] : `**#${i + 1}**`;
+    const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
+    const daysHint = dates.length > 1 ? ` *(${r.activeDays} ngày)*` : '';
+    return `${badge} **${r.hoTen}** *(${meta})* — ⏱️ **${formatSecondsToHms(r.totalSeconds, false)}**${daysHint}`;
+  });
+
+  const totalSecs = rows.reduce((s, r) => s + r.totalSeconds, 0);
+
+  const embed = new EmbedBuilder()
+    .setColor(0x0ea5e9)
+    .setAuthor({ name: `EMS AI MANAGER • ${roleName.toUpperCase()}` })
+    .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${label}`)
+    .setDescription(
+      [
+        `📌 Phạm vi: **${label}** (${dates.length} ngày) • **Chỉ tính Bác Sĩ & Thực Tập**`,
+        `🕒 Tổng thời gian nhóm xếp hạng: **${formatSecondsToHms(totalSecs, false)}** (${rows.length} người${excludedSet.size > 0 ? `, đã ẩn ${excludedSet.size} chức vụ cao hơn` : ''})`,
+        '',
+        ...(lines.length ? lines : ['*(Chưa có Bác Sĩ / Thực Tập nào ghi nhận giờ online)*']),
+      ].join('\n')
+    )
+    .setFooter({ text: 'Gõ !bxhtime 7ngay • !bxhtime 30ngay • !bxhtime DD/MM • !bxhdiem' })
+    .setTimestamp();
+
+  let attachment = null;
+  if (rows.length > 0) {
+    const csvLines = [
+      '\uFEFFHang,MaHieu,HoTen,ChucVu,TongThoiGian,TongPhut,SoNgayOnline',
+      ...rows.map(
+        (r, idx) =>
+          `${idx + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}","${formatSecondsToHms(r.totalSeconds, false)}",${Math.round(r.totalSeconds / 60)},${r.activeDays}`
+      ),
+    ];
+    attachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
+      name: `bxh-time-online-${dates[0]}.csv`,
+    });
+  }
+
+  return { embed, attachment };
+}
+
+export function buildRankQuickMenuPayload({ roleId, roleName }) {
+  const embed = new EmbedBuilder()
+    .setColor(0x6366f1)
+    .setAuthor({ name: `TRUNG TÂM XẾP HẠNG EMS • ${roleName.toUpperCase()}` })
+    .setTitle('🏆 TRA CỨU BXH ĐIỂM & BXH TIME ONLINE')
+    .setDescription(
+      [
+        'Bấm nhanh các nút bên dưới hoặc gõ lệnh trực tiếp trong kênh này:',
+        '• **`!bxhdiem`** • **`!bxhdiem 7ngay`** • **`!bxhdiem 30ngay`** • **`!bxhdiem DD/MM`**',
+        '• **`!bxhtime`** • **`!bxhtime 7ngay`** • **`!bxhtime 30ngay`** • **`!bxhtime DD/MM`** *(Chỉ tính Bác Sĩ & Thực Tập)*',
+      ].join('\n')
+    )
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`edp_rk|${roleId}|pts|latest`)
+      .setLabel('BXH Điểm (Mới nhất)')
+      .setEmoji('🏆')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(`edp_rk|${roleId}|pts|7d`)
+      .setLabel('BXH Điểm (7 ngày)')
+      .setEmoji('📈')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`edp_rk|${roleId}|time|latest`)
+      .setLabel('BXH Time (Mới nhất)')
+      .setEmoji('⏱️')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`edp_rk|${roleId}|time|7d`)
+      .setLabel('BXH Time (7 ngày)')
+      .setEmoji('🔥')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  return { embeds: [embed], components: [row] };
+}
+
+// ============================================================================
+// 3. DISCORD !quet VIDEO / IMAGE AI SCANNER (Kênh Gửi -> Kênh Trả Kết Quả + Auto-Save Web!)
+// ============================================================================
+function extractExternalMediaUrl(text = '') {
+  const clean = String(text || '');
+  // Google Drive share URL: https://drive.google.com/file/d/<ID>/view...
+  const driveMatch = clean.match(/https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/i);
+  if (driveMatch) {
+    return {
+      url: `https://drive.google.com/uc?export=download&confirm=t&id=${driveMatch[1]}`,
+      fileName: `gdrive-${driveMatch[1].slice(0, 8)}.mp4`,
+      isVideo: true,
+    };
+  }
+  const driveOpenMatch = clean.match(/https?:\/\/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]{10,})/i);
+  if (driveOpenMatch) {
+    return {
+      url: `https://drive.google.com/uc?export=download&confirm=t&id=${driveOpenMatch[1]}`,
+      fileName: `gdrive-${driveOpenMatch[1].slice(0, 8)}.mp4`,
+      isVideo: true,
+    };
+  }
+  // Direct MP4/WebM/MOV/Image link
+  const directMatch = clean.match(/https?:\/\/\S+\.(mp4|mov|webm|mkv|png|jpe?g|webp)(?:\?\S*)?/i);
+  if (directMatch) {
+    const ext = directMatch[1].toLowerCase();
+    const isVideo = ['mp4', 'mov', 'webm', 'mkv'].includes(ext);
+    return {
+      url: directMatch[0],
+      fileName: `link-media.${ext}`,
+      isVideo,
+    };
+  }
+  return null;
+}
+
+async function downloadUrlToTempFile(url, extHint = '.mp4', maxBytes = 250 * 1024 * 1024) {
+  const res = await fetch(url, { redirect: 'follow' });
+  if (!res.ok) {
+    throw new Error(`Không tải được tệp media từ liên kết (HTTP ${res.status}).`);
+  }
+  const ct = String(res.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    throw new Error(
+      'Link Google Drive chưa mở quyền "Bất kỳ ai có đường liên kết đều xem được" hoặc tệp quá lớn cần xác nhận tải. Hãy bật chia sẻ công khai hoặc gửi trực tiếp file MP4!'
+    );
+  }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length === 0) throw new Error('Tệp tải về bị rỗng (0 byte).');
+  if (buf.length > maxBytes) {
+    throw new Error(`Tệp vượt quá giới hạn ${Math.round(maxBytes / (1024 * 1024))} MB.`);
+  }
+  const tmpPath = path.join(os.tmpdir(), `ems-dc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${extHint}`);
+  fs.writeFileSync(tmpPath, buf);
+  return { tmpPath, sizeBytes: buf.length, contentType: ct || 'video/mp4' };
+}
+
+async function persistDiscordScanToRole({
+  roleId,
+  roleName,
+  dateKey,
+  fileName,
+  mediaType,
+  result,
+  actorLabel,
+  actorDiscordId,
+}) {
+  const db = await readDbForRoleAsync(roleId);
+  const incomingStaff = Array.isArray(result?.staff) ? result.staff : [];
+  if (incomingStaff.length === 0) {
+    return { saved: false, ondutySynced: false, ondutyCount: 0, dayBucket: null };
+  }
+
+  const now = new Date().toISOString();
+  const dayBucket = ensureDay(db, dateKey);
+  const hasRealPerfRows = incomingStaff.some(
+    (s) =>
+      (Number(s.caCuu) || 0) > 0 ||
+      (Number(s.caBang) || 0) > 0 ||
+      (Number(s.vienPhi) || 0) > 0 ||
+      (Number(s.cuoc911) || 0) > 0 ||
+      (Number(s.diem) || 0) > 0
+  );
+  const isOndutyOnlyScan = result.screenTab === 'salary_duty' && !hasRealPerfRows;
+
+  if (!isOndutyOnlyScan) {
+    if (result.overview) {
+      const ov = result.overview;
+      dayBucket.overview = {
+        caCuu: ov.caCuu !== null && ov.caCuu !== undefined ? Number(ov.caCuu) : dayBucket.overview.caCuu,
+        caBang: ov.caBang !== null && ov.caBang !== undefined ? Number(ov.caBang) : dayBucket.overview.caBang,
+        vienPhi: ov.vienPhi !== null && ov.vienPhi !== undefined ? Number(ov.vienPhi) : dayBucket.overview.vienPhi,
+        gioTruc: ov.gioTruc !== null && ov.gioTruc !== undefined ? Number(ov.gioTruc) : dayBucket.overview.gioTruc,
+      };
+    }
+
+    const prevMap = new Map((dayBucket.staff || []).map((s) => [normalizeName(s.hoTen), s]));
+    const nextStaff = incomingStaff.map((s) => {
+      const cleanName = String(s.hoTen || '').trim();
+      const prev = prevMap.get(normalizeName(cleanName));
+      const nextPhut =
+        s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+          ? Math.round(Number(s.phutHomNay))
+          : prev?.phutHomNay ?? null;
+      return {
+        id: prev?.id || makeId('staff'),
+        hoTen: cleanName,
+        gioCoLuong: Number(s.gioCoLuong) || 0,
+        phutHomNay: nextPhut,
+        gioOnduty:
+          nextPhut !== null
+            ? formatSecondsToHms(nextPhut * 60, nextPhut === 0)
+            : String(s.gioOnduty || prev?.gioOnduty || '').trim(),
+        caCuu: Number(s.caCuu) || 0,
+        caBang: Number(s.caBang) || 0,
+        vienPhi: Number(s.vienPhi) || 0,
+        cuoc911: Number(s.cuoc911) || 0,
+        diem: Number(s.diem) || 0,
+        ghiChu: String(s.ghiChu || ''),
+        nguon: `Discord AI (${fileName})`,
+        updatedAt: now,
+      };
+    });
+    nextStaff.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu);
+    dayBucket.staff = nextStaff;
+  }
+
+  const scanEntry = {
+    id: makeId('scan'),
+    createdAt: now,
+    recordDate: dateKey,
+    mediaType,
+    fileName,
+    saveMode: 'replace',
+    modelUsed: result.modelUsed || 'Gemini Vision (Discord)',
+    summary: result.summary || `Quét từ Discord ngày ${formatDateVn(dateKey)}`,
+    detailedDescription: result.detailedDescription || '',
+    detectedItems: result.detectedItems || [],
+    overview: {
+      caCuu: dayBucket.overview?.caCuu ?? null,
+      caBang: dayBucket.overview?.caBang ?? null,
+      vienPhi: dayBucket.overview?.vienPhi ?? null,
+      gioTruc: dayBucket.overview?.gioTruc ?? null,
+    },
+    staffSnapshot: incomingStaff.map((s) => ({
+      hoTen: String(s.hoTen || '').trim(),
+      gioCoLuong: Number(s.gioCoLuong) || 0,
+      phutHomNay:
+        s.phutHomNay !== undefined && s.phutHomNay !== null && Number(s.phutHomNay) >= 0
+          ? Math.round(Number(s.phutHomNay))
+          : null,
+      gioOnduty: String(s.gioOnduty || '').trim(),
+      caCuu: Number(s.caCuu) || 0,
+      caBang: Number(s.caBang) || 0,
+      vienPhi: Number(s.vienPhi) || 0,
+      cuoc911: Number(s.cuoc911) || 0,
+      diem: Number(s.diem) || 0,
+      ghiChu: String(s.ghiChu || ''),
+    })),
+    extractedCount: incomingStaff.length,
+  };
+
+  db.scanHistory = [scanEntry, ...(db.scanHistory || [])].slice(0, 100);
+  db.organization = {
+    ...(db.organization || {}),
+    lastUpdated: now,
+  };
+
+  if (roleId === DEFAULT_ROLE_ID) {
+    writeDb(db);
+    await Promise.all([
+      syncDayToSupabase(dayBucket),
+      insertScanToSupabase(scanEntry),
+      syncSettingToSupabase('organization', db.organization),
+    ]).catch(() => {});
+  } else {
+    await saveRoleDbToCloudAsync(roleId, db).catch(() => {});
+  }
+
+  const ondutyRes = await syncOndutyFromStaffList({
+    roleId,
+    dateKey,
+    staffList: isOndutyOnlyScan ? incomingStaff : dayBucket.staff,
+    excelNames: db.excelFilter?.names || [],
+    actorLabel,
+  }).catch(() => ({ synced: false, count: 0 }));
+
+  logAuditEvent({
+    category: 'data',
+    severity: 'info',
+    actorName: actorLabel,
+    actorType: 'discord_bot',
+    actorCode: actorDiscordId,
+    roleId,
+    roleName,
+    action: `Discord !quet AI ngày ${formatDateVn(dateKey)}`,
+    details: `${incomingStaff.length} nhân sự${ondutyRes?.synced ? ` • Tự tính Time Online (${ondutyRes.count} người)` : ''} • Tệp: ${fileName}`,
+  });
+
+  return {
+    saved: true,
+    ondutySynced: Boolean(ondutyRes?.synced),
+    ondutyCount: Number(ondutyRes?.count) || 0,
+    dayBucket,
+  };
+}
+
+export async function handleDiscordScanCommand({
+  message,
+  role,
+  explicitDate = '',
+  botConfig,
+  discordClient,
+}) {
+  const apiKey = String(botConfig?.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    await message.reply(
+      '⚠️ Chưa cấu hình **Gemini API Key** cho Bot! Admin hãy vào Web `/admin` → tab **Bot Discord AI** dán Gemini API Key (hoặc cấu hình `GEMINI_API_KEY` trên Render) rồi thử lại nhé.'
+    );
+    return;
+  }
+
+  // Collect attachments from current message OR replied-to message!
+  let sourceAttachments = Array.from(message.attachments?.values() || []);
+  let sourceTextForUrl = message.content || '';
+  if (sourceAttachments.length === 0 && message.reference?.messageId) {
+    const refMsg = await message.channel.messages.fetch(message.reference.messageId).catch(() => null);
+    if (refMsg) {
+      sourceAttachments = Array.from(refMsg.attachments?.values() || []);
+      sourceTextForUrl = `${sourceTextForUrl} ${refMsg.content || ''}`;
+    }
+  }
+
+  const videoAtt = sourceAttachments.find((a) => {
+    const ct = String(a.contentType || '').toLowerCase();
+    const nm = String(a.name || '').toLowerCase();
+    return ct.startsWith('video/') || /\.(mp4|mov|webm|mkv)$/i.test(nm);
+  });
+  const imageAtts = sourceAttachments.filter((a) => {
+    const ct = String(a.contentType || '').toLowerCase();
+    const nm = String(a.name || '').toLowerCase();
+    return ct.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(nm);
+  });
+  const externalMedia = !videoAtt && imageAtts.length === 0 ? extractExternalMediaUrl(sourceTextForUrl) : null;
+
+  if (!videoAtt && imageAtts.length === 0 && !externalMedia) {
+    await message.reply(
+      '📎 Hãy **đính kèm Video MP4 / Ảnh chụp bảng EMS** (hoặc **Reply `!quet`** vào tin nhắn đã gửi video, hoặc dán **link Google Drive**) cùng lệnh `!quet` *(VD: `!quet` hoặc `!quet 30/12`)*!'
+    );
+    return;
+  }
+
+  const startedAt = Date.now();
+  await message.react('⏳').catch(() => {});
+  const statusMsg = await message
+    .reply({
+      content: `⏳ **Đang tiếp nhận media từ Discord** cho **${role.name}**... Vui lòng chờ 20–40 giây!`,
+      allowedMentions: { repliedUser: false },
+    })
+    .catch(() => null);
+
+  let tmpVideoPath = '';
+  let uploadedFileName = '';
+  try {
+    const roleDb = await readDbForRoleAsync(role.id);
+    const excelNames =
+      roleDb?.excelFilter?.enabled && Array.isArray(roleDb.excelFilter.names)
+        ? roleDb.excelFilter.names
+        : Array.isArray(roleDb?.excelFilter?.names)
+          ? roleDb.excelFilter.names
+          : [];
+
+    let result = null;
+    let mediaType = 'video';
+    let fileName = videoAtt?.name || externalMedia?.fileName || imageAtts[0]?.name || 'discord-media';
+    let detectedDate = explicitDate || extractDateFromFileName(fileName) || getTodayVnDateStr();
+
+    if (videoAtt || externalMedia?.isVideo) {
+      mediaType = 'video';
+      const downloadUrl = videoAtt ? videoAtt.url : externalMedia.url;
+      const ext = path.extname(fileName) || '.mp4';
+      await statusMsg?.edit(`⏳ **Bước 1/3** • Đang tải video \`${fileName}\` sang Google AI...`).catch(() => {});
+      const dl = await downloadUrlToTempFile(downloadUrl, ext);
+      tmpVideoPath = dl.tmpPath;
+
+      const ai = new GoogleGenAI({ apiKey });
+      const uploaded = await ai.files.upload({
+        file: tmpVideoPath,
+        config: { mimeType: videoAtt?.contentType || dl.contentType || 'video/mp4' },
+      });
+      uploadedFileName = uploaded.name || '';
+
+      await statusMsg?.edit(`⏳ **Bước 2/3** • Google AI đang giải mã video (${(dl.sizeBytes / (1024 * 1024)).toFixed(1)} MB)...`).catch(() => {});
+      let fileState = uploaded;
+      let tries = 0;
+      while ((fileState.state || 'PROCESSING') === 'PROCESSING' && tries < 60) {
+        await new Promise((r) => setTimeout(r, 1500));
+        fileState = await ai.files.get({ name: uploaded.name });
+        tries++;
+      }
+      if (fileState.state === 'FAILED') {
+        throw new Error('Google Gemini không thể giải mã định dạng video này.');
+      }
+
+      await statusMsg?.edit(`⏳ **Bước 3/3** • AI Engine v7.2 đang đọc Hiệu suất & Phút hôm nay (${excelNames.length || 'tất cả'} nhân sự)...`).catch(() => {});
+      result = await analyzeUploadedVideoUri({
+        fileUri: fileState.uri,
+        fileName: fileState.name,
+        mimeType: fileState.mimeType || 'video/mp4',
+        apiKey,
+        model: 'gemini-3.6-flash',
+        targetNames: excelNames,
+        recordDate: detectedDate,
+        videoDurationSec: 40,
+      });
+    } else {
+      mediaType = 'image';
+      const targets = imageAtts.length > 0 ? imageAtts.slice(0, 12) : [{ url: externalMedia.url, name: fileName, contentType: 'image/jpeg' }];
+      await statusMsg?.edit(`⏳ Đang tải ${targets.length} ảnh & phân tích AI HD...`).catch(() => {});
+      const files = [];
+      for (const img of targets) {
+        const resp = await fetch(img.url);
+        if (!resp.ok) continue;
+        const buf = Buffer.from(await resp.arrayBuffer());
+        files.push({
+          originalname: img.name || 'image.png',
+          mimetype: img.contentType || 'image/png',
+          buffer: buf,
+        });
+      }
+      if (files.length === 0) throw new Error('Không tải được hình ảnh đính kèm.');
+      result = await analyzeImageBatch({
+        files,
+        apiKey,
+        model: 'gemini-3.6-flash',
+        sourceType: 'image',
+        targetNames: excelNames,
+        recordDate: detectedDate,
+      });
+    }
+
+    const finalDate =
+      explicitDate ||
+      (result.screenTab === 'payroll_daily' && result.detectedDate) ||
+      extractDateFromFileName(fileName) ||
+      result.detectedDate ||
+      getTodayVnDateStr();
+    const dateVn = formatDateVn(finalDate);
+    const staffList = Array.isArray(result?.staff) ? result.staff : [];
+
+    if (staffList.length === 0) {
+      await message.react('⚠️').catch(() => {});
+      await statusMsg
+        ?.edit(`⚠️ AI đã xem xong \`${fileName}\` nhưng không tìm thấy dòng nhân sự hợp lệ nào (kiểm tra lại xem video có đang ở tab **Hôm nay** không nhé).`)
+        .catch(() => {});
+      return;
+    }
+
+    const authorDisplay =
+      message.member?.displayName || message.author?.globalName || message.author?.username || 'Discord';
+    const saveInfo = await persistDiscordScanToRole({
+      roleId: role.id,
+      roleName: role.name,
+      dateKey: finalDate,
+      fileName,
+      mediaType,
+      result,
+      actorLabel: `Discord: ${authorDisplay}`,
+      actorDiscordId: message.author?.id || '',
+    });
+
+    // Build clean Excel-ordered result table & CSV attachment
+    const totalCuu = staffList.reduce((s, r) => s + (Number(r.caCuu) || 0), 0);
+    const totalBang = staffList.reduce((s, r) => s + (Number(r.caBang) || 0), 0);
+    const totalVp = staffList.reduce((s, r) => s + (Number(r.vienPhi) || 0), 0);
+    const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+
+    const sortedTop = [...staffList]
+      .filter((r) => (Number(r.diem) || 0) > 0)
+      .sort((a, b) => (Number(b.diem) || 0) - (Number(a.diem) || 0));
+    const top3Lines = sortedTop.slice(0, 3).map((r, i) => {
+      const m = ['🥇', '🥈', '🥉'][i];
+      return `${m} **${r.hoTen}** — **${formatInt(r.diem)} điểm** (${formatInt(r.caCuu)} cứu • ${formatInt(r.caBang)} băng)`;
+    });
+
+    const detailLines = staffList.slice(0, 25).map((r, idx) => {
+      const timePart =
+        typeof r.phutHomNay === 'number' && r.phutHomNay >= 0
+          ? ` • ⏱️ ${formatSecondsToHms(r.phutHomNay * 60, r.phutHomNay === 0)}`
+          : '';
+      return `\`${String(idx + 1).padStart(2, '0')}.\` **${r.hoTen}** — ${formatInt(r.caCuu)} cứu | ${formatInt(r.caBang)} băng | ${formatMoney(r.vienPhi)} | **${formatInt(r.diem)}đ**${timePart}`;
+    });
+
+    const resultEmbed = new EmbedBuilder()
+      .setColor(0x10b981)
+      .setAuthor({ name: `KẾT QUẢ AI PHÂN TÍCH • ${role.name.toUpperCase()}` })
+      .setTitle(`📊 HIỆU SUẤT & TIME ONLINE NGÀY ${dateVn}`)
+      .setDescription(
+        [
+          `📁 Tệp: \`${fileName}\` • ⚡ Hoàn tất trong **${elapsedSec}s** • 🤖 \`${result.modelUsed}\``,
+          `✅ Đã tự lưu lên **Web + Supabase** (${staffList.length} nhân sự${saveInfo.ondutySynced ? ` • Đã đồng bộ Time Online ${saveInfo.ondutyCount} người` : ''})`,
+          `📌 Tổng hợp: **${formatInt(totalCuu)}** Ca cứu • **${formatInt(totalBang)}** Băng gạc • **${formatMoney(totalVp)}** Viện phí`,
+          ...(top3Lines.length ? ['', '**🏆 Top 3 Hiệu suất ngày:**', ...top3Lines] : []),
+          '',
+          '**📋 Chi tiết theo danh sách Excel:**',
+          ...detailLines,
+          ...(result.missingTargetNames?.length
+            ? [`\n⚠️ *Chưa thấy trong video (${result.missingTargetNames.length}):* ${result.missingTargetNames.join(', ')}`]
+            : []),
+        ].join('\n')
+      )
+      .setFooter({ text: `Yêu cầu bởi ${authorDisplay} • Tải file .csv đính kèm để mở thẳng Excel` })
+      .setTimestamp();
+
+    const csvLines = [
+      '\uFEFFSTT,HoTen,GioCoLuong,CaCuu,CaBang,VienPhi,Cuoc911,Diem,PhutHomNay,TimeOnline',
+      ...staffList.map((r, i) => {
+        const phut = typeof r.phutHomNay === 'number' && r.phutHomNay >= 0 ? r.phutHomNay : '';
+        const hms = phut !== '' ? formatSecondsToHms(phut * 60, phut === 0) : '';
+        return `${i + 1},"${r.hoTen}",${Number(r.gioCoLuong) || 0},${Number(r.caCuu) || 0},${Number(r.caBang) || 0},${Number(r.vienPhi) || 0},${Number(r.cuoc911) || 0},${Number(r.diem) || 0},${phut},"${hms}"`;
+      }),
+    ];
+    const csvAttachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
+      name: `ems-hieu-suat-${finalDate}.csv`,
+    });
+
+    const quickRankRow = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`edp_rk|${role.id}|pts|${finalDate}`)
+        .setLabel(`BXH Điểm ${dateVn}`)
+        .setEmoji('🏆')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`edp_rk|${role.id}|time|${finalDate}`)
+        .setLabel(`BXH Time ${dateVn}`)
+        .setEmoji('⏱️')
+        .setStyle(ButtonStyle.Success)
+    );
+
+    // Send full report to dedicated Result Channel if configured, otherwise current channel!
+    let targetChannel = message.channel;
+    const resultChannelId = String(role.discordScanResultChannelId || '').trim();
+    let sentToSeparateChannel = false;
+    if (resultChannelId && resultChannelId !== message.channelId && discordClient) {
+      const ch = await discordClient.channels.fetch(resultChannelId).catch(() => null);
+      if (ch && ch.isTextBased()) {
+        targetChannel = ch;
+        sentToSeparateChannel = true;
+      }
+    }
+
+    await targetChannel.send({
+      embeds: [resultEmbed],
+      files: [csvAttachment],
+      components: [quickRankRow],
+    });
+
+    await message.react('✅').catch(() => {});
+    if (sentToSeparateChannel) {
+      await statusMsg
+        ?.edit(
+          `✅ **Đã quét xong ngày ${dateVn}** (${staffList.length} nhân sự • **${elapsedSec}s**) và tự lưu lên Web!\n👉 Xem đầy đủ bảng kết quả & file Excel tại <#${resultChannelId}>`
+        )
+        .catch(() => {});
+    } else {
+      await statusMsg
+        ?.edit(`✅ **Đã quét xong ngày ${dateVn}** (${staffList.length} nhân sự • **${elapsedSec}s**) và tự lưu lên Web!`)
+        .catch(() => {});
+    }
+  } catch (err) {
+    await message.react('❌').catch(() => {});
+    const friendly = formatFriendlyError(err);
+    await statusMsg?.edit(`❌ **Quét AI thất bại:** ${friendly}`).catch(() => {});
+  } finally {
+    if (tmpVideoPath && fs.existsSync(tmpVideoPath)) {
+      try {
+        fs.unlinkSync(tmpVideoPath);
+      } catch {
+        // ignore
+      }
+    }
+    if (uploadedFileName) {
+      try {
+        const ai = new GoogleGenAI({ apiKey });
+        await ai.files.delete({ name: uploadedFileName });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}

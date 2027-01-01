@@ -109,6 +109,12 @@ export interface WorkspaceRoleItem {
   hasDiscordPointsWebhook?: boolean;
   discordDutyChannelId?: string;
   hasDiscordDutyChannel?: boolean;
+  discordScanInputChannelId?: string;
+  hasDiscordScanInputChannel?: boolean;
+  discordScanResultChannelId?: string;
+  hasDiscordScanResultChannel?: boolean;
+  discordRankChannelId?: string;
+  hasDiscordRankChannel?: boolean;
   createdAt: string;
   keyCount?: number;
   onlineCount?: number;

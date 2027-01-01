@@ -287,6 +287,9 @@ export function AdminPage() {
   const [newRoleTimeWebhook, setNewRoleTimeWebhook] = useState('');
   const [newRolePointsWebhook, setNewRolePointsWebhook] = useState('');
   const [newRoleDutyChannelId, setNewRoleDutyChannelId] = useState('');
+  const [newRoleScanInputChannelId, setNewRoleScanInputChannelId] = useState('');
+  const [newRoleScanResultChannelId, setNewRoleScanResultChannelId] = useState('');
+  const [newRoleRankChannelId, setNewRoleRankChannelId] = useState('');
   const [creatingRole, setCreatingRole] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
@@ -296,6 +299,9 @@ export function AdminPage() {
   const [editRoleTimeWebhook, setEditRoleTimeWebhook] = useState('');
   const [editRolePointsWebhook, setEditRolePointsWebhook] = useState('');
   const [editRoleDutyChannelId, setEditRoleDutyChannelId] = useState('');
+  const [editRoleScanInputChannelId, setEditRoleScanInputChannelId] = useState('');
+  const [editRoleScanResultChannelId, setEditRoleScanResultChannelId] = useState('');
+  const [editRoleRankChannelId, setEditRoleRankChannelId] = useState('');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
   // Master-Only Discord Duty Bot AI states
@@ -333,7 +339,14 @@ export function AdminPage() {
     lastEventSummary: '',
   });
   const [botLinkedChannels, setBotLinkedChannels] = useState<
-    { roleId: string; roleName: string; channelId: string }[]
+    {
+      roleId: string;
+      roleName: string;
+      channelId: string;
+      scanInputChannelId?: string;
+      scanResultChannelId?: string;
+      rankChannelId?: string;
+    }[]
   >([]);
   const [botTestMsg, setBotTestMsg] = useState('Ponie Sweetie 20h-22h (vô trễ 5p)');
   const [botTestRoleId, setBotTestRoleId] = useState('default');
@@ -835,6 +848,9 @@ export function AdminPage() {
         discordTimeWebhookUrl: newRoleTimeWebhook.trim(),
         discordPointsWebhookUrl: newRolePointsWebhook.trim(),
         discordDutyChannelId: newRoleDutyChannelId.trim(),
+        discordScanInputChannelId: newRoleScanInputChannelId.trim(),
+        discordScanResultChannelId: newRoleScanResultChannelId.trim(),
+        discordRankChannelId: newRoleRankChannelId.trim(),
       });
       setNewRoleName('');
       setNewRoleDesc('');
@@ -842,6 +858,9 @@ export function AdminPage() {
       setNewRoleTimeWebhook('');
       setNewRolePointsWebhook('');
       setNewRoleDutyChannelId('');
+      setNewRoleScanInputChannelId('');
+      setNewRoleScanResultChannelId('');
+      setNewRoleRankChannelId('');
       showToast(`Đã tạo Role "${res.role.name}" thành công!`);
       await Promise.all([
         loadRoles(false),
@@ -864,6 +883,9 @@ export function AdminPage() {
     setEditRoleTimeWebhook(role.discordTimeWebhookUrl || '');
     setEditRolePointsWebhook(role.discordPointsWebhookUrl || '');
     setEditRoleDutyChannelId(role.discordDutyChannelId || '');
+    setEditRoleScanInputChannelId(role.discordScanInputChannelId || '');
+    setEditRoleScanResultChannelId(role.discordScanResultChannelId || '');
+    setEditRoleRankChannelId(role.discordRankChannelId || '');
     setRoleError(null);
   };
 
@@ -879,6 +901,9 @@ export function AdminPage() {
         discordTimeWebhookUrl: editRoleTimeWebhook.trim(),
         discordPointsWebhookUrl: editRolePointsWebhook.trim(),
         discordDutyChannelId: editRoleDutyChannelId.trim(),
+        discordScanInputChannelId: editRoleScanInputChannelId.trim(),
+        discordScanResultChannelId: editRoleScanResultChannelId.trim(),
+        discordRankChannelId: editRoleRankChannelId.trim(),
       });
       setEditingRoleId(null);
       showToast('Đã cập nhật thông tin Role!');
@@ -1965,14 +1990,53 @@ export function AdminPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-[#5865F2] mb-1.5">
-                      ID Kênh Discord Đăng ký trực (Bot AI tự điền ca)
+                      ID Kênh Bot — Đăng ký Lịch trực (!lich / !xuatbv / !xuatbar)
                     </label>
                     <input
                       type="text"
                       value={newRoleDutyChannelId}
                       onChange={(e) => setNewRoleDutyChannelId(e.target.value)}
-                      placeholder="VD: 1324567890123456789 hoặc dán link kênh Discord"
+                      placeholder="Dán ID kênh hoặc link kênh Discord đăng ký trực..."
                       className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-[#5865F2] outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-emerald-700 mb-1.5">
+                      ID Kênh Bot — Gửi Video/Ảnh Quét AI (!quet)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRoleScanInputChannelId}
+                      onChange={(e) => setNewRoleScanInputChannelId(e.target.value)}
+                      placeholder="Kênh thả video/ảnh + !quet (dán ID hoặc link kênh)..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-emerald-500 outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-teal-700 mb-1.5">
+                      ID Kênh Bot — Trả Kết Quả Quét AI (Tách riêng)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRoleScanResultChannelId}
+                      onChange={(e) => setNewRoleScanResultChannelId(e.target.value)}
+                      placeholder="Kênh nhận bảng kết quả + file Excel sau khi !quet..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-teal-500 outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-violet-700 mb-1.5">
+                      ID Kênh Bot — Lệnh BXH Điểm &amp; BXH Time Online (!bxhdiem / !bxhtime)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRoleRankChannelId}
+                      onChange={(e) => setNewRoleRankChannelId(e.target.value)}
+                      placeholder="Kênh riêng gõ lệnh !bxh / !bxhdiem / !bxhtime..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-violet-500 outline-none text-xs font-mono"
                     />
                   </div>
 
@@ -2120,14 +2184,50 @@ export function AdminPage() {
                             </div>
                             <div>
                               <label className="block text-[10px] font-bold text-[#5865F2] mb-1">
-                                ID Kênh Discord Đăng ký trực (Bot AI tự điền ca)
+                                ID Kênh Bot — Đăng ký Lịch trực (!lich / !xuatbv / !xuatbar)
                               </label>
                               <input
                                 type="text"
                                 value={editRoleDutyChannelId}
                                 onChange={(e) => setEditRoleDutyChannelId(e.target.value)}
                                 className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-[#5865F2]"
-                                placeholder="VD: 1324567890123456789 hoặc dán link kênh Discord"
+                                placeholder="Dán ID kênh hoặc link kênh Discord đăng ký trực..."
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-emerald-700 mb-1">
+                                ID Kênh Bot — Gửi Video/Ảnh Quét AI (!quet)
+                              </label>
+                              <input
+                                type="text"
+                                value={editRoleScanInputChannelId}
+                                onChange={(e) => setEditRoleScanInputChannelId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-emerald-500"
+                                placeholder="Kênh thả video/ảnh + !quet (ID hoặc link kênh)..."
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-teal-700 mb-1">
+                                ID Kênh Bot — Trả Kết Quả Quét AI (Tách riêng)
+                              </label>
+                              <input
+                                type="text"
+                                value={editRoleScanResultChannelId}
+                                onChange={(e) => setEditRoleScanResultChannelId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-teal-500"
+                                placeholder="Kênh nhận bảng kết quả + file Excel sau !quet..."
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-violet-700 mb-1">
+                                ID Kênh Bot — Lệnh BXH Điểm &amp; Time Online (!bxhdiem / !bxhtime)
+                              </label>
+                              <input
+                                type="text"
+                                value={editRoleRankChannelId}
+                                onChange={(e) => setEditRoleRankChannelId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-violet-500"
+                                placeholder="Kênh riêng gõ lệnh !bxh / !bxhdiem / !bxhtime..."
                               />
                             </div>
                             <div className="flex flex-wrap gap-1.5">
@@ -2212,9 +2312,25 @@ export function AdminPage() {
                                     {(role.discordDutyChannelId || role.hasDiscordDutyChannel) && (
                                       <span
                                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] text-[#4338CA] text-[10px] font-extrabold"
-                                        title={`Kênh Bot AI đăng ký trực: ${role.discordDutyChannelId}`}
+                                        title={`Kênh Bot Đăng ký trực: ${role.discordDutyChannelId}`}
                                       >
-                                        <Bot className="w-2.5 h-2.5" /> Bot Trực AI
+                                        <Bot className="w-2.5 h-2.5" /> Bot Trực
+                                      </span>
+                                    )}
+                                    {(role.discordScanInputChannelId || role.hasDiscordScanInputChannel) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold"
+                                        title={`Kênh Gửi AI: ${role.discordScanInputChannelId}${role.discordScanResultChannelId ? ` → Trả về: ${role.discordScanResultChannelId}` : ''}`}
+                                      >
+                                        <Sparkles className="w-2.5 h-2.5" /> Quét AI
+                                      </span>
+                                    )}
+                                    {(role.discordRankChannelId || role.hasDiscordRankChannel) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-50 border border-violet-200 text-violet-700 text-[10px] font-extrabold"
+                                        title={`Kênh BXH Điểm & Time Online: ${role.discordRankChannelId}`}
+                                      >
+                                        <Bot className="w-2.5 h-2.5" /> Kênh BXH
                                       </span>
                                     )}
                                   </div>
@@ -5528,16 +5644,35 @@ export function AdminPage() {
                       <strong>Quản lý Role</strong> → bấm <strong>Sửa</strong> ở Khoa bạn muốn → dán ID kênh Discord vào là xong!
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       {botLinkedChannels.map((ch) => (
                         <div
                           key={ch.roleId}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-[#F8FBFF] border border-[#DCE6F5] px-3.5 py-2.5"
+                          className="rounded-xl bg-[#F8FBFF] border border-[#DCE6F5] px-3.5 py-2.5 space-y-1.5"
                         >
-                          <span className="text-xs font-extrabold text-[#0F1B33]">{ch.roleName}</span>
-                          <span className="text-[11px] font-mono font-bold text-[#4338CA] bg-[#EEF2FF] px-2.5 py-0.5 rounded-lg">
-                            #{ch.channelId}
-                          </span>
+                          <p className="text-xs font-extrabold text-[#0F1B33]">{ch.roleName}</p>
+                          <div className="flex flex-wrap gap-1.5 text-[10px] font-mono font-bold">
+                            {ch.channelId && (
+                              <span className="text-[#4338CA] bg-[#EEF2FF] px-2 py-0.5 rounded-md">
+                                Lịch trực: #{ch.channelId}
+                              </span>
+                            )}
+                            {ch.scanInputChannelId && (
+                              <span className="text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                                Gửi AI (!quet): #{ch.scanInputChannelId}
+                              </span>
+                            )}
+                            {ch.scanResultChannelId && (
+                              <span className="text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md">
+                                Trả kết quả: #{ch.scanResultChannelId}
+                              </span>
+                            )}
+                            {ch.rankChannelId && (
+                              <span className="text-violet-700 bg-violet-50 px-2 py-0.5 rounded-md">
+                                Kênh BXH: #{ch.rankChannelId}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -5668,27 +5803,27 @@ export function AdminPage() {
                 </h3>
                 <div className="space-y-2 text-xs text-[#334155]">
                   <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2">
-                    <p className="font-extrabold text-emerald-800">✅ Đăng ký ca (Ai đăng ký trước là giữ ca đó)</p>
+                    <p className="font-extrabold text-emerald-800">🎬 Kênh Gửi Video/Ảnh Quét AI → Trả Kênh Kết Quả</p>
                     <p className="font-mono text-[11px] mt-0.5 text-emerald-900">
-                      Ponie Sweetie 20h-22h • Fam Linhzz ca 13 ngày mai (vô trễ 5p) • !truc Chip S 10h-11h
+                      !quet • !quet 30/12 (đính kèm video/ảnh, reply tin nhắn có video, hoặc dán link Google Drive)
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-violet-50/70 border border-violet-200 px-3 py-2">
+                    <p className="font-extrabold text-violet-800">🏆 Kênh BXH Điểm &amp; BXH Time Online</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-violet-900">
+                      !bxh • !bxhdiem • !bxhdiem 7ngay • !bxhtime • !bxhtime 7ngay • !bxhtime 30/12
                     </p>
                   </div>
                   <div className="rounded-xl bg-blue-50/70 border border-blue-200 px-3 py-2">
-                    <p className="font-extrabold text-blue-800">🔄 Thay người trực ca</p>
+                    <p className="font-extrabold text-blue-800">🏥 Kênh Lịch trực 24h + Thay/Hủy ca</p>
                     <p className="font-mono text-[11px] mt-0.5 text-blue-900">
-                      !thay 20h-21h Lil Tunn • !thay ca 13 ngày mai Master Luann (nhận thay)
+                      !lich • !lich ngày mai • !thay 20h-21h TênMới • !huy 20h-21h • !bar
                     </p>
                   </div>
-                  <div className="rounded-xl bg-rose-50/70 border border-rose-200 px-3 py-2">
-                    <p className="font-extrabold text-rose-800">🗑️ Hủy ca trực</p>
-                    <p className="font-mono text-[11px] mt-0.5 text-rose-900">
-                      !huy 20h-21h • !huy ca 13-14 ngày mai
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-sky-50/70 border border-sky-200 px-3 py-2">
-                    <p className="font-extrabold text-sky-800">📅 Xem bảng 16 ca Bệnh viện, Quán Bar &amp; trợ giúp</p>
-                    <p className="font-mono text-[11px] mt-0.5 text-sky-900">
-                      !lich • !lich ngày mai • !bar • !bar ngày mai • !bar 07/01 • !huongdan
+                  <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3 py-2">
+                    <p className="font-extrabold text-amber-800">📋 Xuất khung Lịch trực y hệt Web (không dấu gạch)</p>
+                    <p className="font-mono text-[11px] mt-0.5 text-amber-900">
+                      !xuatbv • !xuatbv ngày mai • !xuatbar • !xuatbar ngày mai • !xuatbv chi
                     </p>
                   </div>
                 </div>

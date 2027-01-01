@@ -165,6 +165,9 @@ export async function adminCreateRoleApi(params: {
   discordTimeWebhookUrl?: string;
   discordPointsWebhookUrl?: string;
   discordDutyChannelId?: string;
+  discordScanInputChannelId?: string;
+  discordScanResultChannelId?: string;
+  discordRankChannelId?: string;
 }): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles`, {
     method: 'POST',
@@ -185,6 +188,9 @@ export async function adminUpdateRoleApi(
     discordTimeWebhookUrl?: string;
     discordPointsWebhookUrl?: string;
     discordDutyChannelId?: string;
+    discordScanInputChannelId?: string;
+    discordScanResultChannelId?: string;
+    discordRankChannelId?: string;
   }
 ): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
@@ -230,7 +236,14 @@ export async function adminFetchDiscordBotApi(refresh = false): Promise<{
     messagesHandled: number;
     lastEventSummary: string;
   };
-  linkedChannels: { roleId: string; roleName: string; channelId: string }[];
+  linkedChannels: {
+    roleId: string;
+    roleName: string;
+    channelId: string;
+    scanInputChannelId?: string;
+    scanResultChannelId?: string;
+    rankChannelId?: string;
+  }[];
 }> {
   const res = await fetch(`${API_BASE}/admin/discord-bot${refresh ? '?refresh=1' : ''}`, {
     credentials: 'same-origin',
@@ -269,7 +282,14 @@ export async function adminSaveDiscordBotApi(payload: {
     messagesHandled: number;
     lastEventSummary: string;
   };
-  linkedChannels: { roleId: string; roleName: string; channelId: string }[];
+  linkedChannels: {
+    roleId: string;
+    roleName: string;
+    channelId: string;
+    scanInputChannelId?: string;
+    scanResultChannelId?: string;
+    rankChannelId?: string;
+  }[];
 }> {
   const res = await fetch(`${API_BASE}/admin/discord-bot`, {
     method: 'PUT',
