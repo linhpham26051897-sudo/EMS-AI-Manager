@@ -515,6 +515,228 @@ export function buildRankQuickMenuPayload({ roleId, roleName }) {
   return { embeds: [embed], components: [row] };
 }
 
+/**
+ * Full Comprehensive Report (!tong / !tongket / !full / !baocao) for #log-ai (and BXH channel).
+ * Supports single day, custom date range (e.g. "28/12-3/1", "từ 25/12 đến 01/01"), 7ngay, 30ngay, tatca!
+ * Combines Hiệu suất (Ca cứu, Băng gạc, Viện phí, 911, Điểm) + Time Online (H:MM:00) in exact Excel STT order!
+ */
+export async function buildFullSummaryReport({ roleId, roleName, argText = '' }) {
+  const [db, ondutyStore] = await Promise.all([
+    readDbForRoleAsync(roleId, true),
+    getOndutyStore(true, roleId),
+  ]);
+
+  const perfDates = Object.keys(db.days || {}).filter(
+    (d) => Array.isArray(db.days[d]?.staff) && db.days[d].staff.length > 0
+  );
+  const timeDates = Object.keys(ondutyStore?.days || {}).filter(
+    (d) => Array.isArray(ondutyStore.days[d]?.entries) && ondutyStore.days[d].entries.length > 0
+  );
+  const allSavedDates = Array.from(new Set([...perfDates, ...timeDates])).sort().reverse();
+
+  const sel = extractRankDateSelection(argText);
+  const { dates, label } = resolveRankingDates(allSavedDates, sel);
+  const wantExcelFile = /\b(?:excel|csv|file)\b/i.test(stripAccents(argText));
+
+  if (dates.length === 0) {
+    return {
+      embeds: [
+        new EmbedBuilder()
+          .setColor(0xf59e0b)
+          .setTitle(`📊 BÁO CÁO TỔNG HỢP FULL • ${roleName}`)
+          .setDescription(
+            `⚠️ Chưa có dữ liệu nào cho **${label}**.\nHãy quét video bằng lệnh \`!quet\` hoặc gõ \`!tong tatca\` để xem toàn bộ các ngày đã lưu!`
+          )
+          .setTimestamp(),
+      ],
+      files: [],
+      components: [],
+    };
+  }
+
+  const excelNames = Array.isArray(db?.excelFilter?.names) ? db.excelFilter.names : [];
+  const profiles = ondutyStore?.profiles || {};
+  const acc = new Map();
+
+  const ensurePerson = (hoTen) => {
+    const clean = String(hoTen || '').trim();
+    const k = stripAccents(clean);
+    if (!k) return null;
+    if (!acc.has(k)) {
+      const prof = profiles[k] || {};
+      acc.set(k, {
+        hoTen: clean,
+        maHieu: prof.maHieu || '',
+        chucVu: prof.chucVu || '',
+        gioCoLuong: 0,
+        caCuu: 0,
+        caBang: 0,
+        vienPhi: 0,
+        cuoc911: 0,
+        diem: 0,
+        totalSeconds: 0,
+        activeDays: 0,
+      });
+    }
+    return acc.get(k);
+  };
+
+  // Seed in exact Excel STT order first!
+  for (const name of excelNames) ensurePerson(name);
+
+  // Aggregate Hiệu suất across selected dates
+  for (const d of dates) {
+    for (const s of db.days?.[d]?.staff || []) {
+      const p = ensurePerson(s?.hoTen);
+      if (!p) continue;
+      const cuu = Number(s.caCuu) || 0;
+      const bang = Number(s.caBang) || 0;
+      const diem = Number(s.diem) || 0;
+      p.gioCoLuong += Number(s.gioCoLuong) || 0;
+      p.caCuu += cuu;
+      p.caBang += bang;
+      p.vienPhi += Number(s.vienPhi) || 0;
+      p.cuoc911 += Number(s.cuoc911) || 0;
+      p.diem += diem;
+      if (cuu > 0 || bang > 0 || diem > 0) p.activeDays += 1;
+    }
+  }
+
+  // Aggregate Time Online across selected dates
+  for (const d of dates) {
+    for (const e of ondutyStore?.days?.[d]?.entries || []) {
+      const p = ensurePerson(e?.hoTen);
+      if (!p) continue;
+      if (!p.maHieu && e.maHieu) p.maHieu = String(e.maHieu).trim();
+      if (!p.chucVu && e.chucVu) p.chucVu = String(e.chucVu).trim();
+      p.totalSeconds += Number(e.seconds) || 0;
+    }
+  }
+
+  const orderedList = Array.from(acc.values());
+  const totalCuu = orderedList.reduce((s, r) => s + r.caCuu, 0);
+  const totalBang = orderedList.reduce((s, r) => s + r.caBang, 0);
+  const totalVp = orderedList.reduce((s, r) => s + r.vienPhi, 0);
+  const total911 = orderedList.reduce((s, r) => s + r.cuoc911, 0);
+  const totalDiem = orderedList.reduce((s, r) => s + r.diem, 0);
+  const totalSecs = orderedList.reduce((s, r) => s + r.totalSeconds, 0);
+
+  const top3 = [...orderedList]
+    .filter((r) => r.diem > 0)
+    .sort((a, b) => b.diem - a.diem)
+    .slice(0, 3);
+  const medals = ['🥇', '🥈', '🥉'];
+
+  const headerLines = [
+    `📅 Phạm vi: **${label}** (${dates.length} ngày có dữ liệu) • **${orderedList.length} nhân sự**`,
+    `🚑 Cứu: **${formatInt(totalCuu)}** • 🩹 Băng: **${formatInt(totalBang)}** • 💰 Viện phí: **${formatMoney(totalVp)}**`,
+    `📞 911: **${formatInt(total911)}** • ⭐ Tổng điểm: **${formatInt(totalDiem)}** • ⏱️ Tổng Time: **${formatSecondsToHms(totalSecs, false)}**`,
+    ...(top3.length
+      ? [
+          '',
+          '**🏆 Top 3 xuất sắc:**',
+          ...top3.map((r, i) => `${medals[i]} **${r.hoTen}** — **${formatInt(r.diem)} điểm**`),
+        ]
+      : []),
+    '',
+    '**📋 Chi tiết FULL toàn bộ danh sách:**',
+  ];
+
+  const rowLines = orderedList.map((r, idx) => {
+    const timeStr = r.totalSeconds > 0 ? formatSecondsToHms(r.totalSeconds, false) : 'x';
+    return `\`${String(idx + 1).padStart(2, '0')}.\` **${r.hoTen}** — Cứu **${formatInt(r.caCuu)}** | Băng **${formatInt(r.caBang)}** | ${formatMoney(r.vienPhi)} | 911: ${formatInt(r.cuoc911)} | **${formatInt(r.diem)}đ** | ⏱️ ${timeStr}`;
+  });
+
+  // Safely split into 1 or 2 embeds if character length approaches Discord's 4096-char limit
+  const embeds = [];
+  let currentChunk = [...headerLines];
+  let currentLen = currentChunk.join('\n').length;
+
+  for (const line of rowLines) {
+    if (currentLen + line.length + 2 > 3850 && currentChunk.length > 0) {
+      embeds.push(
+        new EmbedBuilder()
+          .setColor(0x10b981)
+          .setAuthor(
+            embeds.length === 0 ? { name: `EMS AI • ${roleName.toUpperCase()}` } : null
+          )
+          .setTitle(
+            embeds.length === 0
+              ? `📊 BÁO CÁO TỔNG HỢP FULL • ${label}`
+              : `📊 Chi tiết tiếp theo (${roleName})`
+          )
+          .setDescription(currentChunk.join('\n'))
+      );
+      currentChunk = [line];
+      currentLen = line.length;
+    } else {
+      currentChunk.push(line);
+      currentLen += line.length + 1;
+    }
+  }
+
+  if (currentChunk.length > 0) {
+    const finalEmbed = new EmbedBuilder()
+      .setColor(0x10b981)
+      .setTitle(
+        embeds.length === 0
+          ? `📊 BÁO CÁO TỔNG HỢP FULL • ${label}`
+          : `📊 Chi tiết tiếp theo (${roleName})`
+      )
+      .setDescription(currentChunk.join('\n'))
+      .setFooter({
+        text: `Hệ thống Quản lý EMS AI • ${roleName} • VD: !tong 28/12-3/1 • !tong 7ngay • !tong tatca`,
+      })
+      .setTimestamp();
+    if (embeds.length === 0) {
+      finalEmbed.setAuthor({ name: `EMS AI • ${roleName.toUpperCase()}` });
+    }
+    embeds.push(finalEmbed);
+  }
+
+  const files = [];
+  if (wantExcelFile && orderedList.length > 0) {
+    const csvLines = [
+      '\uFEFFSTT,MaHieu,HoTen,ChucVu,CaCuu,BangGac,VienPhi,Cuoc911,Diem,TimeOnline,SoNgay',
+      ...orderedList.map(
+        (r, i) =>
+          `${i + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}",${r.caCuu},${r.caBang},${r.vienPhi},${r.cuoc911},${r.diem},"${r.totalSeconds > 0 ? formatSecondsToHms(r.totalSeconds, false) : 'x'}",${r.activeDays}`
+      ),
+    ];
+    files.push(
+      new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
+        name: `tong-hop-ems-${dates[0]}.csv`,
+      })
+    );
+  }
+
+  const rangeBtnToken =
+    sel.mode === 'day' && sel.explicitDate
+      ? sel.explicitDate
+      : sel.mode === '7d' || sel.mode === '30d' || sel.mode === 'all'
+        ? sel.mode
+        : 'latest';
+  const components =
+    sel.mode !== 'custom'
+      ? [
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`edp_rk|${roleId}|pts|${rangeBtnToken}`)
+              .setLabel('Xem BXH Điểm')
+              .setEmoji('🏆')
+              .setStyle(ButtonStyle.Primary),
+            new ButtonBuilder()
+              .setCustomId(`edp_rk|${roleId}|time|${rangeBtnToken}`)
+              .setLabel('Xem BXH Time')
+              .setEmoji('⏱️')
+              .setStyle(ButtonStyle.Success)
+          ),
+        ]
+      : [];
+
+  return { embeds, files, components };
+}
+
 // ============================================================================
 // 3. DISCORD !quet VIDEO / IMAGE AI SCANNER (Kênh Gửi -> Kênh Trả Kết Quả + Auto-Save Web!)
 // ============================================================================

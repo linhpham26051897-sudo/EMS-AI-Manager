@@ -29,6 +29,7 @@ import { readDbForRoleAsync, formatDateVn } from '../data/store.js';
 import { logAuditEvent } from '../data/auditLogs.js';
 import { matchTargetName } from './geminiService.js';
 import {
+  buildFullSummaryReport,
   buildPointsRankingEmbed,
   buildRankQuickMenuPayload,
   buildTimeOnlineRankingEmbed,
@@ -1956,6 +1957,9 @@ async function handleIncomingDiscordMessage(message) {
     const scanRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordScanInputChannelId) === channelId
     );
+    const scanResultRole = allRoles.find(
+      (r) => sanitizeDiscordChannelId(r.discordScanResultChannelId) === channelId
+    );
     const rankRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordRankChannelId) === channelId
     );
@@ -1963,11 +1967,43 @@ async function handleIncomingDiscordMessage(message) {
       (r) => sanitizeDiscordChannelId(r.discordDutyChannelId) === channelId
     );
 
-    if (!scanRole && !rankRole && !dutyRole) return;
+    if (!scanRole && !scanResultRole && !rankRole && !dutyRole) return;
 
     const authorDisplayName =
       message.member?.displayName || message.author?.globalName || message.author?.username || '';
     const strippedMention = content.replace(/^<@!?\d+>\s*/g, '').trim();
+
+    // 0. FULL SUMMARY COMMAND (!tong / !tongket / !full / !baocao) in #log-ai (scanResultRole) OR BXH channel (rankRole)
+    const summaryRole = scanResultRole || rankRole;
+    if (summaryRole) {
+      const tongMatch = strippedMention.match(/^([!\/])(tong|tongket|full|baocao)\b([\s\S]*)$/i);
+      if (tongMatch) {
+        const rest = String(tongMatch[3] || '').trim();
+        botState.messagesHandled += 1;
+        botState.lastEventSummary = `${summaryRole.name} • ${authorDisplayName}: !tong`;
+        await message.react('📊').catch(() => {});
+        const report = await buildFullSummaryReport({
+          roleId: summaryRole.id,
+          roleName: summaryRole.name,
+          argText: rest,
+        });
+        await message
+          .reply({
+            embeds: report.embeds,
+            files: report.files,
+            components: report.components,
+            allowedMentions: { repliedUser: false },
+          })
+          .catch(() => {});
+        return;
+      }
+      if (scanResultRole && !rankRole && !dutyRole && !scanRole && /^[!\/](help|huongdan|hd)\b/i.test(strippedMention)) {
+        await message.reply(
+          '📊 **Kênh Kết Quả AI (`#log-ai`)**: Dùng **`!tong`** (ngày mới nhất), **`!tong 30/12`**, **`!tong 28/12-3/1`**, **`!tong 7ngay`**, hoặc **`!tong tatca`** để xem báo cáo tổng hợp FULL tất cả nhân sự *(thêm chữ `excel` cuối lệnh nếu muốn xuất thêm file `.csv`)*!'
+        );
+        return;
+      }
+    }
 
     // 1. DEDICATED AI VIDEO / IMAGE SCAN CHANNEL (!quet [DD/MM])
     if (scanRole) {
