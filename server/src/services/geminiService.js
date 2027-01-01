@@ -34,6 +34,7 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
       type: 'string',
       enum: ['today', 'payroll_daily', 'salary_duty', 'week', 'month', 'unknown'],
     },
+    hasSalaryDutyTab: { type: 'boolean' },
     detectedDate: { type: 'string' },
     overview: {
       type: 'object',
@@ -77,7 +78,7 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
       },
     },
   },
-  required: ['screenTab', 'staff'],
+  required: ['screenTab', 'hasSalaryDutyTab', 'staff'],
 };
 
 /**
@@ -883,7 +884,9 @@ QUY TẮC BẮT BUỘC — NHẬN DIỆN ĐÚNG LOẠI BẢNG TRÊN MÀN HÌNH (
 - Đọc \`hoTen\` + số nguyên CHÍNH XÁC ở đúng cột tiêu đề **"Phút hôm nay"** (VD: 175, 304, 283, 401, 424, 0) ghi vào \`phutHomNay\`.
 - CHỈ đọc đúng cột **"Phút hôm nay"** — CẤM đọc "Phút trực", CẤM đọc "Phút tuần này", CẤM đọc "Giờ có lương"!
 - Với dòng đọc từ tab "Lương & ca trực", đặt \`sourceTab: "salary_duty"\`, và đặt \`gioCoLuong: 0, caCuu: 0, caBang: 0, vienPhi: 0, cuoc911: 0, diem: 0\`.
-- **QUAN TRỌNG VỚI VIDEO QUAY CẢ 2 TAB ("Lương & ca trực" + "Hiệu suất")**: Nếu đoạn video này quay CẢ 2 TAB, KHÔNG ĐƯỢC DỪNG LẠI sau khi đọc xong "Lương & ca trực"! PHẢI đọc tiếp toàn bộ bảng **Hiệu suất • Hôm nay** — hãy xuất 1 dòng \`sourceTab: "salary_duty"\` (có \`phutHomNay\`) VÀ 1 dòng \`sourceTab: "today"\` (có đủ 7 cột Hiệu suất) cho cùng 1 người, hệ thống sẽ tự hợp nhất 2 lớp chuẩn 100%!
+- **QUAN TRỌNG VỚI VIDEO QUAY CẢ 2 TAB ("Lương & ca trực" + "Hiệu suất")**: Nếu đoạn video này quay CẢ 2 TAB, KHÔNG ĐƯỢC DỪNG LẠI sau khi đọc xong 1 tab!
+  + BẮT BUỘC đặt \`hasSalaryDutyTab: true\` nếu BẤT KỲ khung hình nào trong đoạn video có xuất hiện bảng/cột **"Phút hôm nay"** (tab "Lương & ca trực"); nếu hoàn toàn KHÔNG thấy cột "Phút hôm nay" thì đặt \`hasSalaryDutyTab: false\`.
+  + Với mỗi nhân sự xuất hiện ở cả 2 tab: hãy điền LUÔN số nguyên cột **"Phút hôm nay"** vào trường \`phutHomNay\` ngay trên dòng \`sourceTab: "today"\` của người đó (HOẶC xuất thêm 1 dòng \`sourceTab: "salary_duty"\` riêng chỉ chứa \`phutHomNay\`), hệ thống sẽ tự hợp nhất 2 lớp chuẩn 100%!
 - Nếu cả 2 tab đều xuất hiện trong đoạn này thì đặt \`screenTab: "today"\`; chỉ đặt \`screenTab: "salary_duty"\` nếu đoạn này CHỈ có tab "Lương & ca trực".
 
 - gioOnduty: CHỈ ghi nếu trên màn hình có chuỗi H:MM:SS (VD "2:22:00"), không thì để "".
@@ -1378,6 +1381,7 @@ function normalizeResult(parsed) {
       ? parsed.detectedItems.map((x) => String(x)).filter(Boolean)
       : [],
     screenTab,
+    hasSalaryDutyTab: Boolean(parsed?.hasSalaryDutyTab) || screenTab === 'salary_duty',
     detectedDate,
     // Hard-block weekly/monthly overview & staff from ever polluting daily records!
     overview: isWrongTabOnly
@@ -2370,6 +2374,160 @@ export async function analyzeUploadedVideoUri({
       }
     } catch (rescueErr) {
       console.warn('Vòng soi bù Hiệu suất HD gặp lỗi nhẹ, giữ nguyên lượt 1:', rescueErr?.message || rescueErr);
+    }
+  }
+
+  // AI ENGINE v7.1 — SYMMETRIC PASS 2B: DEDICATED "PHÚT HÔM NAY" (TIME ONLINE) RESCUE (ZERO re-upload!)
+  // Mirror image of Pass 2A: if this combined video DID show tab "Lương & ca trực" (cột "Phút hôm nay"),
+  // yet some active Hiệu suất staff STILL have phutHomNay === null (e.g. 30/12 where 18/18 Hiệu suất passed
+  // but only 4/22 got phutHomNay!), automatically run a laser-focused "Phút hôm nay"-ONLY scan and fuse
+  // ONLY the Time Online layer onto combinedStaff without ever touching a single Hiệu suất number!
+  let timeRescuedCount = 0;
+  const filterAfterPerf = applyExcelNameFilter(combinedStaff, targetNames);
+  const hasSalaryDutySignal =
+    !isPayrollVideo &&
+    (activeSegs.some((r) => r.screenTab === 'salary_duty' || r.hasSalaryDutyTab) ||
+      combinedStaff.some((r) => typeof r.phutHomNay === 'number' && r.phutHomNay >= 0));
+  const activeMissingTimeNames = filterAfterPerf.filteredStaff
+    .filter(
+      (r) =>
+        (r.phutHomNay === null || r.phutHomNay === undefined) &&
+        ((Number(r.gioCoLuong) || 0) > 0 ||
+          (Number(r.caCuu) || 0) > 0 ||
+          (Number(r.caBang) || 0) > 0 ||
+          (Number(r.vienPhi) || 0) > 0)
+    )
+    .map((r) => r.hoTen);
+
+  if (isDailyVideo && hasSalaryDutySignal && activeMissingTimeNames.length > 0) {
+    onProgress?.({
+      stage: 'pass2_start',
+      model: usedModel,
+      missingCount: activeMissingTimeNames.length,
+      suspectCount: 0,
+      missingPreview: `Soi cột Phút hôm nay (${activeMissingTimeNames.slice(0, 3).join(', ')})`,
+    });
+    try {
+      const rosterForTime = hasTargets ? targetNames : filterAfterPerf.filteredStaff.map((r) => r.hoTen);
+      const timePromptBase = buildOndutyPrompt({
+        recordDate,
+        rosterHint: rosterForTime,
+        isVideo: true,
+      });
+      const timeFocusHint = `\n\nCHẾ ĐỘ SOI RIÊNG CỘT "PHÚT HÔM NAY" (TAB "LƯƠNG & CA TRỰC"):
+- **BỎ QUA HOÀN TOÀN** tab "Hiệu suất" và bảng "Bảng lương EMS" (Phút trực giới hạn 360)!
+- CHỈ soi đoạn video đang mở bảng có ĐÚNG CỘT TIÊU ĐỀ **"Phút hôm nay"** (tab "Lương & ca trực").
+- Đọc ĐẦY ĐỦ số nguyên chính xác cột **"Phút hôm nay"** (VD: 89, 175, 233, 304, 401, 424, 0) cho TẤT CẢ các nhân sự xuất hiện — đặc biệt các tên đang thiếu số phút: ${activeMissingTimeNames.join(', ')}.
+- Ai không xuất hiện trong bảng "Phút hôm nay" thì KHÔNG bịa số!`;
+
+      const runTimeWindow = async (winLabel, videoMeta) => {
+        const res = await generateContentResilient(
+          ai,
+          usedModel,
+          [
+            {
+              role: 'user',
+              parts: [
+                {
+                  fileData: { fileUri, mimeType: mimeType || 'video/mp4' },
+                  videoMetadata: videoMeta,
+                },
+                {
+                  text: `${timePromptBase}${timeFocusHint}\n\nĐang soi ${winLabel}: đọc trọn vẹn từng dòng cột "Phút hôm nay" từ khung đầu đến khung cuối đoạn này.`,
+                },
+              ],
+            },
+          ],
+          {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            mediaResolution: MediaResolution.MEDIA_RESOLUTION_HIGH,
+            responseMimeType: 'application/json',
+            responseJsonSchema: ONDUTY_TABLE_JSON_SCHEMA,
+          },
+          resolvedKey
+        );
+        return safeParseJson(res.response.text);
+      };
+
+      const rawTimeEntries = [];
+      if (videoDurationSec > 32) {
+        const timeSegs = buildParallelVideoSegments(videoDurationSec);
+        const timeSettled = await Promise.allSettled(
+          timeSegs.map(async (seg, idx) => {
+            if (idx > 0) await sleep(idx * 240);
+            const vm = { fps: Math.min(2.2, seg.fps) };
+            if (seg.startSec !== null) vm.startOffset = `${seg.startSec}s`;
+            if (seg.endSec !== null) vm.endOffset = `${seg.endSec}s`;
+            return runTimeWindow(`đoạn video (${seg.label})`, vm);
+          })
+        );
+        for (const s of timeSettled) {
+          if (s.status === 'fulfilled' && Array.isArray(s.value?.entries)) {
+            rawTimeEntries.push(s.value.entries);
+          }
+        }
+      } else {
+        const fps = videoDurationSec <= 25 ? 2.2 : 1.8;
+        const singleTime = await runTimeWindow('TOÀN BỘ VIDEO', { fps });
+        if (Array.isArray(singleTime?.entries)) {
+          rawTimeEntries.push(singleTime.entries);
+        }
+      }
+
+      // Strictly keep ONLY rows with true uncapped phutHomNay >= 0!
+      const timeOnlyRows = [];
+      const seenTimeKeys = new Set();
+      for (const list of rawTimeEntries) {
+        for (const item of list) {
+          const rawName = String(item?.hoTen || '').trim();
+          if (!rawName) continue;
+          const rawPhut =
+            item?.phutHomNay !== undefined && item?.phutHomNay !== null && item?.phutHomNay !== ''
+              ? parseNumber(item.phutHomNay, -1)
+              : -1;
+          if (rawPhut < 0) continue;
+          const canonical = hasTargets ? matchTargetName(rawName, targetNames) : rawName;
+          if (!canonical) continue;
+          const ck = stripAccents(canonical);
+          const mins = Math.round(rawPhut);
+          if (seenTimeKeys.has(ck) && mins === 0) continue;
+          seenTimeKeys.add(ck);
+          timeOnlyRows.push({
+            hoTen: canonical,
+            videoName: rawName,
+            matchType: 'exact',
+            sourceTab: 'salary_duty',
+            hasPerfData: false,
+            phutHomNay: mins,
+            gioOnduty: formatSecondsToHms(mins * 60, mins === 0),
+            gioCoLuong: 0,
+            caCuu: 0,
+            caBang: 0,
+            vienPhi: 0,
+            cuoc911: 0,
+            diem: 0,
+          });
+        }
+      }
+
+      if (timeOnlyRows.length > 0) {
+        const beforeHasTime = new Set(
+          filterAfterPerf.filteredStaff
+            .filter((r) => typeof r.phutHomNay === 'number' && r.phutHomNay >= 0)
+            .map((r) => stripAccents(r.hoTen))
+        );
+        // Dual-Layer Fusion: fuses Pass 2B's exact Phút hôm nay onto Pass 1/2A's exact Hiệu suất WITHOUT touching Hiệu suất!
+        combinedStaff = mergeStaffLists([combinedStaff, timeOnlyRows]);
+        const afterCheck = applyExcelNameFilter(combinedStaff, targetNames);
+        for (const r of afterCheck.filteredStaff) {
+          if (typeof r.phutHomNay === 'number' && r.phutHomNay >= 0 && !beforeHasTime.has(stripAccents(r.hoTen))) {
+            timeRescuedCount++;
+          }
+        }
+        fixedCount += timeRescuedCount;
+      }
+    } catch (timeErr) {
+      console.warn('Vòng soi bù cột Phút hôm nay gặp lỗi nhẹ, giữ nguyên lượt 1:', timeErr?.message || timeErr);
     }
   }
 
