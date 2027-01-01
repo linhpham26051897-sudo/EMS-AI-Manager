@@ -706,7 +706,7 @@ export async function handleDiscordScanCommand({
     return;
   }
 
-  // Collect attachments from current message OR replied-to message!
+  // Collect attachments from current message, replied-to message, OR recent message in this dedicated scan channel!
   let sourceAttachments = Array.from(message.attachments?.values() || []);
   let sourceTextForUrl = message.content || '';
   if (sourceAttachments.length === 0 && message.reference?.messageId) {
@@ -714,6 +714,27 @@ export async function handleDiscordScanCommand({
     if (refMsg) {
       sourceAttachments = Array.from(refMsg.attachments?.values() || []);
       sourceTextForUrl = `${sourceTextForUrl} ${refMsg.content || ''}`;
+    }
+  }
+  // If user dropped a video and then typed "!quet" in the next message without clicking Reply, auto-pick the latest media within 15 min!
+  if (sourceAttachments.length === 0 && !extractExternalMediaUrl(sourceTextForUrl)) {
+    const recent = await message.channel.messages.fetch({ limit: 6 }).catch(() => null);
+    if (recent) {
+      const cutoffMs = Date.now() - 15 * 60 * 1000;
+      for (const m of recent.values()) {
+        if (m.id === message.id || m.author?.bot) continue;
+        if (m.createdTimestamp < cutoffMs) continue;
+        const atts = Array.from(m.attachments?.values() || []);
+        if (atts.length > 0) {
+          sourceAttachments = atts;
+          sourceTextForUrl = `${sourceTextForUrl} ${m.content || ''}`;
+          break;
+        }
+        if (extractExternalMediaUrl(m.content || '')) {
+          sourceTextForUrl = `${sourceTextForUrl} ${m.content || ''}`;
+          break;
+        }
+      }
     }
   }
 

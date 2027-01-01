@@ -1847,6 +1847,7 @@ function publishBotRuntimeToCloud(force = false) {
     connectedAt: botState.connectedAt,
     messagesHandled: botState.messagesHandled,
     lastEventSummary: botState.lastEventSummary,
+    workerUrl: String(process.env.RENDER_EXTERNAL_URL || '').trim(),
     heartbeatAt: new Date().toISOString(),
   };
   syncSettingToSupabase('discord_bot_runtime', payload).catch(() => {});
@@ -2342,6 +2343,35 @@ let lastHealAttemptAt = 0;
  * Automatically wakes/reconnects the Discord Bot if enabled in Supabase and currently not online
  * (also rescues any stuck "connecting" state lasting > 30s!).
  */
+let lastWorkerWakePingAt = 0;
+/**
+ * Called by Web server's /api/health (every UptimeRobot 5-min ping) when DISABLE_DISCORD_BOT=1:
+ * automatically pings the separate Frankfurt Bot Worker URL stored in Supabase so ONE single
+ * UptimeRobot monitor keeps BOTH Web and Bot Worker awake 24/7!
+ */
+export function pingExternalBotWorkerIfNeeded() {
+  if (String(process.env.DISABLE_DISCORD_BOT || '').trim() !== '1') return;
+  if (Date.now() - lastWorkerWakePingAt < 3 * 60 * 1000) return;
+  lastWorkerWakePingAt = Date.now();
+  (async () => {
+    try {
+      const client = getSupabaseClient();
+      if (!client) return;
+      const { data } = await client
+        .from('ems_settings')
+        .select('value')
+        .eq('key', 'discord_bot_runtime')
+        .maybeSingle();
+      const workerUrl = String(data?.value?.workerUrl || '').trim();
+      if (/^https:\/\/[a-z0-9.-]+\.onrender\.com/i.test(workerUrl)) {
+        await fetch(workerUrl, { signal: AbortSignal.timeout(10000) }).catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  })();
+}
+
 export function ensureDiscordDutyBotHealthy() {
   if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') return;
   if (discordClient?.isReady() && botState.status === 'online') {

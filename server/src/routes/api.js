@@ -137,6 +137,7 @@ import {
   getDiscordBotStatus,
   getDiscordBotStatusAsync,
   parseDutyCommandDeterministic,
+  pingExternalBotWorkerIfNeeded,
   startOrSyncDiscordDutyBot,
 } from '../services/discordDutyBot.js';
 
@@ -290,8 +291,9 @@ function getPublicCloudBadge() {
 }
 
 router.get('/health', (_req, res) => {
-  // Self-heal Discord Bot automatically on every UptimeRobot 5-min health ping!
+  // Self-heal local Bot OR auto-wake separate Frankfurt Bot Worker on every UptimeRobot 5-min ping!
   ensureDiscordDutyBotHealthy();
+  pingExternalBotWorkerIfNeeded();
   const bot = getDiscordBotStatus();
   res.json({
     ok: true,
