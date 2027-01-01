@@ -135,6 +135,7 @@ import {
 import {
   ensureDiscordDutyBotHealthy,
   getDiscordBotStatus,
+  getDiscordBotStatusAsync,
   parseDutyCommandDeterministic,
   startOrSyncDiscordDutyBot,
 } from '../services/discordDutyBot.js';
@@ -1076,14 +1077,15 @@ router.get('/admin/discord-bot', requireAdmin, async (req, res) => {
       error: 'Chỉ quản trị gốc (/admin) mới có quyền cấu hình Discord Bot AI.',
     });
   }
-  const [cfg, rolesStore] = await Promise.all([
+  const [cfg, rolesStore, status] = await Promise.all([
     getDiscordBotConfig(req.query.refresh === '1'),
     getRolesStore(false),
+    getDiscordBotStatusAsync(),
   ]);
   res.json({
     ok: true,
     config: toPublicDiscordBotConfig(cfg),
-    status: getDiscordBotStatus(),
+    status,
     linkedChannels: buildLinkedBotChannelsList(rolesStore.roles),
   });
 });

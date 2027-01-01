@@ -5521,7 +5521,7 @@ export function AdminPage() {
                       onClick={() => setBotMode('free_chat')}
                       className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
                         botMode === 'free_chat'
-                          ? 'bg-[#EEF2FF] border-[#5865F2] ring-2 ring-[#5865F2]/20'
+                          ? 'bg-[#5865F2]/15 border-[#5865F2] ring-2 ring-[#5865F2]/25'
                           : 'bg-[#F8FBFF] border-[#DCE6F5] hover:bg-white'
                       }`}
                     >
@@ -5538,7 +5538,7 @@ export function AdminPage() {
                       onClick={() => setBotMode('prefix_only')}
                       className={`text-left p-3.5 rounded-2xl border transition cursor-pointer ${
                         botMode === 'prefix_only'
-                          ? 'bg-[#EEF2FF] border-[#5865F2] ring-2 ring-[#5865F2]/20'
+                          ? 'bg-[#5865F2]/15 border-[#5865F2] ring-2 ring-[#5865F2]/25'
                           : 'bg-[#F8FBFF] border-[#DCE6F5] hover:bg-white'
                       }`}
                     >

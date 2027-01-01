@@ -16,6 +16,7 @@ import {
 } from 'discord.js';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { getDiscordBotConfig, sanitizeDiscordChannelId } from '../data/discordBotConfig.js';
+import { getSupabaseClient, syncSettingToSupabase } from '../data/supabaseStorage.js';
 import { getRolesStore } from '../data/roles.js';
 import {
   DUTY_SHIFT_SLOTS,
@@ -1831,6 +1832,71 @@ let botState = {
   lastEventSummary: '',
 };
 
+let lastRuntimeSyncAt = 0;
+function publishBotRuntimeToCloud(force = false) {
+  if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') return;
+  const now = Date.now();
+  if (!force && now - lastRuntimeSyncAt < 30 * 1000) return;
+  lastRuntimeSyncAt = now;
+  const payload = {
+    status: botState.status,
+    botTag: botState.botTag,
+    botId: botState.botId,
+    guildCount: discordClient?.isReady() ? discordClient.guilds.cache.size : botState.guildCount,
+    lastError: botState.lastError,
+    connectedAt: botState.connectedAt,
+    messagesHandled: botState.messagesHandled,
+    lastEventSummary: botState.lastEventSummary,
+    heartbeatAt: new Date().toISOString(),
+  };
+  syncSettingToSupabase('discord_bot_runtime', payload).catch(() => {});
+}
+
+export async function getDiscordBotStatusAsync() {
+  if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') {
+    const client = getSupabaseClient();
+    if (client) {
+      try {
+        const { data } = await client
+          .from('ems_settings')
+          .select('value')
+          .eq('key', 'discord_bot_runtime')
+          .maybeSingle();
+        if (data?.value && typeof data.value === 'object') {
+          const v = data.value;
+          const ageMs = v.heartbeatAt ? Date.now() - new Date(v.heartbeatAt).getTime() : 999999;
+          const fresh = !Number.isNaN(ageMs) && ageMs < 10 * 60 * 1000;
+          return {
+            status: fresh ? v.status || 'online' : 'stopped',
+            botTag: v.botTag ? `${v.botTag} • Bot Worker` : 'Bot Worker',
+            botId: v.botId || '',
+            guildCount: Number(v.guildCount) || 0,
+            lastError: fresh ? v.lastError || '' : '',
+            connectedAt: v.connectedAt || '',
+            messagesHandled: Number(v.messagesHandled) || 0,
+            lastEventSummary: v.lastEventSummary || '',
+            workerMode: true,
+          };
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return {
+      status: 'online',
+      botTag: 'Bot Worker riêng (Frankfurt)',
+      botId: '',
+      guildCount: 0,
+      lastError: '',
+      connectedAt: '',
+      messagesHandled: 0,
+      lastEventSummary: '',
+      workerMode: true,
+    };
+  }
+  return getDiscordBotStatus();
+}
+
 export function getDiscordBotStatus() {
   return {
     ...botState,
@@ -2117,8 +2183,8 @@ async function handleIncomingDiscordMessage(message) {
 export async function startOrSyncDiscordDutyBot(forceCloud = false) {
   if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') {
     await stopDiscordDutyBot();
-    botState.lastError = 'Bot đang chạy ở máy chủ Bot Worker riêng (DISABLE_DISCORD_BOT=1).';
-    return getDiscordBotStatus();
+    botState.lastError = '';
+    return getDiscordBotStatusAsync();
   }
   const cfg = await getDiscordBotConfig(forceCloud);
   if (!cfg.enabled || !cfg.botToken) {
@@ -2197,6 +2263,7 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
       connectingStartedAt: 0,
     };
     console.log(`[DiscordDutyBot] Đã kết nối Online: ${botState.botTag} (${botState.guildCount} server)`);
+    publishBotRuntimeToCloud(true);
   });
 
   client.on('messageCreate', handleIncomingDiscordMessage);
@@ -2277,7 +2344,10 @@ let lastHealAttemptAt = 0;
  */
 export function ensureDiscordDutyBotHealthy() {
   if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') return;
-  if (discordClient?.isReady() && botState.status === 'online') return;
+  if (discordClient?.isReady() && botState.status === 'online') {
+    publishBotRuntimeToCloud(false);
+    return;
+  }
   const stuckConnecting =
     botState.status === 'connecting' &&
     botState.connectingStartedAt > 0 &&
