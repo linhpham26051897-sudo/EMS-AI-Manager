@@ -2022,7 +2022,6 @@ async function handleIncomingDiscordMessage(message) {
             roleId: rankRole.id,
             roleName: rankRole.name,
             argText: rest,
-            explicitDate: explicitDateFound ? dateKey : '',
           });
           await message
             .reply({
@@ -2039,7 +2038,6 @@ async function handleIncomingDiscordMessage(message) {
             roleId: rankRole.id,
             roleName: rankRole.name,
             argText: rest,
-            explicitDate: explicitDateFound ? dateKey : '',
           });
           await message
             .reply({

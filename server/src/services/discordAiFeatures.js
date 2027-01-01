@@ -171,18 +171,84 @@ function isRankEligibleForTimeRanking(chucVu) {
   return n === 'bac si' || n === 'thuc tap';
 }
 
-function resolveRankingDates(availableDates = [], mode = 'latest', explicitDate = '') {
+function inferHistoricalYear(mm, todayStr) {
+  const vnYear = Number(todayStr.slice(0, 4));
+  const vnMonth = Number(todayStr.slice(5, 7));
+  // If today is Jan-Feb 2027 and user asks for 25/12 or 30/12 without year -> clearly Dec 2026!
+  if (vnMonth <= 2 && mm >= 11) return vnYear - 1;
+  if (vnMonth >= 11 && mm <= 2) return vnYear + 1;
+  return vnYear;
+}
+
+/**
+ * Extracts either a custom date range (e.g. "25/12-31/12", "từ 25/12 đến 01/01", "25/12/2026 - 01/01/2027"),
+ * a single explicit date ("30/12", "hôm qua", "hôm nay"), or a preset range ("7ngay", "30ngay", "tatca", "latest").
+ */
+export function extractRankDateSelection(argText = '', nowMs = Date.now()) {
+  const today = getTodayVnDateStr(nowMs);
+  const raw = String(argText || '').trim();
+  const dateMatches = [];
+  const tokenRegex = /\b(\d{1,2})[\/\-](\d{1,2})(?:[\/\-](20\d{2}))?\b/g;
+  let m;
+  while ((m = tokenRegex.exec(raw)) !== null) {
+    const dd = Number(m[1]);
+    const mm = Number(m[2]);
+    if (dd < 1 || dd > 31 || mm < 1 || mm > 12) continue;
+    const yyyy = m[3] ? Number(m[3]) : inferHistoricalYear(mm, today);
+    dateMatches.push(`${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`);
+  }
+
+  if (dateMatches.length >= 2) {
+    const [a, b] = [dateMatches[0], dateMatches[1]].sort();
+    return { mode: 'custom', fromDate: a, toDate: b, explicitDate: '' };
+  }
+  if (dateMatches.length === 1) {
+    // Support "từ 25/12 đến hôm nay"
+    if (/\b(?:h[oô]m\s+nay|nay)\b/i.test(raw)) {
+      const [a, b] = [dateMatches[0], today].sort();
+      return { mode: 'custom', fromDate: a, toDate: b, explicitDate: '' };
+    }
+    if (/\b(?:h[oô]m\s+qua|qua)\b/i.test(raw)) {
+      const [a, b] = [dateMatches[0], addDaysDateStr(today, -1)].sort();
+      return { mode: 'custom', fromDate: a, toDate: b, explicitDate: '' };
+    }
+    return { mode: 'day', fromDate: '', toDate: '', explicitDate: dateMatches[0] };
+  }
+
+  if (/\b(?:h[oô]m\s+qua)\b/i.test(raw)) {
+    return { mode: 'day', fromDate: '', toDate: '', explicitDate: addDaysDateStr(today, -1) };
+  }
+  if (/\b(?:h[oô]m\s+nay)\b/i.test(raw)) {
+    return { mode: 'day', fromDate: '', toDate: '', explicitDate: today };
+  }
+
+  const low = stripAccents(raw);
+  if (/\b(?:tat\s*ca|all|tong)\b/.test(low)) return { mode: 'all', fromDate: '', toDate: '', explicitDate: '' };
+  if (/\b(?:30\s*ngay|30d|thang)\b/.test(low)) return { mode: '30d', fromDate: '', toDate: '', explicitDate: '' };
+  if (/\b(?:7\s*ngay|7d|tuan)\b/.test(low)) return { mode: '7d', fromDate: '', toDate: '', explicitDate: '' };
+  return { mode: 'latest', fromDate: '', toDate: '', explicitDate: '' };
+}
+
+function resolveRankingDates(availableDates = [], sel = { mode: 'latest' }) {
   const sortedDesc = Array.from(new Set(availableDates)).filter(Boolean).sort().reverse();
   if (sortedDesc.length === 0) return { dates: [], label: 'Chưa có dữ liệu' };
 
-  if (explicitDate) {
+  if (sel.mode === 'custom' && sel.fromDate && sel.toDate) {
+    const picked = sortedDesc.filter((d) => d >= sel.fromDate && d <= sel.toDate);
     return {
-      dates: sortedDesc.includes(explicitDate) ? [explicitDate] : [],
-      label: `Ngày ${formatDateVn(explicitDate)}`,
+      dates: picked,
+      label: `Từ ${formatDateVn(sel.fromDate)} đến ${formatDateVn(sel.toDate)}`,
     };
   }
 
-  if (mode === '7d') {
+  if (sel.explicitDate) {
+    return {
+      dates: sortedDesc.includes(sel.explicitDate) ? [sel.explicitDate] : [],
+      label: `Ngày ${formatDateVn(sel.explicitDate)}`,
+    };
+  }
+
+  if (sel.mode === '7d') {
     const latest = sortedDesc[0];
     const cutoff = addDaysDateStr(latest, -6);
     const picked = sortedDesc.filter((d) => d >= cutoff && d <= latest);
@@ -193,7 +259,7 @@ function resolveRankingDates(availableDates = [], mode = 'latest', explicitDate 
     };
   }
 
-  if (mode === '30d' || mode === 'month') {
+  if (sel.mode === '30d' || sel.mode === 'month') {
     const latest = sortedDesc[0];
     const cutoff = addDaysDateStr(latest, -29);
     const picked = sortedDesc.filter((d) => d >= cutoff && d <= latest);
@@ -204,7 +270,7 @@ function resolveRankingDates(availableDates = [], mode = 'latest', explicitDate 
     };
   }
 
-  if (mode === 'all') {
+  if (sel.mode === 'all') {
     const latest = sortedDesc[0];
     const oldest = sortedDesc[sortedDesc.length - 1];
     return {
@@ -218,14 +284,6 @@ function resolveRankingDates(availableDates = [], mode = 'latest', explicitDate 
     dates: [latest],
     label: `Ngày ${formatDateVn(latest)}`,
   };
-}
-
-function parseRankRangeMode(text = '') {
-  const low = stripAccents(text);
-  if (/\b(?:tat\s*ca|all|tong)\b/.test(low)) return 'all';
-  if (/\b(?:30\s*ngay|30d|thang)\b/.test(low)) return '30d';
-  if (/\b(?:7\s*ngay|7d|tuan)\b/.test(low)) return '7d';
-  return 'latest';
 }
 
 export async function buildPointsRankingEmbed({
@@ -242,9 +300,11 @@ export async function buildPointsRankingEmbed({
   const savedDates = Object.keys(db.days || {}).filter(
     (d) => Array.isArray(db.days[d]?.staff) && db.days[d].staff.length > 0
   );
-  const mode = explicitDate ? 'day' : parseRankRangeMode(argText);
+  const sel = explicitDate
+    ? { mode: 'day', fromDate: '', toDate: '', explicitDate }
+    : extractRankDateSelection(argText);
   const onlyDoctorIntern = /\b(?:bac\s*si|bs|thuc\s*tap|tt)\b/.test(stripAccents(argText));
-  const { dates, label } = resolveRankingDates(savedDates, mode, explicitDate);
+  const { dates, label } = resolveRankingDates(savedDates, sel);
 
   if (dates.length === 0) {
     return {
@@ -322,7 +382,7 @@ export async function buildPointsRankingEmbed({
         ...(rows.length > 25 ? [`\n*...và ${rows.length - 25} nhân sự khác trong file đính kèm*`] : []),
       ].join('\n')
     )
-    .setFooter({ text: 'Gõ !bxhdiem 7ngay • !bxhdiem 30ngay • !bxhdiem DD/MM • !bxhtime' })
+    .setFooter({ text: 'VD: !bxhdiem 25/12-31/12 • !bxhdiem từ 25/12 đến 01/01 • !bxhdiem 7ngay • !bxhtime' })
     .setTimestamp();
 
   let attachment = null;
@@ -355,8 +415,10 @@ export async function buildTimeOnlineRankingEmbed({
       Array.isArray(daysMap[d]?.entries) &&
       daysMap[d].entries.some((e) => Number(e.seconds) > 0)
   );
-  const mode = explicitDate ? 'day' : parseRankRangeMode(argText);
-  const { dates, label } = resolveRankingDates(savedDates, mode, explicitDate);
+  const sel = explicitDate
+    ? { mode: 'day', fromDate: '', toDate: '', explicitDate }
+    : extractRankDateSelection(argText);
+  const { dates, label } = resolveRankingDates(savedDates, sel);
 
   if (dates.length === 0) {
     return {
@@ -424,7 +486,7 @@ export async function buildTimeOnlineRankingEmbed({
         ...(lines.length ? lines : ['*(Chưa có Bác Sĩ / Thực Tập nào ghi nhận giờ online)*']),
       ].join('\n')
     )
-    .setFooter({ text: 'Gõ !bxhtime 7ngay • !bxhtime 30ngay • !bxhtime DD/MM • !bxhdiem' })
+    .setFooter({ text: 'VD: !bxhtime 25/12-31/12 • !bxhtime từ 25/12 đến 01/01 • !bxhtime 7ngay • !bxhdiem' })
     .setTimestamp();
 
   let attachment = null;
@@ -452,8 +514,8 @@ export function buildRankQuickMenuPayload({ roleId, roleName }) {
     .setDescription(
       [
         'Bấm nhanh các nút bên dưới hoặc gõ lệnh trực tiếp trong kênh này:',
-        '• **`!bxhdiem`** • **`!bxhdiem 7ngay`** • **`!bxhdiem 30ngay`** • **`!bxhdiem DD/MM`**',
-        '• **`!bxhtime`** • **`!bxhtime 7ngay`** • **`!bxhtime 30ngay`** • **`!bxhtime DD/MM`** *(Chỉ tính Bác Sĩ & Thực Tập)*',
+        '• **`!bxhdiem`** • **`!bxhdiem 7ngay`** • **`!bxhdiem 25/12-31/12`** • **`!bxhdiem từ 25/12 đến 01/01`**',
+        '• **`!bxhtime`** • **`!bxhtime 7ngay`** • **`!bxhtime 25/12-31/12`** • **`!bxhtime từ 25/12 đến 01/01`** *(Chỉ tính Bác Sĩ & Thực Tập)*',
       ].join('\n')
     )
     .setTimestamp();
