@@ -76,10 +76,16 @@ app.listen(PORT, HOST, () => {
     .then(() => startOrSyncDiscordDutyBot(true))
     .catch(() => {});
 
-  // Periodic self-healing + mutual keep-alive with separate Frankfurt Bot Worker every 8 minutes
+  // Periodic self-healing + mutual keep-alive with separate Frankfurt Bot Worker every 4 minutes
+  const selfHealthUrl = String(process.env.RENDER_EXTERNAL_URL || '').trim();
   const botWatchdog = setInterval(() => {
     ensureDiscordDutyBotHealthy();
     pingExternalBotWorkerIfNeeded();
-  }, 8 * 60 * 1000);
+    if (/^https:\/\//i.test(selfHealthUrl)) {
+      fetch(`${selfHealthUrl.replace(/\/+$/, '')}/api/health`, {
+        signal: AbortSignal.timeout(15000),
+      }).catch(() => {});
+    }
+  }, 4 * 60 * 1000);
   if (typeof botWatchdog.unref === 'function') botWatchdog.unref();
 });
