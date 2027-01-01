@@ -31,11 +31,13 @@ import { matchTargetName } from './geminiService.js';
 import {
   buildFullSummaryReport,
   buildPointsChannelHelpEmbed,
-  buildPointsExcelExport,
+  buildPointsCheckEmbed,
+  buildPointsCsvExport,
   buildPointsRankingEmbed,
   buildRankQuickMenuPayload,
   buildTimeChannelHelpEmbed,
-  buildTimeOnlineExcelExport,
+  buildTimeCheckEmbed,
+  buildTimeCsvExport,
   buildTimeOnlineRankingEmbed,
   generateDutyFormExport,
   handleDiscordScanCommand,
@@ -2097,10 +2099,12 @@ async function handleIncomingDiscordMessage(message) {
     }
 
     // 2A. DEDICATED POINTS CHECK CHANNEL (#điểm — discordPointsChannelId)
-    //     Clean Embed by default (!diem / !bxhdiem). Excel .xlsx ONLY when explicitly requested (!excel / !xuatexcel / !diem ... excel)!
+    //     !diem / !kt / !check = Exact Excel STT order (NO top sort, NO auto CSV!).
+    //     !csv / !excel / !xuatcsv / !xuatexcel = On-demand CSV in exact Excel STT order for instant copy!
+    //     !bxhdiem / !topdiem = Optional Top high->low ranking.
     if (pointsRole) {
       const ptsCmd = strippedMention.match(
-        /^([!\/])(bxhdiem|topdiem|diem|xuatexcel|exceldiem|excel|xuatfile|bxh|top|help|huongdan|hd)\b([\s\S]*)$/i
+        /^([!\/])(bxhdiem|topdiem|diem|kiemtra|check|kt|xuatcsv|xuatexcel|csvdiem|exceldiem|csv|excel|xuatfile|bxh|top|help|huongdan|hd)\b([\s\S]*)$/i
       );
       if (ptsCmd) {
         const kw = ptsCmd[2].toLowerCase();
@@ -2109,7 +2113,7 @@ async function handleIncomingDiscordMessage(message) {
         botState.lastEventSummary = `${pointsRole.name} • ${authorDisplayName}: !${kw}`;
 
         if (kw === 'help' || kw === 'huongdan' || kw === 'hd' || kw === 'bxh' || kw === 'top') {
-          await message.react('🏆').catch(() => {});
+          await message.react('📋').catch(() => {});
           await message
             .reply({
               embeds: [buildPointsChannelHelpEmbed({ roleName: pointsRole.name })],
@@ -2118,9 +2122,17 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'xuatexcel' || kw === 'exceldiem' || kw === 'excel' || kw === 'xuatfile') {
+        if (
+          kw === 'xuatcsv' ||
+          kw === 'xuatexcel' ||
+          kw === 'csvdiem' ||
+          kw === 'exceldiem' ||
+          kw === 'csv' ||
+          kw === 'excel' ||
+          kw === 'xuatfile'
+        ) {
           await message.react('📥').catch(() => {});
-          const report = await buildPointsExcelExport({
+          const report = await buildPointsCsvExport({
             roleId: pointsRole.id,
             roleName: pointsRole.name,
             argText: rest,
@@ -2134,14 +2146,32 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
-          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
-          await message.react(explicitExcel ? '📥' : '🏆').catch(() => {});
+        if (kw === 'diem' || kw === 'kiemtra' || kw === 'check' || kw === 'kt') {
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '📋').catch(() => {});
+          const report = await buildPointsCheckEmbed({
+            roleId: pointsRole.id,
+            roleName: pointsRole.name,
+            argText: rest,
+            includeCsv: explicitCsv,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhdiem' || kw === 'topdiem') {
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '🏆').catch(() => {});
           const report = await buildPointsRankingEmbed({
             roleId: pointsRole.id,
             roleName: pointsRole.name,
             argText: rest,
-            includeExcel: explicitExcel,
+            includeExcel: explicitCsv,
           });
           await message
             .reply({
@@ -2156,12 +2186,13 @@ async function handleIncomingDiscordMessage(message) {
     }
 
     // 2B. DEDICATED TIME ONLINE CHECK CHANNEL (#top-online — discordRankChannelId)
-    //     Clean Embed by default (!time / !bxhtime). Excel .xlsx ONLY when explicitly requested (!excel / !xuatexcel / !time ... excel)!
-    //     If discordPointsChannelId is NOT configured separately on this role, also keeps !bxhdiem / !exceldiem working cleanly.
+    //     !time / !kt / !check = Exact Excel STT order (NO top sort, NO auto CSV!).
+    //     !csv / !excel / !xuatcsv / !xuatexcel = On-demand CSV in exact Excel STT order for instant copy!
+    //     !bxhtime / !toptime = Optional Top high->low ranking (Bác Sĩ & Thực Tập).
     if (timeRole) {
       const hasSeparatePointsCh = Boolean(sanitizeDiscordChannelId(timeRole.discordPointsChannelId));
       const rankCmd = strippedMention.match(
-        /^([!\/])(bxhtime|bxhonline|toptime|time|xuatexcel|exceltime|exceldiem|excel|xuatfile|bxhdiem|topdiem|diem|bxh|top|xuatbv|formbv|xuatbar|formbar|help|huongdan|hd)\b([\s\S]*)$/i
+        /^([!\/])(bxhtime|bxhonline|toptime|time|kiemtra|check|kt|xuatcsv|xuatexcel|csvtime|exceltime|csvdiem|exceldiem|csv|excel|xuatfile|bxhdiem|topdiem|diem|bxh|top|xuatbv|formbv|xuatbar|formbar|help|huongdan|hd)\b([\s\S]*)$/i
       );
       if (rankCmd) {
         const kw = rankCmd[2].toLowerCase();
@@ -2189,9 +2220,17 @@ async function handleIncomingDiscordMessage(message) {
           }
           return;
         }
-        if (kw === 'xuatexcel' || kw === 'exceltime' || kw === 'excel' || kw === 'xuatfile') {
+        if (
+          kw === 'xuatcsv' ||
+          kw === 'xuatexcel' ||
+          kw === 'csvtime' ||
+          kw === 'exceltime' ||
+          kw === 'csv' ||
+          kw === 'excel' ||
+          kw === 'xuatfile'
+        ) {
           await message.react('📥').catch(() => {});
-          const report = await buildTimeOnlineExcelExport({
+          const report = await buildTimeCsvExport({
             roleId: timeRole.id,
             roleName: timeRole.name,
             argText: rest,
@@ -2205,18 +2244,18 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'exceldiem') {
+        if (kw === 'csvdiem' || kw === 'exceldiem') {
           if (hasSeparatePointsCh) {
             await message
               .reply({
-                content: `💡 Lệnh **Excel Điểm** đã có kênh riêng: <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> — bạn qua đó gõ **\`!excel\`** cho gọn nhé!`,
+                content: `💡 Lệnh **CSV Điểm** đã có kênh riêng: <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> — bạn qua đó gõ **\`!csv\`** cho gọn nhé!`,
                 allowedMentions: { repliedUser: false },
               })
               .catch(() => {});
             return;
           }
           await message.react('📥').catch(() => {});
-          const report = await buildPointsExcelExport({
+          const report = await buildPointsCsvExport({
             roleId: timeRole.id,
             roleName: timeRole.name,
             argText: rest,
@@ -2230,23 +2269,50 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
+        if (kw === 'diem') {
           if (hasSeparatePointsCh) {
             await message
               .reply({
-                content: `💡 Kênh này dành riêng cho **Kiểm tra Time Online**! Để xem **Điểm**, bạn qua kênh <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> gõ **\`!diem\`** nhé!`,
+                content: `💡 Kênh này dành riêng cho **Kiểm tra Time Online**! Để kiểm tra **Điểm**, bạn qua kênh <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> gõ **\`!diem\`** nhé!`,
                 allowedMentions: { repliedUser: false },
               })
               .catch(() => {});
             return;
           }
-          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
-          await message.react(explicitExcel ? '📥' : '🏆').catch(() => {});
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '📋').catch(() => {});
+          const report = await buildPointsCheckEmbed({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+            includeCsv: explicitCsv,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhdiem' || kw === 'topdiem') {
+          if (hasSeparatePointsCh) {
+            await message
+              .reply({
+                content: `💡 Kênh này dành riêng cho **Kiểm tra Time Online**! Để xem **BXH Điểm**, bạn qua kênh <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> gõ **\`!bxhdiem\`** nhé!`,
+                allowedMentions: { repliedUser: false },
+              })
+              .catch(() => {});
+            return;
+          }
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '🏆').catch(() => {});
           const report = await buildPointsRankingEmbed({
             roleId: timeRole.id,
             roleName: timeRole.name,
             argText: rest,
-            includeExcel: explicitExcel,
+            includeExcel: explicitCsv,
           });
           await message
             .reply({
@@ -2257,14 +2323,32 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'bxhtime' || kw === 'bxhonline' || kw === 'toptime' || kw === 'time') {
-          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
-          await message.react(explicitExcel ? '📥' : '⏱️').catch(() => {});
+        if (kw === 'time' || kw === 'kiemtra' || kw === 'check' || kw === 'kt') {
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '⏱️').catch(() => {});
+          const report = await buildTimeCheckEmbed({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+            includeCsv: explicitCsv,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhtime' || kw === 'bxhonline' || kw === 'toptime') {
+          const explicitCsv = /\b(?:csv|excel|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitCsv ? '📥' : '⏱️').catch(() => {});
           const report = await buildTimeOnlineRankingEmbed({
             roleId: timeRole.id,
             roleName: timeRole.name,
             argText: rest,
-            includeExcel: explicitExcel,
+            includeExcel: explicitCsv,
           });
           await message
             .reply({

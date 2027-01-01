@@ -2036,7 +2036,7 @@ export function AdminPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-sky-700 mb-1.5">
-                      ID Kênh Bot — Kiểm tra Time Online (!time / !excel)
+                      ID Kênh Bot — Kiểm tra Time Online (!time / !csv)
                     </label>
                     <input
                       type="text"
@@ -2049,7 +2049,7 @@ export function AdminPage() {
 
                   <div>
                     <label className="block text-xs font-bold text-amber-700 mb-1.5">
-                      ID Kênh Bot — Kiểm tra Điểm (!diem / !excel)
+                      ID Kênh Bot — Kiểm tra Điểm (!diem / !csv)
                     </label>
                     <input
                       type="text"
@@ -2240,7 +2240,7 @@ export function AdminPage() {
                             </div>
                             <div>
                               <label className="block text-[10px] font-bold text-sky-700 mb-1">
-                                ID Kênh Bot — Kiểm tra Time Online (!time / !excel)
+                                ID Kênh Bot — Kiểm tra Time Online (!time / !csv)
                               </label>
                               <input
                                 type="text"
@@ -2252,7 +2252,7 @@ export function AdminPage() {
                             </div>
                             <div>
                               <label className="block text-[10px] font-bold text-amber-700 mb-1">
-                                ID Kênh Bot — Kiểm tra Điểm (!diem / !excel)
+                                ID Kênh Bot — Kiểm tra Điểm (!diem / !csv)
                               </label>
                               <input
                                 type="text"
