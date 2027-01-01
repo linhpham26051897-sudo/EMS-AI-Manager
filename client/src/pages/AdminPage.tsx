@@ -290,6 +290,7 @@ export function AdminPage() {
   const [newRoleScanInputChannelId, setNewRoleScanInputChannelId] = useState('');
   const [newRoleScanResultChannelId, setNewRoleScanResultChannelId] = useState('');
   const [newRoleRankChannelId, setNewRoleRankChannelId] = useState('');
+  const [newRolePointsChannelId, setNewRolePointsChannelId] = useState('');
   const [creatingRole, setCreatingRole] = useState(false);
   const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
   const [editRoleName, setEditRoleName] = useState('');
@@ -302,6 +303,7 @@ export function AdminPage() {
   const [editRoleScanInputChannelId, setEditRoleScanInputChannelId] = useState('');
   const [editRoleScanResultChannelId, setEditRoleScanResultChannelId] = useState('');
   const [editRoleRankChannelId, setEditRoleRankChannelId] = useState('');
+  const [editRolePointsChannelId, setEditRolePointsChannelId] = useState('');
   const [busyRoleId, setBusyRoleId] = useState<string | null>(null);
 
   // Master-Only Discord Duty Bot AI states
@@ -346,6 +348,7 @@ export function AdminPage() {
       scanInputChannelId?: string;
       scanResultChannelId?: string;
       rankChannelId?: string;
+      pointsChannelId?: string;
     }[]
   >([]);
   const [botTestMsg, setBotTestMsg] = useState('Ponie Sweetie 20h-22h (vô trễ 5p)');
@@ -851,6 +854,7 @@ export function AdminPage() {
         discordScanInputChannelId: newRoleScanInputChannelId.trim(),
         discordScanResultChannelId: newRoleScanResultChannelId.trim(),
         discordRankChannelId: newRoleRankChannelId.trim(),
+        discordPointsChannelId: newRolePointsChannelId.trim(),
       });
       setNewRoleName('');
       setNewRoleDesc('');
@@ -861,6 +865,7 @@ export function AdminPage() {
       setNewRoleScanInputChannelId('');
       setNewRoleScanResultChannelId('');
       setNewRoleRankChannelId('');
+      setNewRolePointsChannelId('');
       showToast(`Đã tạo Role "${res.role.name}" thành công!`);
       await Promise.all([
         loadRoles(false),
@@ -886,6 +891,7 @@ export function AdminPage() {
     setEditRoleScanInputChannelId(role.discordScanInputChannelId || '');
     setEditRoleScanResultChannelId(role.discordScanResultChannelId || '');
     setEditRoleRankChannelId(role.discordRankChannelId || '');
+    setEditRolePointsChannelId(role.discordPointsChannelId || '');
     setRoleError(null);
   };
 
@@ -904,6 +910,7 @@ export function AdminPage() {
         discordScanInputChannelId: editRoleScanInputChannelId.trim(),
         discordScanResultChannelId: editRoleScanResultChannelId.trim(),
         discordRankChannelId: editRoleRankChannelId.trim(),
+        discordPointsChannelId: editRolePointsChannelId.trim(),
       });
       setEditingRoleId(null);
       showToast('Đã cập nhật thông tin Role!');
@@ -2028,15 +2035,28 @@ export function AdminPage() {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-bold text-violet-700 mb-1.5">
-                      ID Kênh Bot — Lệnh BXH Điểm &amp; BXH Time Online (!bxhdiem / !bxhtime)
+                    <label className="block text-xs font-bold text-sky-700 mb-1.5">
+                      ID Kênh Bot — Kiểm tra Time Online (!time / !excel)
                     </label>
                     <input
                       type="text"
                       value={newRoleRankChannelId}
                       onChange={(e) => setNewRoleRankChannelId(e.target.value)}
-                      placeholder="Kênh riêng gõ lệnh !bxh / !bxhdiem / !bxhtime..."
-                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-violet-500 outline-none text-xs font-mono"
+                      placeholder="Kênh riêng kiểm tra Time Online (#top-online)..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-sky-500 outline-none text-xs font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-amber-700 mb-1.5">
+                      ID Kênh Bot — Kiểm tra Điểm (!diem / !excel)
+                    </label>
+                    <input
+                      type="text"
+                      value={newRolePointsChannelId}
+                      onChange={(e) => setNewRolePointsChannelId(e.target.value)}
+                      placeholder="Kênh riêng kiểm tra Điểm (#điểm)..."
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#CBD8EC] bg-[#F8FBFF] focus:bg-white focus:border-amber-500 outline-none text-xs font-mono"
                     />
                   </div>
 
@@ -2219,15 +2239,27 @@ export function AdminPage() {
                               />
                             </div>
                             <div>
-                              <label className="block text-[10px] font-bold text-violet-700 mb-1">
-                                ID Kênh Bot — Lệnh BXH Điểm &amp; Time Online (!bxhdiem / !bxhtime)
+                              <label className="block text-[10px] font-bold text-sky-700 mb-1">
+                                ID Kênh Bot — Kiểm tra Time Online (!time / !excel)
                               </label>
                               <input
                                 type="text"
                                 value={editRoleRankChannelId}
                                 onChange={(e) => setEditRoleRankChannelId(e.target.value)}
-                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-violet-500"
-                                placeholder="Kênh riêng gõ lệnh !bxh / !bxhdiem / !bxhtime..."
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-sky-500"
+                                placeholder="Kênh riêng kiểm tra Time Online (#top-online)..."
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-bold text-amber-700 mb-1">
+                                ID Kênh Bot — Kiểm tra Điểm (!diem / !excel)
+                              </label>
+                              <input
+                                type="text"
+                                value={editRolePointsChannelId}
+                                onChange={(e) => setEditRolePointsChannelId(e.target.value)}
+                                className="w-full px-3 py-2 rounded-xl border border-[#CBD8EC] text-xs font-mono text-[#334155] outline-none focus:border-amber-500"
+                                placeholder="Kênh riêng kiểm tra Điểm (#điểm)..."
                               />
                             </div>
                             <div className="flex flex-wrap gap-1.5">
@@ -2327,10 +2359,18 @@ export function AdminPage() {
                                     )}
                                     {(role.discordRankChannelId || role.hasDiscordRankChannel) && (
                                       <span
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-50 border border-violet-200 text-violet-700 text-[10px] font-extrabold"
-                                        title={`Kênh BXH Điểm & Time Online: ${role.discordRankChannelId}`}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-700 text-[10px] font-extrabold"
+                                        title={`Kênh Kiểm tra Time Online: ${role.discordRankChannelId}`}
                                       >
-                                        <Bot className="w-2.5 h-2.5" /> Kênh BXH
+                                        <Bot className="w-2.5 h-2.5" /> Kênh Time
+                                      </span>
+                                    )}
+                                    {(role.discordPointsChannelId || role.hasDiscordPointsChannel) && (
+                                      <span
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-extrabold"
+                                        title={`Kênh Kiểm tra Điểm: ${role.discordPointsChannelId}`}
+                                      >
+                                        <Bot className="w-2.5 h-2.5" /> Kênh Điểm
                                       </span>
                                     )}
                                   </div>
@@ -5668,8 +5708,13 @@ export function AdminPage() {
                               </span>
                             )}
                             {ch.rankChannelId && (
-                              <span className="text-violet-700 bg-violet-50 px-2 py-0.5 rounded-md">
-                                Kênh BXH: #{ch.rankChannelId}
+                              <span className="text-sky-700 bg-sky-50 px-2 py-0.5 rounded-md">
+                                Kênh Time: #{ch.rankChannelId}
+                              </span>
+                            )}
+                            {ch.pointsChannelId && (
+                              <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md">
+                                Kênh Điểm: #{ch.pointsChannelId}
                               </span>
                             )}
                           </div>

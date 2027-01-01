@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import XLSX from 'xlsx';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -286,9 +287,32 @@ function resolveRankingDates(availableDates = [], sel = { mode: 'latest' }) {
   };
 }
 
-export async function buildPointsRankingEmbed({
+function sanitizeFileSlug(str = '') {
+  return stripAccents(str)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'EMS';
+}
+
+function buildDateRangeFileSlug(dates = []) {
+  if (!Array.isArray(dates) || dates.length === 0) return getTodayVnDateStr();
+  const sorted = [...dates].sort();
+  if (sorted.length === 1) return sorted[0];
+  return `${sorted[0]}_den_${sorted[sorted.length - 1]}`;
+}
+
+function buildStyledXlsxBuffer(sheetName, aoaRows, colWidths = []) {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet(aoaRows);
+  if (colWidths.length > 0) {
+    ws['!cols'] = colWidths.map((wch) => ({ wch }));
+  }
+  XLSX.utils.book_append_sheet(wb, ws, String(sheetName || 'Sheet1').slice(0, 31));
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
+async function computePointsRankingData({
   roleId,
-  roleName,
   argText = '',
   explicitDate = '',
 }) {
@@ -307,17 +331,9 @@ export async function buildPointsRankingEmbed({
   const { dates, label } = resolveRankingDates(savedDates, sel);
 
   if (dates.length === 0) {
-    return {
-      embed: new EmbedBuilder()
-        .setColor(0xf59e0b)
-        .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM • ${roleName}`)
-        .setDescription(`⚠️ Chưa có dữ liệu Hiệu suất cho **${label}**.\nHãy quét video bằng lệnh \`!quet\` hoặc trên Web trước nhé!`)
-        .setTimestamp(),
-      attachment: null,
-    };
+    return { dates: [], label, rows: [], totalPoints: 0, onlyDoctorIntern };
   }
 
-  // Build profile lookup for Mã hiệu & Chức vụ
   const profiles = ondutyStore?.profiles || {};
   const acc = new Map();
   for (const d of dates) {
@@ -356,6 +372,37 @@ export async function buildPointsRankingEmbed({
     rows = rows.filter((r) => isRankEligibleForTimeRanking(r.chucVu));
   }
   rows.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu || b.vienPhi - a.vienPhi);
+  const totalPoints = rows.reduce((s, r) => s + r.diem, 0);
+
+  return { dates, label, rows, totalPoints, onlyDoctorIntern };
+}
+
+export async function buildPointsRankingEmbed({
+  roleId,
+  roleName,
+  argText = '',
+  explicitDate = '',
+  includeExcel = false,
+}) {
+  const { dates, label, rows, totalPoints, onlyDoctorIntern } = await computePointsRankingData({
+    roleId,
+    argText,
+    explicitDate,
+  });
+
+  if (dates.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setAuthor({ name: `KIỂM TRA ĐIỂM • ${roleName.toUpperCase()}` })
+        .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM • ${label}`)
+        .setDescription(
+          `⚠️ Chưa có dữ liệu Hiệu suất cho **${label}**.\nHãy quét video bằng lệnh \`!quet\` hoặc trên Web trước nhé!`
+        )
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
 
   const medals = ['🥇', '🥈', '🥉'];
   const lines = rows.slice(0, 35).map((r, i) => {
@@ -366,28 +413,141 @@ export async function buildPointsRankingEmbed({
     return `${badge} **${r.hoTen}**${metaStr} — **${formatInt(r.diem)} điểm**${daysHint}`;
   });
 
-  const totalPoints = rows.reduce((s, r) => s + r.diem, 0);
+  let attachment = null;
+  if (includeExcel && rows.length > 0) {
+    const totalCuu = rows.reduce((s, r) => s + r.caCuu, 0);
+    const totalBang = rows.reduce((s, r) => s + r.caBang, 0);
+    const total911 = rows.reduce((s, r) => s + r.cuoc911, 0);
+    const totalVp = rows.reduce((s, r) => s + r.vienPhi, 0);
+    const aoa = [
+      [`BẢNG XẾP HẠNG ĐIỂM EMS • ${roleName.toUpperCase()}`],
+      [`Phạm vi: ${label} (${dates.length} ngày có dữ liệu) • Tổng: ${rows.length} nhân sự`],
+      [],
+      ['Hạng', 'Mã hiệu', 'Họ và tên', 'Chức vụ', 'Tổng điểm', 'Ca cứu', 'Băng gạc', 'Cuộc gọi 911', 'Viện phí ($)', 'Số ngày'],
+      ...rows.map((r, i) => [
+        i + 1,
+        r.maHieu || '',
+        r.hoTen,
+        r.chucVu || '',
+        r.diem,
+        r.caCuu,
+        r.caBang,
+        r.cuoc911,
+        r.vienPhi,
+        r.activeDays,
+      ]),
+      [],
+      ['', '', 'TỔNG CỘNG', `${rows.length} nhân sự`, totalPoints, totalCuu, totalBang, total911, totalVp, dates.length],
+    ];
+    const buf = buildStyledXlsxBuffer('BXH Diem', aoa, [8, 13, 24, 15, 13, 11, 11, 14, 16, 10]);
+    const fileName = `BXH-Diem-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.xlsx`;
+    attachment = new AttachmentBuilder(buf, { name: fileName });
+  }
 
   const embed = new EmbedBuilder()
     .setColor(0xf59e0b)
-    .setAuthor({ name: `EMS AI • ${roleName.toUpperCase()}` })
+    .setAuthor({ name: `KIỂM TRA ĐIỂM • ${roleName.toUpperCase()}` })
     .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM • ${label}`)
     .setDescription(
       [
-        `👥 Có điểm: **${rows.length} nhân sự** • Tổng điểm: **${formatInt(totalPoints)} điểm**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
+        `👥 Có điểm: **${rows.length} nhân sự** • ⭐ Tổng điểm: **${formatInt(totalPoints)} điểm**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
         '',
         ...(lines.length ? lines : ['*(Chưa có nhân sự nào có điểm trong khoảng thời gian này)*']),
       ].join('\n')
     )
-    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
+    .setFooter({
+      text: includeExcel
+        ? `Đã đính kèm file Excel (.xlsx) • Hệ thống EMS AI • ${roleName}`
+        : `Hệ thống EMS AI • ${roleName} • Gõ !excel khi cần xuất file Excel`,
+    })
     .setTimestamp();
 
-  return { embed, attachment: null };
+  return { embed, attachment };
 }
 
-export async function buildTimeOnlineRankingEmbed({
+export async function buildPointsExcelExport({
   roleId,
   roleName,
+  argText = '',
+  explicitDate = '',
+}) {
+  const { dates, label, rows, totalPoints, onlyDoctorIntern } = await computePointsRankingData({
+    roleId,
+    argText,
+    explicitDate,
+  });
+
+  if (dates.length === 0 || rows.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0xf59e0b)
+        .setAuthor({ name: `XUẤT EXCEL ĐIỂM • ${roleName.toUpperCase()}` })
+        .setTitle(`📊 Không có dữ liệu để xuất Excel`)
+        .setDescription(
+          `⚠️ Chưa có dữ liệu điểm nào cho **${label}**.\nThử lại với khoảng ngày khác (VD: \`!excel 28/12-3/1\` hoặc \`!excel 7ngay\`).`
+        )
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
+
+  const totalCuu = rows.reduce((s, r) => s + r.caCuu, 0);
+  const totalBang = rows.reduce((s, r) => s + r.caBang, 0);
+  const total911 = rows.reduce((s, r) => s + r.cuoc911, 0);
+  const totalVp = rows.reduce((s, r) => s + r.vienPhi, 0);
+
+  const aoa = [
+    [`BẢNG XẾP HẠNG ĐIỂM EMS • ${roleName.toUpperCase()}`],
+    [`Phạm vi: ${label} (${dates.length} ngày có dữ liệu) • Tổng: ${rows.length} nhân sự`],
+    [],
+    ['Hạng', 'Mã hiệu', 'Họ và tên', 'Chức vụ', 'Tổng điểm', 'Ca cứu', 'Băng gạc', 'Cuộc gọi 911', 'Viện phí ($)', 'Số ngày'],
+    ...rows.map((r, i) => [
+      i + 1,
+      r.maHieu || '',
+      r.hoTen,
+      r.chucVu || '',
+      r.diem,
+      r.caCuu,
+      r.caBang,
+      r.cuoc911,
+      r.vienPhi,
+      r.activeDays,
+    ]),
+    [],
+    ['', '', 'TỔNG CỘNG', `${rows.length} nhân sự`, totalPoints, totalCuu, totalBang, total911, totalVp, dates.length],
+  ];
+
+  const buf = buildStyledXlsxBuffer('BXH Diem', aoa, [8, 13, 24, 15, 13, 11, 11, 14, 16, 10]);
+  const fileName = `BXH-Diem-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.xlsx`;
+  const attachment = new AttachmentBuilder(buf, { name: fileName });
+
+  const top3 = rows.slice(0, 3);
+  const medals = ['🥇', '🥈', '🥉'];
+  const embed = new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setAuthor({ name: `XUẤT EXCEL ĐIỂM • ${roleName.toUpperCase()}` })
+    .setTitle(`📥 FILE EXCEL BXH ĐIỂM • ${label}`)
+    .setDescription(
+      [
+        `✅ Đã tạo file **\`${fileName}\`** chuẩn Excel (.xlsx)`,
+        `👥 Nhân sự: **${rows.length}** • 📅 **${dates.length} ngày** • ⭐ Tổng điểm: **${formatInt(totalPoints)} điểm**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
+        ...(top3.length
+          ? [
+              '',
+              '**Top 3 dẫn đầu:**',
+              ...top3.map((r, i) => `${medals[i]} **${r.hoTen}** — **${formatInt(r.diem)} điểm**`),
+            ]
+          : []),
+      ].join('\n')
+    )
+    .setFooter({ text: `Tải file .xlsx đính kèm bên dưới • Hệ thống EMS AI` })
+    .setTimestamp();
+
+  return { embed, attachment };
+}
+
+async function computeTimeOnlineRankingData({
+  roleId,
   argText = '',
   explicitDate = '',
 }) {
@@ -404,20 +564,10 @@ export async function buildTimeOnlineRankingEmbed({
   const { dates, label } = resolveRankingDates(savedDates, sel);
 
   if (dates.length === 0) {
-    return {
-      embed: new EmbedBuilder()
-        .setColor(0x0ea5e9)
-        .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${roleName}`)
-        .setDescription(
-          `⚠️ Chưa có dữ liệu Time Online (Phút hôm nay) cho **${label}**.\nHãy quét video có cột **Phút hôm nay** bằng lệnh \`!quet\` hoặc trên Web trước nhé!`
-        )
-        .setTimestamp(),
-      attachment: null,
-    };
+    return { dates: [], label, rows: [], totalSecs: 0 };
   }
 
   const acc = new Map();
-  const excludedSet = new Set();
   for (const d of dates) {
     for (const e of daysMap[d]?.entries || []) {
       const name = String(e?.hoTen || '').trim();
@@ -426,7 +576,6 @@ export async function buildTimeOnlineRankingEmbed({
       const chucVu = String(e?.chucVu || ondutyStore.profiles?.[k]?.chucVu || '').trim();
       // STRICT WEB RULE: ONLY rank Bác Sĩ & Thực Tập!
       if (!isRankEligibleForTimeRanking(chucVu)) {
-        excludedSet.add(k);
         continue;
       }
       const cur = acc.get(k) || {
@@ -446,6 +595,37 @@ export async function buildTimeOnlineRankingEmbed({
   const rows = Array.from(acc.values())
     .filter((r) => r.totalSeconds > 0)
     .sort((a, b) => b.totalSeconds - a.totalSeconds);
+  const totalSecs = rows.reduce((s, r) => s + r.totalSeconds, 0);
+
+  return { dates, label, rows, totalSecs };
+}
+
+export async function buildTimeOnlineRankingEmbed({
+  roleId,
+  roleName,
+  argText = '',
+  explicitDate = '',
+  includeExcel = false,
+}) {
+  const { dates, label, rows, totalSecs } = await computeTimeOnlineRankingData({
+    roleId,
+    argText,
+    explicitDate,
+  });
+
+  if (dates.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0x0ea5e9)
+        .setAuthor({ name: `KIỂM TRA TIME ONLINE • ${roleName.toUpperCase()}` })
+        .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${label}`)
+        .setDescription(
+          `⚠️ Chưa có dữ liệu Time Online (Phút hôm nay) cho **${label}**.\nHãy quét video có cột **Phút hôm nay** bằng lệnh \`!quet\` hoặc trên Web trước nhé!`
+        )
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
 
   const medals = ['🥇', '🥈', '🥉'];
   const lines = rows.slice(0, 35).map((r, i) => {
@@ -456,23 +636,168 @@ export async function buildTimeOnlineRankingEmbed({
     return `${badge} **${r.hoTen}**${metaStr} — **${formatSecondsToHms(r.totalSeconds, false)}**${daysHint}`;
   });
 
-  const totalSecs = rows.reduce((s, r) => s + r.totalSeconds, 0);
+  let attachment = null;
+  if (includeExcel && rows.length > 0) {
+    const aoa = [
+      [`BẢNG XẾP HẠNG TIME ONLINE (GIỜ ONDUTY) • ${roleName.toUpperCase()}`],
+      [`Phạm vi: ${label} (${dates.length} ngày có dữ liệu) • Chỉ tính Bác Sĩ & Thực Tập`],
+      [],
+      ['Hạng', 'Mã hiệu', 'Họ và tên', 'Chức vụ', 'Tổng giờ (HH:MM:SS)', 'Tổng phút', 'Số ngày online'],
+      ...rows.map((r, i) => [
+        i + 1,
+        r.maHieu || '',
+        r.hoTen,
+        r.chucVu || '',
+        formatSecondsToHms(r.totalSeconds, false),
+        Math.round(r.totalSeconds / 60),
+        r.activeDays,
+      ]),
+      [],
+      ['', '', 'TỔNG CỘNG', `${rows.length} nhân sự`, formatSecondsToHms(totalSecs, false), Math.round(totalSecs / 60), dates.length],
+    ];
+    const buf = buildStyledXlsxBuffer('BXH Time Online', aoa, [8, 13, 24, 15, 22, 13, 16]);
+    const fileName = `BXH-Time-Online-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.xlsx`;
+    attachment = new AttachmentBuilder(buf, { name: fileName });
+  }
 
   const embed = new EmbedBuilder()
     .setColor(0x0ea5e9)
-    .setAuthor({ name: `EMS AI • ${roleName.toUpperCase()}` })
+    .setAuthor({ name: `KIỂM TRA TIME ONLINE • ${roleName.toUpperCase()}` })
     .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${label}`)
     .setDescription(
       [
-        `👥 Có giờ onduty: **${rows.length} nhân sự** • Tổng: **${formatSecondsToHms(totalSecs, false)}** *(Chỉ Bác Sĩ & Thực Tập)*`,
+        `👥 Có giờ onduty: **${rows.length} nhân sự** • ⏱️ Tổng: **${formatSecondsToHms(totalSecs, false)}** *(Chỉ Bác Sĩ & Thực Tập)*`,
         '',
         ...(lines.length ? lines : ['*(Chưa có Bác Sĩ / Thực Tập nào ghi nhận giờ online)*']),
       ].join('\n')
     )
-    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
+    .setFooter({
+      text: includeExcel
+        ? `Đã đính kèm file Excel (.xlsx) • Hệ thống EMS AI • ${roleName}`
+        : `Hệ thống EMS AI • ${roleName} • Gõ !excel khi cần xuất file Excel`,
+    })
     .setTimestamp();
 
-  return { embed, attachment: null };
+  return { embed, attachment };
+}
+
+export async function buildTimeOnlineExcelExport({
+  roleId,
+  roleName,
+  argText = '',
+  explicitDate = '',
+}) {
+  const { dates, label, rows, totalSecs } = await computeTimeOnlineRankingData({
+    roleId,
+    argText,
+    explicitDate,
+  });
+
+  if (dates.length === 0 || rows.length === 0) {
+    return {
+      embed: new EmbedBuilder()
+        .setColor(0x0ea5e9)
+        .setAuthor({ name: `XUẤT EXCEL TIME ONLINE • ${roleName.toUpperCase()}` })
+        .setTitle(`📊 Không có dữ liệu để xuất Excel`)
+        .setDescription(
+          `⚠️ Chưa có dữ liệu Time Online nào cho **${label}**.\nThử lại với khoảng ngày khác (VD: \`!excel 28/12-3/1\` hoặc \`!excel 7ngay\`).`
+        )
+        .setTimestamp(),
+      attachment: null,
+    };
+  }
+
+  const aoa = [
+    [`BẢNG XẾP HẠNG TIME ONLINE (GIỜ ONDUTY) • ${roleName.toUpperCase()}`],
+    [`Phạm vi: ${label} (${dates.length} ngày có dữ liệu) • Chỉ tính Bác Sĩ & Thực Tập`],
+    [],
+    ['Hạng', 'Mã hiệu', 'Họ và tên', 'Chức vụ', 'Tổng giờ (HH:MM:SS)', 'Tổng phút', 'Số ngày online'],
+    ...rows.map((r, i) => [
+      i + 1,
+      r.maHieu || '',
+      r.hoTen,
+      r.chucVu || '',
+      formatSecondsToHms(r.totalSeconds, false),
+      Math.round(r.totalSeconds / 60),
+      r.activeDays,
+    ]),
+    [],
+    ['', '', 'TỔNG CỘNG', `${rows.length} nhân sự`, formatSecondsToHms(totalSecs, false), Math.round(totalSecs / 60), dates.length],
+  ];
+
+  const buf = buildStyledXlsxBuffer('BXH Time Online', aoa, [8, 13, 24, 15, 22, 13, 16]);
+  const fileName = `BXH-Time-Online-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.xlsx`;
+  const attachment = new AttachmentBuilder(buf, { name: fileName });
+
+  const top3 = rows.slice(0, 3);
+  const medals = ['🥇', '🥈', '🥉'];
+  const embed = new EmbedBuilder()
+    .setColor(0x0ea5e9)
+    .setAuthor({ name: `XUẤT EXCEL TIME ONLINE • ${roleName.toUpperCase()}` })
+    .setTitle(`📥 FILE EXCEL BXH TIME ONLINE • ${label}`)
+    .setDescription(
+      [
+        `✅ Đã tạo file **\`${fileName}\`** chuẩn Excel (.xlsx)`,
+        `👥 Bác Sĩ & Thực Tập: **${rows.length} nhân sự** • 📅 **${dates.length} ngày** • ⏱️ Tổng: **${formatSecondsToHms(totalSecs, false)}**`,
+        ...(top3.length
+          ? [
+              '',
+              '**Top 3 dẫn đầu:**',
+              ...top3.map(
+                (r, i) => `${medals[i]} **${r.hoTen}** — **${formatSecondsToHms(r.totalSeconds, false)}**`
+              ),
+            ]
+          : []),
+      ].join('\n')
+    )
+    .setFooter({ text: `Tải file .xlsx đính kèm bên dưới • Hệ thống EMS AI` })
+    .setTimestamp();
+
+  return { embed, attachment };
+}
+
+export function buildTimeChannelHelpEmbed({ roleName }) {
+  return new EmbedBuilder()
+    .setColor(0x0ea5e9)
+    .setAuthor({ name: `KÊNH KIỂM TRA TIME ONLINE • ${roleName.toUpperCase()}` })
+    .setTitle('⏱️ HƯỚNG DẪN LỆNH KIỂM TRA TIME ONLINE')
+    .setDescription(
+      [
+        '**1. Xem bảng xếp hạng Time Online** *(Chỉ tính Bác Sĩ & Thực Tập — không tự đính file)*:',
+        '• **`!time`** — Xem ngày mới nhất',
+        '• **`!time 31/12`** — Xem đúng 1 ngày',
+        '• **`!time 28/12-3/1`** hoặc **`!time từ 25/12 đến 01/01`** — Cộng dồn theo khoảng ngày',
+        '• **`!time 7ngay`** • **`!time 30ngay`** • **`!time tatca`**',
+        '',
+        '**2. Xuất file Excel (.xlsx)** *(Chỉ xuất khi bạn gõ lệnh)*:',
+        '• **`!excel`** — Xuất Excel ngày mới nhất',
+        '• **`!excel 28/12-3/1`** • **`!excel 7ngay`** • **`!excel tatca`**',
+      ].join('\n')
+    )
+    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
+    .setTimestamp();
+}
+
+export function buildPointsChannelHelpEmbed({ roleName }) {
+  return new EmbedBuilder()
+    .setColor(0xf59e0b)
+    .setAuthor({ name: `KÊNH KIỂM TRA ĐIỂM • ${roleName.toUpperCase()}` })
+    .setTitle('🏆 HƯỚNG DẪN LỆNH KIỂM TRA ĐIỂM')
+    .setDescription(
+      [
+        '**1. Xem bảng xếp hạng Điểm** *(Ưu tiên Điểm — không tự đính file)*:',
+        '• **`!diem`** — Xem ngày mới nhất',
+        '• **`!diem 31/12`** — Xem đúng 1 ngày',
+        '• **`!diem 28/12-3/1`** hoặc **`!diem từ 25/12 đến 01/01`** — Cộng dồn theo khoảng ngày',
+        '• **`!diem 7ngay`** • **`!diem 30ngay`** • **`!diem tatca`**',
+        '',
+        '**2. Xuất file Excel (.xlsx)** *(Chỉ xuất khi bạn gõ lệnh)*:',
+        '• **`!excel`** — Xuất Excel ngày mới nhất',
+        '• **`!excel 28/12-3/1`** • **`!excel 7ngay`** • **`!excel tatca`**',
+      ].join('\n')
+    )
+    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
+    .setTimestamp();
 }
 
 export function buildRankQuickMenuPayload({ roleId, roleName }) {
@@ -696,16 +1021,31 @@ export async function buildFullSummaryReport({ roleId, roleName, argText = '' })
 
   const files = [];
   if (wantExcelFile && orderedList.length > 0) {
-    const csvLines = [
-      '\uFEFFSTT,MaHieu,HoTen,ChucVu,CaCuu,BangGac,VienPhi,Cuoc911,Diem,TimeOnline,SoNgay',
-      ...orderedList.map(
-        (r, i) =>
-          `${i + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}",${r.caCuu},${r.caBang},${r.vienPhi},${r.cuoc911},${r.diem},"${r.totalSeconds > 0 ? formatSecondsToHms(r.totalSeconds, false) : 'x'}",${r.activeDays}`
-      ),
+    const aoa = [
+      [`BÁO CÁO TỔNG HỢP FULL EMS • ${roleName.toUpperCase()}`],
+      [`Phạm vi: ${label} (${dates.length} ngày có dữ liệu) • Tổng: ${orderedList.length} nhân sự`],
+      [],
+      ['STT', 'Mã hiệu', 'Họ và tên', 'Chức vụ', 'Ca cứu', 'Băng gạc', 'Viện phí ($)', 'Cuộc gọi 911', 'Điểm', 'Time Online', 'Số ngày'],
+      ...orderedList.map((r, i) => [
+        i + 1,
+        r.maHieu || '',
+        r.hoTen,
+        r.chucVu || '',
+        r.caCuu,
+        r.caBang,
+        r.vienPhi,
+        r.cuoc911,
+        r.diem,
+        r.totalSeconds > 0 ? formatSecondsToHms(r.totalSeconds, false) : 'x',
+        r.activeDays,
+      ]),
+      [],
+      ['', '', 'TỔNG CỘNG', `${orderedList.length} nhân sự`, totalCuu, totalBang, totalVp, total911, totalDiem, formatSecondsToHms(totalSecs, false), dates.length],
     ];
+    const buf = buildStyledXlsxBuffer('Tong Hop EMS', aoa, [6, 13, 24, 15, 11, 11, 16, 14, 12, 16, 10]);
     files.push(
-      new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
-        name: `tong-hop-ems-${dates[0]}.csv`,
+      new AttachmentBuilder(buf, {
+        name: `Tong-Hop-EMS-${sanitizeFileSlug(roleName)}-${buildDateRangeFileSlug(dates)}.xlsx`,
       })
     );
   }

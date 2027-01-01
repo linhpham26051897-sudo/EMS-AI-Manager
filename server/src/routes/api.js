@@ -776,6 +776,8 @@ router.get('/admin/roles', requireAdmin, async (req, res) => {
         hasDiscordScanResultChannel: Boolean(sanitizeDiscordChannelId(r.discordScanResultChannelId)),
         discordRankChannelId: sanitizeDiscordChannelId(r.discordRankChannelId),
         hasDiscordRankChannel: Boolean(sanitizeDiscordChannelId(r.discordRankChannelId)),
+        discordPointsChannelId: sanitizeDiscordChannelId(r.discordPointsChannelId),
+        hasDiscordPointsChannel: Boolean(sanitizeDiscordChannelId(r.discordPointsChannelId)),
         keyCount: members.length,
         onlineCount: members.filter((m) => m.isOnline).length,
         members,
@@ -800,6 +802,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     discordScanInputChannelId = '',
     discordScanResultChannelId = '',
     discordRankChannelId = '',
+    discordPointsChannelId = '',
   } = req.body || {};
   const cleanName = String(name || '').trim().slice(0, 60);
   if (!cleanName) {
@@ -846,7 +849,12 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
   const rawRankCh = String(discordRankChannelId || '').trim();
   const cleanRankCh = sanitizeDiscordChannelId(rawRankCh);
   if (rawRankCh && !cleanRankCh) {
-    return res.status(400).json({ error: 'ID Kênh Discord Lệnh BXH Điểm & Time Online không hợp lệ.' });
+    return res.status(400).json({ error: 'ID Kênh Discord Kiểm tra Time Online không hợp lệ.' });
+  }
+  const rawPointsCh = String(discordPointsChannelId || '').trim();
+  const cleanPointsCh = sanitizeDiscordChannelId(rawPointsCh);
+  if (rawPointsCh && !cleanPointsCh) {
+    return res.status(400).json({ error: 'ID Kênh Discord Kiểm tra Điểm không hợp lệ.' });
   }
 
   const rolesStore = await getRolesStore();
@@ -866,6 +874,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
     discordScanInputChannelId: cleanScanIn,
     discordScanResultChannelId: cleanScanOut,
     discordRankChannelId: cleanRankCh,
+    discordPointsChannelId: cleanPointsCh,
     isDefault: false,
     createdAt: new Date().toISOString(),
   };
@@ -892,6 +901,7 @@ router.post('/admin/roles', requireAdmin, async (req, res) => {
       hasDiscordScanInputChannel: Boolean(newRole.discordScanInputChannelId),
       hasDiscordScanResultChannel: Boolean(newRole.discordScanResultChannelId),
       hasDiscordRankChannel: Boolean(newRole.discordRankChannelId),
+      hasDiscordPointsChannel: Boolean(newRole.discordPointsChannelId),
       keyCount: 0,
       onlineCount: 0,
       members: [],
@@ -914,6 +924,7 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     discordScanInputChannelId,
     discordScanResultChannelId,
     discordRankChannelId,
+    discordPointsChannelId,
   } = req.body || {};
   const rolesStore = await getRolesStore();
   const target = rolesStore.roles.find((r) => r.id === id);
@@ -1022,7 +1033,7 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
     const raw = String(discordRankChannelId || '').trim();
     const clean = sanitizeDiscordChannelId(raw);
     if (raw && !clean) {
-      return res.status(400).json({ error: 'ID Kênh Discord Lệnh BXH Điểm & Time Online không hợp lệ.' });
+      return res.status(400).json({ error: 'ID Kênh Discord Kiểm tra Time Online không hợp lệ.' });
     }
     if (
       clean &&
@@ -1031,10 +1042,28 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
       )
     ) {
       return res.status(400).json({
-        error: 'ID Kênh BXH này đang thuộc một Role khác! Mỗi Role hãy dùng 1 kênh riêng.',
+        error: 'ID Kênh Kiểm tra Time Online này đang thuộc một Role khác! Mỗi Role hãy dùng 1 kênh riêng.',
       });
     }
     target.discordRankChannelId = clean;
+  }
+  if (discordPointsChannelId !== undefined) {
+    const raw = String(discordPointsChannelId || '').trim();
+    const clean = sanitizeDiscordChannelId(raw);
+    if (raw && !clean) {
+      return res.status(400).json({ error: 'ID Kênh Discord Kiểm tra Điểm không hợp lệ.' });
+    }
+    if (
+      clean &&
+      rolesStore.roles.some(
+        (r) => r.id !== id && sanitizeDiscordChannelId(r.discordPointsChannelId) === clean
+      )
+    ) {
+      return res.status(400).json({
+        error: 'ID Kênh Kiểm tra Điểm này đang thuộc một Role khác! Mỗi Role hãy dùng 1 kênh riêng.',
+      });
+    }
+    target.discordPointsChannelId = clean;
   }
 
   await saveRolesStore(rolesStore);
@@ -1049,6 +1078,7 @@ router.put('/admin/roles/:id', requireAdmin, async (req, res) => {
       hasDiscordScanInputChannel: Boolean(target.discordScanInputChannelId),
       hasDiscordScanResultChannel: Boolean(target.discordScanResultChannelId),
       hasDiscordRankChannel: Boolean(target.discordRankChannelId),
+      hasDiscordPointsChannel: Boolean(target.discordPointsChannelId),
     },
   });
 });
@@ -1061,7 +1091,8 @@ function buildLinkedBotChannelsList(roles = []) {
         Boolean(sanitizeDiscordChannelId(r.discordDutyChannelId)) ||
         Boolean(sanitizeDiscordChannelId(r.discordScanInputChannelId)) ||
         Boolean(sanitizeDiscordChannelId(r.discordScanResultChannelId)) ||
-        Boolean(sanitizeDiscordChannelId(r.discordRankChannelId))
+        Boolean(sanitizeDiscordChannelId(r.discordRankChannelId)) ||
+        Boolean(sanitizeDiscordChannelId(r.discordPointsChannelId))
     )
     .map((r) => ({
       roleId: r.id,
@@ -1070,6 +1101,7 @@ function buildLinkedBotChannelsList(roles = []) {
       scanInputChannelId: sanitizeDiscordChannelId(r.discordScanInputChannelId),
       scanResultChannelId: sanitizeDiscordChannelId(r.discordScanResultChannelId),
       rankChannelId: sanitizeDiscordChannelId(r.discordRankChannelId),
+      pointsChannelId: sanitizeDiscordChannelId(r.discordPointsChannelId),
     }));
 }
 

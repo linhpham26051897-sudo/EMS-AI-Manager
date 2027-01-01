@@ -49,6 +49,8 @@ export function toPublicRole(role) {
     hasDiscordScanResultChannel: Boolean(sanitizeDiscordChannelId(role.discordScanResultChannelId)),
     discordRankChannelId: sanitizeDiscordChannelId(role.discordRankChannelId),
     hasDiscordRankChannel: Boolean(sanitizeDiscordChannelId(role.discordRankChannelId)),
+    discordPointsChannelId: sanitizeDiscordChannelId(role.discordPointsChannelId),
+    hasDiscordPointsChannel: Boolean(sanitizeDiscordChannelId(role.discordPointsChannelId)),
     createdAt: role.createdAt || '',
   };
 }
@@ -73,6 +75,7 @@ function createDefaultRole() {
     discordScanInputChannelId: '',
     discordScanResultChannelId: '',
     discordRankChannelId: '',
+    discordPointsChannelId: '',
     isDefault: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   };
@@ -93,6 +96,7 @@ function ensureDefaultRole(rolesList) {
     discordScanInputChannelId: sanitizeDiscordChannelId(r.discordScanInputChannelId),
     discordScanResultChannelId: sanitizeDiscordChannelId(r.discordScanResultChannelId),
     discordRankChannelId: sanitizeDiscordChannelId(r.discordRankChannelId),
+    discordPointsChannelId: sanitizeDiscordChannelId(r.discordPointsChannelId),
     isDefault: r.id === DEFAULT_ROLE_ID,
     createdAt: r.createdAt || new Date().toISOString(),
   }));

@@ -30,8 +30,12 @@ import { logAuditEvent } from '../data/auditLogs.js';
 import { matchTargetName } from './geminiService.js';
 import {
   buildFullSummaryReport,
+  buildPointsChannelHelpEmbed,
+  buildPointsExcelExport,
   buildPointsRankingEmbed,
   buildRankQuickMenuPayload,
+  buildTimeChannelHelpEmbed,
+  buildTimeOnlineExcelExport,
   buildTimeOnlineRankingEmbed,
   generateDutyFormExport,
   handleDiscordScanCommand,
@@ -2012,21 +2016,24 @@ async function handleIncomingDiscordMessage(message) {
     const scanResultRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordScanResultChannelId) === channelId
     );
-    const rankRole = allRoles.find(
+    const timeRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordRankChannelId) === channelId
+    );
+    const pointsRole = allRoles.find(
+      (r) => sanitizeDiscordChannelId(r.discordPointsChannelId) === channelId
     );
     const dutyRole = allRoles.find(
       (r) => sanitizeDiscordChannelId(r.discordDutyChannelId) === channelId
     );
 
-    if (!scanRole && !scanResultRole && !rankRole && !dutyRole) return;
+    if (!scanRole && !scanResultRole && !timeRole && !pointsRole && !dutyRole) return;
 
     const authorDisplayName =
       message.member?.displayName || message.author?.globalName || message.author?.username || '';
     const strippedMention = content.replace(/^<@!?\d+>\s*/g, '').trim();
 
-    // 0. FULL SUMMARY COMMAND (!tong / !tongket / !full / !baocao) in #log-ai (scanResultRole) OR BXH channel (rankRole)
-    const summaryRole = scanResultRole || rankRole;
+    // 0. FULL SUMMARY COMMAND (!tong / !tongket / !full / !baocao) in #log-ai, #top-online, or #điểm
+    const summaryRole = scanResultRole || timeRole || pointsRole;
     if (summaryRole) {
       const tongMatch = strippedMention.match(/^([!\/])(tong|tongket|full|baocao)\b([\s\S]*)$/i);
       if (tongMatch) {
@@ -2049,9 +2056,16 @@ async function handleIncomingDiscordMessage(message) {
           .catch(() => {});
         return;
       }
-      if (scanResultRole && !rankRole && !dutyRole && !scanRole && /^[!\/](help|huongdan|hd)\b/i.test(strippedMention)) {
+      if (
+        scanResultRole &&
+        !timeRole &&
+        !pointsRole &&
+        !dutyRole &&
+        !scanRole &&
+        /^[!\/](help|huongdan|hd)\b/i.test(strippedMention)
+      ) {
         await message.reply(
-          '📊 **Kênh Kết Quả AI (`#log-ai`)**: Dùng **`!tong`** (ngày mới nhất), **`!tong 30/12`**, **`!tong 28/12-3/1`**, **`!tong 7ngay`**, hoặc **`!tong tatca`** để xem báo cáo tổng hợp FULL tất cả nhân sự *(thêm chữ `excel` cuối lệnh nếu muốn xuất thêm file `.csv`)*!'
+          '📊 **Kênh Kết Quả AI (`#log-ai`)**: Dùng **`!tong`** (ngày mới nhất), **`!tong 30/12`**, **`!tong 28/12-3/1`**, **`!tong 7ngay`**, hoặc **`!tong tatca`** để xem báo cáo tổng hợp FULL tất cả nhân sự *(thêm chữ `excel` cuối lệnh khi muốn xuất file `.xlsx`)*!'
         );
         return;
       }
@@ -2074,7 +2088,7 @@ async function handleIncomingDiscordMessage(message) {
         });
         return;
       }
-      if (/^[!\/](help|huongdan|hd)\b/i.test(strippedMention) && !dutyRole && !rankRole) {
+      if (/^[!\/](help|huongdan|hd)\b/i.test(strippedMention) && !dutyRole && !timeRole && !pointsRole) {
         await message.reply(
           '🤖 **Kênh Quét Video / Ảnh AI**: Hãy đính kèm file **Video MP4 / Ảnh** (hoặc dán **link Google Drive**, hoặc **Reply** vào tin nhắn có video) kèm lệnh **`!quet`** hoặc **`!quet DD/MM`**!'
         );
@@ -2082,33 +2096,33 @@ async function handleIncomingDiscordMessage(message) {
       }
     }
 
-    // 2. DEDICATED BXH ĐIỂM & BXH TIME ONLINE CHANNEL (!bxhdiem / !bxhtime / !bxh)
-    if (rankRole) {
-      const rankCmd = strippedMention.match(
-        /^([!\/])(bxhdiem|topdiem|diem|bxhtime|bxhonline|toptime|time|bxh|top|xuatbv|formbv|xuatbar|formbar|help|huongdan|hd)\b([\s\S]*)$/i
+    // 2A. DEDICATED POINTS CHECK CHANNEL (#điểm — discordPointsChannelId)
+    //     Clean Embed by default (!diem / !bxhdiem). Excel .xlsx ONLY when explicitly requested (!excel / !xuatexcel / !diem ... excel)!
+    if (pointsRole) {
+      const ptsCmd = strippedMention.match(
+        /^([!\/])(bxhdiem|topdiem|diem|xuatexcel|exceldiem|excel|xuatfile|bxh|top|help|huongdan|hd)\b([\s\S]*)$/i
       );
-      if (rankCmd) {
-        const kw = rankCmd[2].toLowerCase();
-        const rest = String(rankCmd[3] || '').trim();
-        const { dateKey, explicitDateFound } = extractDateFromText(rest);
+      if (ptsCmd) {
+        const kw = ptsCmd[2].toLowerCase();
+        const rest = String(ptsCmd[3] || '').trim();
         botState.messagesHandled += 1;
-        botState.lastEventSummary = `${rankRole.name} • ${authorDisplayName}: !${kw}`;
+        botState.lastEventSummary = `${pointsRole.name} • ${authorDisplayName}: !${kw}`;
 
-        if (kw === 'bxh' || kw === 'top' || kw === 'help' || kw === 'huongdan' || kw === 'hd') {
+        if (kw === 'help' || kw === 'huongdan' || kw === 'hd' || kw === 'bxh' || kw === 'top') {
           await message.react('🏆').catch(() => {});
           await message
             .reply({
-              ...buildRankQuickMenuPayload({ roleId: rankRole.id, roleName: rankRole.name }),
+              embeds: [buildPointsChannelHelpEmbed({ roleName: pointsRole.name })],
               allowedMentions: { repliedUser: false },
             })
             .catch(() => {});
           return;
         }
-        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
-          await message.react('🏆').catch(() => {});
-          const report = await buildPointsRankingEmbed({
-            roleId: rankRole.id,
-            roleName: rankRole.name,
+        if (kw === 'xuatexcel' || kw === 'exceldiem' || kw === 'excel' || kw === 'xuatfile') {
+          await message.react('📥').catch(() => {});
+          const report = await buildPointsExcelExport({
+            roleId: pointsRole.id,
+            roleName: pointsRole.name,
             argText: rest,
           });
           await message
@@ -2120,12 +2134,137 @@ async function handleIncomingDiscordMessage(message) {
             .catch(() => {});
           return;
         }
-        if (kw === 'bxhtime' || kw === 'bxhonline' || kw === 'toptime' || kw === 'time') {
-          await message.react('⏱️').catch(() => {});
-          const report = await buildTimeOnlineRankingEmbed({
-            roleId: rankRole.id,
-            roleName: rankRole.name,
+        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
+          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitExcel ? '📥' : '🏆').catch(() => {});
+          const report = await buildPointsRankingEmbed({
+            roleId: pointsRole.id,
+            roleName: pointsRole.name,
             argText: rest,
+            includeExcel: explicitExcel,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+      }
+    }
+
+    // 2B. DEDICATED TIME ONLINE CHECK CHANNEL (#top-online — discordRankChannelId)
+    //     Clean Embed by default (!time / !bxhtime). Excel .xlsx ONLY when explicitly requested (!excel / !xuatexcel / !time ... excel)!
+    //     If discordPointsChannelId is NOT configured separately on this role, also keeps !bxhdiem / !exceldiem working cleanly.
+    if (timeRole) {
+      const hasSeparatePointsCh = Boolean(sanitizeDiscordChannelId(timeRole.discordPointsChannelId));
+      const rankCmd = strippedMention.match(
+        /^([!\/])(bxhtime|bxhonline|toptime|time|xuatexcel|exceltime|exceldiem|excel|xuatfile|bxhdiem|topdiem|diem|bxh|top|xuatbv|formbv|xuatbar|formbar|help|huongdan|hd)\b([\s\S]*)$/i
+      );
+      if (rankCmd) {
+        const kw = rankCmd[2].toLowerCase();
+        const rest = String(rankCmd[3] || '').trim();
+        const { dateKey } = extractDateFromText(rest);
+        botState.messagesHandled += 1;
+        botState.lastEventSummary = `${timeRole.name} • ${authorDisplayName}: !${kw}`;
+
+        if (kw === 'bxh' || kw === 'top' || kw === 'help' || kw === 'huongdan' || kw === 'hd') {
+          await message.react(hasSeparatePointsCh ? '⏱️' : '🏆').catch(() => {});
+          if (hasSeparatePointsCh) {
+            await message
+              .reply({
+                embeds: [buildTimeChannelHelpEmbed({ roleName: timeRole.name })],
+                allowedMentions: { repliedUser: false },
+              })
+              .catch(() => {});
+          } else {
+            await message
+              .reply({
+                ...buildRankQuickMenuPayload({ roleId: timeRole.id, roleName: timeRole.name }),
+                allowedMentions: { repliedUser: false },
+              })
+              .catch(() => {});
+          }
+          return;
+        }
+        if (kw === 'xuatexcel' || kw === 'exceltime' || kw === 'excel' || kw === 'xuatfile') {
+          await message.react('📥').catch(() => {});
+          const report = await buildTimeOnlineExcelExport({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'exceldiem') {
+          if (hasSeparatePointsCh) {
+            await message
+              .reply({
+                content: `💡 Lệnh **Excel Điểm** đã có kênh riêng: <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> — bạn qua đó gõ **\`!excel\`** cho gọn nhé!`,
+                allowedMentions: { repliedUser: false },
+              })
+              .catch(() => {});
+            return;
+          }
+          await message.react('📥').catch(() => {});
+          const report = await buildPointsExcelExport({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhdiem' || kw === 'topdiem' || kw === 'diem') {
+          if (hasSeparatePointsCh) {
+            await message
+              .reply({
+                content: `💡 Kênh này dành riêng cho **Kiểm tra Time Online**! Để xem **Điểm**, bạn qua kênh <#${sanitizeDiscordChannelId(timeRole.discordPointsChannelId)}> gõ **\`!diem\`** nhé!`,
+                allowedMentions: { repliedUser: false },
+              })
+              .catch(() => {});
+            return;
+          }
+          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitExcel ? '📥' : '🏆').catch(() => {});
+          const report = await buildPointsRankingEmbed({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+            includeExcel: explicitExcel,
+          });
+          await message
+            .reply({
+              embeds: [report.embed],
+              files: report.attachment ? [report.attachment] : [],
+              allowedMentions: { repliedUser: false },
+            })
+            .catch(() => {});
+          return;
+        }
+        if (kw === 'bxhtime' || kw === 'bxhonline' || kw === 'toptime' || kw === 'time') {
+          const explicitExcel = /\b(?:excel|xlsx|xuatfile|file)\b/i.test(stripAccents(rest));
+          await message.react(explicitExcel ? '📥' : '⏱️').catch(() => {});
+          const report = await buildTimeOnlineRankingEmbed({
+            roleId: timeRole.id,
+            roleName: timeRole.name,
+            argText: rest,
+            includeExcel: explicitExcel,
           });
           await message
             .reply({
@@ -2140,8 +2279,8 @@ async function handleIncomingDiscordMessage(message) {
           const isBar = kw === 'xuatbar' || kw === 'formbar';
           const onlyFilled = /\b(?:chi|co\s*nguoi|da\s*dien)\b/i.test(stripAccents(rest));
           const exported = await generateDutyFormExport({
-            roleId: rankRole.id,
-            roleName: rankRole.name,
+            roleId: timeRole.id,
+            roleName: timeRole.name,
             kind: isBar ? 'bar' : 'hospital',
             dateKey,
             onlyFilled,

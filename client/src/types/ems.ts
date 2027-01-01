@@ -115,6 +115,8 @@ export interface WorkspaceRoleItem {
   hasDiscordScanResultChannel?: boolean;
   discordRankChannelId?: string;
   hasDiscordRankChannel?: boolean;
+  discordPointsChannelId?: string;
+  hasDiscordPointsChannel?: boolean;
   createdAt: string;
   keyCount?: number;
   onlineCount?: number;

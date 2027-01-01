@@ -168,6 +168,7 @@ export async function adminCreateRoleApi(params: {
   discordScanInputChannelId?: string;
   discordScanResultChannelId?: string;
   discordRankChannelId?: string;
+  discordPointsChannelId?: string;
 }): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles`, {
     method: 'POST',
@@ -191,6 +192,7 @@ export async function adminUpdateRoleApi(
     discordScanInputChannelId?: string;
     discordScanResultChannelId?: string;
     discordRankChannelId?: string;
+    discordPointsChannelId?: string;
   }
 ): Promise<{ ok: boolean; role: WorkspaceRoleItem }> {
   const res = await fetch(`${API_BASE}/admin/roles/${encodeURIComponent(id)}`, {
@@ -243,6 +245,7 @@ export async function adminFetchDiscordBotApi(refresh = false): Promise<{
     scanInputChannelId?: string;
     scanResultChannelId?: string;
     rankChannelId?: string;
+    pointsChannelId?: string;
   }[];
 }> {
   const res = await fetch(`${API_BASE}/admin/discord-bot${refresh ? '?refresh=1' : ''}`, {
@@ -289,6 +292,7 @@ export async function adminSaveDiscordBotApi(payload: {
     scanInputChannelId?: string;
     scanResultChannelId?: string;
     rankChannelId?: string;
+    pointsChannelId?: string;
   }[];
 }> {
   const res = await fetch(`${API_BASE}/admin/discord-bot`, {
