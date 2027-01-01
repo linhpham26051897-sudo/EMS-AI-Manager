@@ -1172,9 +1172,9 @@ router.post('/admin/discord-bot/test-parse', requireAdmin, async (req, res) => {
   }
   const [cfg, roleDb] = await Promise.all([
     getDiscordBotConfig(false),
-    readDbForRoleAsync(roleId),
+    readDbForRoleAsync(roleId, true),
   ]);
-  const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+  const rosterNames = Array.isArray(roleDb?.excelFilter?.names) ? roleDb.excelFilter.names : [];
   const parsed = parseDutyCommandDeterministic(cleanMsg, {
     mode: cfg.mode,
     rosterNames,

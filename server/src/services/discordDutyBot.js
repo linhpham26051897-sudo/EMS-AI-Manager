@@ -1307,7 +1307,7 @@ async function handleDiscordInteraction(interaction) {
     const [cfg, rolesStore, roleDb] = await Promise.all([
       getDiscordBotConfig(false),
       getRolesStore(false),
-      readDbForRoleAsync(roleId),
+      readDbForRoleAsync(roleId, true),
     ]);
     if (!cfg.enabled) {
       await interaction
@@ -1320,7 +1320,7 @@ async function handleDiscordInteraction(interaction) {
       id: roleId,
       name: 'Khoa',
     };
-    const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+    const rosterNames = Array.isArray(roleDb?.excelFilter?.names) ? roleDb.excelFilter.names : [];
     const displayName =
       interaction.member?.displayName || interaction.user?.globalName || interaction.user?.username || '';
     const actorTag = `${displayName} (@${interaction.user?.username || interaction.user?.id})`;
@@ -2101,9 +2101,9 @@ async function handleIncomingDiscordMessage(message) {
       return;
     }
 
-    // Fetch Role's Excel roster for accurate name normalization
-    const roleDb = await readDbForRoleAsync(matchedRole.id);
-    const rosterNames = Array.isArray(roleDb?.excelNames) ? roleDb.excelNames : [];
+    // Fetch Role's latest Excel roster from Supabase for accurate name normalization (auto-syncs when Excel changes!)
+    const roleDb = await readDbForRoleAsync(matchedRole.id, true);
+    const rosterNames = Array.isArray(roleDb?.excelFilter?.names) ? roleDb.excelFilter.names : [];
     const authorTag = `${authorDisplayName} (@${message.author?.username || message.author?.id})`;
 
     // Tier 1: Zero-latency deterministic parse
