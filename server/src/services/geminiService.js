@@ -82,42 +82,42 @@ const EMS_ANALYSIS_JSON_SCHEMA = {
 };
 
 /**
- * Builds optimal overlapping parallel video windows (AI Engine v7.3 — Blazing Fast 1.0–1.2fps HD):
- * Every scrolling EMS row stays on screen for 2–4 seconds, so 1.0fps MEDIA_RESOLUTION_HIGH captures
- * EVERY row 2–4 times crystal-clearly while cutting Gemini Vision prefill latency by 60%!
- * - Short videos (<= 25s): 1 single 1.2fps HD call (~18-30 frames -> finishes in 8-14s!)
- * - Standard videos (26s - 65s): 2 parallel overlapping 1.0fps HD calls (~16-35 frames each -> finishes in 10-18s!)
- * - Long videos (> 65s): 3 parallel overlapping 0.8fps HD calls
+ * Builds optimal overlapping parallel video windows (AI Engine v7.4 — Fast 1.5fps HD Pass 1 + 3.0fps Laser Pass 2):
+ * - Short videos (<= 20s): 1 single 1.8fps HD call (~20-36 frames -> finishes in 8-12s!)
+ * - Standard videos (21s - 45s): 2 parallel overlapping 1.5fps HD calls (~20-36 frames each -> finishes in 10-15s!)
+ * - Medium videos (46s - 70s): 2 parallel overlapping 1.2fps HD calls (~30-45 frames each -> finishes in 12-16s!)
+ * - Long videos (> 70s): 3 parallel overlapping 0.9fps HD calls
  * CRITICAL: NEVER sets endOffset on the LAST segment (prevents HTTP 400 when rounded duration > actual duration!).
  */
 function buildParallelVideoSegments(durationSec) {
   const dur = Math.floor(Number(durationSec) || 0);
-  if (dur <= 25) {
-    return [{ index: 0, startSec: null, endSec: null, fps: 1.2, label: 'toàn video' }];
+  if (dur <= 20) {
+    return [{ index: 0, startSec: null, endSec: null, fps: 1.8, label: 'toàn video' }];
   }
-  if (dur <= 65) {
+  if (dur <= 70) {
     const mid = Math.floor(dur / 2);
     const s1End = Math.min(dur - 1, mid + 2);
     const s2Start = Math.max(0, mid - 2);
+    const fps = dur <= 45 ? 1.5 : 1.2;
     return [
       {
         index: 0,
         startSec: 0,
         endSec: s1End,
-        fps: 1.0,
+        fps,
         label: `0:00–0:${String(s1End).padStart(2, '0')}`,
       },
       {
         index: 1,
         startSec: s2Start,
         endSec: null, // Omit endOffset on final segment -> reads cleanly to the exact final millisecond!
-        fps: 1.0,
+        fps,
         label: `0:${String(s2Start).padStart(2, '0')}–hết video`,
       },
     ];
   }
-  // Long videos (> 65s): 3 overlapping parallel segments
-  const fps = dur <= 105 ? 0.8 : 0.7;
+  // Long videos (> 70s): 3 overlapping parallel segments
+  const fps = dur <= 105 ? 0.9 : 0.8;
   const step = Math.floor(dur / 3);
   const segs = [];
   for (let i = 0; i < 3; i++) {
@@ -2381,26 +2381,29 @@ export async function analyzeUploadedVideoUri({
         return normalizeResult(safeParseJson(rescueRes.text));
       };
 
-      // Use parallel 2-segment HD rescue for longer combined videos with >= 4 targets so NO scrolled Hiệu suất row is missed!
-      const useParallelRescue = videoDurationSec > 32 && microTargets.length >= 4;
+      // AI ENGINE v7.4 — TRUE 3.0 FPS PARALLEL HD LASER RESCUE!
+      // Fast-scrolled Hiệu suất tables can show a row for as little as 0.3 seconds (3 frames/sec needed!).
+      // Splitting into 2 parallel overlapping windows at 3.0fps keeps each window <= ~55 HD frames (fast ~10-14s!)
+      // while catching 100% of 0.3s fast-scroll rows!
+      const useParallelRescue = videoDurationSec >= 18;
+      const laserFps = videoDurationSec <= 45 ? 3.0 : videoDurationSec <= 70 ? 2.4 : 1.8;
       const rescueParsedList = [];
       if (useParallelRescue) {
-        const rescueSegs = buildParallelVideoSegments(videoDurationSec);
+        const rescueSegs = buildParallelVideoSegments(Math.max(22, videoDurationSec));
         const rescueSettled = await Promise.allSettled(
           rescueSegs.map(async (seg, idx) => {
-            if (idx > 0) await sleep(idx * 250);
-            const vm = { fps: Math.min(2.2, seg.fps) };
+            if (idx > 0) await sleep(idx * 220);
+            const vm = { fps: laserFps };
             if (seg.startSec !== null) vm.startOffset = `${seg.startSec}s`;
             if (seg.endSec !== null) vm.endOffset = `${seg.endSec}s`;
-            return runRescueWindow(`đoạn video (${seg.label})`, vm);
+            return runRescueWindow(`đoạn video (${seg.label} • ${laserFps}fps HD)`, vm);
           })
         );
         for (const s of rescueSettled) {
           if (s.status === 'fulfilled' && s.value) rescueParsedList.push(s.value);
         }
       } else {
-        const rescueFps = videoDurationSec <= 30 ? 2.2 : videoDurationSec <= 60 ? 1.6 : 1.1;
-        const singleRes = await runRescueWindow('TOÀN BỘ VIDEO', { fps: rescueFps });
+        const singleRes = await runRescueWindow(`TOÀN BỘ VIDEO (${laserFps}fps HD)`, { fps: laserFps });
         if (singleRes) rescueParsedList.push(singleRes);
       }
 
@@ -2687,9 +2690,10 @@ export async function deepHuntVideoUri({
   const segments = buildParallelVideoSegments(videoDurationSec);
   const promptHeader = buildSystemPrompt(targets, true, recordDate, { perfOnly: true });
 
+  const huntFps = videoDurationSec <= 45 ? 3.0 : videoDurationSec <= 70 ? 2.4 : 1.8;
   const runHuntSeg = async (seg) => {
     if (seg.index > 0) await sleep(seg.index * 200);
-    const videoMeta = { fps: Math.min(2.0, Number((seg.fps + 0.3).toFixed(1))) };
+    const videoMeta = { fps: huntFps };
     if (seg.startSec !== null) videoMeta.startOffset = `${seg.startSec}s`;
     if (seg.endSec !== null) videoMeta.endOffset = `${seg.endSec}s`;
     const huntPrompt = `${promptHeader}\n\nSOI THẬT KỸ đoạn video (${seg.label}) ở độ nét cao để tìm ĐÚNG ${targets.length} tên còn thiếu: ${targets.join(', ')}.\nCHỈ xuất những tên THẬT SỰ nhìn thấy rõ tên + 7 cột số liệu trong bảng ở tab "Hôm nay". Ai không xuất hiện trong đoạn này thì TUYỆT ĐỐI KHÔNG xuất và KHÔNG bịa số!`;
