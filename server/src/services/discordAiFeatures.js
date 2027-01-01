@@ -809,7 +809,18 @@ export async function handleDiscordScanCommand({
         throw new Error('Google Gemini không thể giải mã định dạng video này.');
       }
 
-      await statusMsg?.edit(`⏳ **Bước 3/3** • AI Engine v7.2 đang đọc Hiệu suất & Phút hôm nay (${excelNames.length || 'tất cả'} nhân sự)...`).catch(() => {});
+      // Read ACTUAL video duration from Google File API metadata (prevents wrong offsets on short <25s videos!)
+      const rawDurStr = String(fileState.videoMetadata?.videoDuration || '').trim();
+      const durMatch = rawDurStr.match(/(\d+(?:\.\d+)?)/);
+      const actualDurationSec = durMatch ? Math.max(5, Math.round(Number(durMatch[1]))) : 25;
+
+      await statusMsg
+        ?.edit(
+          `⏳ **Bước 3/3** • AI Engine v7.3 đang đọc video (${actualDurationSec}s • ${excelNames.length || 'tất cả'} nhân sự)...`
+        )
+        .catch(() => {});
+
+      let lastStatusEditAt = Date.now();
       result = await analyzeUploadedVideoUri({
         fileUri: fileState.uri,
         fileName: fileState.name,
@@ -818,7 +829,25 @@ export async function handleDiscordScanCommand({
         model: 'gemini-3.6-flash',
         targetNames: excelNames,
         recordDate: detectedDate,
-        videoDurationSec: 40,
+        videoDurationSec: actualDurationSec,
+        onProgress: (ev) => {
+          const now = Date.now();
+          if (now - lastStatusEditAt < 4000) return;
+          lastStatusEditAt = now;
+          if (ev.stage === 'streaming_staff') {
+            statusMsg
+              ?.edit(
+                `⏳ **Bước 3/3** • \`${ev.model}\` đang đọc: đã thấy **${ev.count} nhân sự**${ev.latestName ? ` (${ev.latestName})` : ''}...`
+              )
+              .catch(() => {});
+          } else if (ev.stage === 'pass2_start') {
+            statusMsg
+              ?.edit(
+                `🔍 **Bước 3/3 (Soi bù HD)** • Đang bổ sung ${ev.missingPreview || `${ev.missingCount} tên`}...`
+              )
+              .catch(() => {});
+          }
+        },
       });
     } else {
       mediaType = 'image';
