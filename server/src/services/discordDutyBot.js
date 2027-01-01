@@ -1826,6 +1826,7 @@ let botState = {
   guildCount: 0,
   lastError: '',
   connectedAt: '',
+  connectingStartedAt: 0,
   messagesHandled: 0,
   lastEventSummary: '',
 };
@@ -1854,6 +1855,7 @@ export async function stopDiscordDutyBot() {
     botId: '',
     guildCount: 0,
     connectedAt: '',
+    connectingStartedAt: 0,
   };
 }
 
@@ -2126,8 +2128,44 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
   botState = {
     ...botState,
     status: 'connecting',
+    connectingStartedAt: Date.now(),
     lastError: '',
   };
+
+  // Pre-flight REST check (8s hard timeout): detects Render shared-IP 429 / Cloudflare blocks immediately instead of hanging forever!
+  try {
+    const probe = await fetch('https://discord.com/api/v10/gateway/bot', {
+      headers: { Authorization: `Bot ${cfg.botToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (probe.status === 401) {
+      botState.status = 'error';
+      botState.connectingStartedAt = 0;
+      botState.lastError = 'Discord Bot Token không hợp lệ hoặc đã bị thu hồi (HTTP 401). Hãy Reset Token mới trên Discord Developer Portal.';
+      return getDiscordBotStatus();
+    }
+    if (probe.status === 429) {
+      const retryAfter = probe.headers.get('retry-after') || '';
+      const isCloudflare = String(probe.headers.get('server') || '').toLowerCase().includes('cloudflare');
+      botState.status = 'error';
+      botState.connectingStartedAt = 0;
+      botState.lastError = isCloudflare
+        ? `IP dùng chung của Render Free đang bị Discord/Cloudflare giới hạn tạm thời (HTTP 429${retryAfter ? `, thử lại sau ${retryAfter}s` : ''}). Hệ thống sẽ tự thử kết nối lại sau!`
+        : `Discord API đang giới hạn lượt gọi (HTTP 429${retryAfter ? `, đợi ${retryAfter}s` : ''}). Hệ thống sẽ tự kết nối lại!`;
+      return getDiscordBotStatus();
+    }
+    if (!probe.ok) {
+      botState.status = 'error';
+      botState.connectingStartedAt = 0;
+      botState.lastError = `Discord Gateway trả lỗi HTTP ${probe.status}. Hệ thống sẽ tự thử lại.`;
+      return getDiscordBotStatus();
+    }
+  } catch (probeErr) {
+    botState.status = 'error';
+    botState.connectingStartedAt = 0;
+    botState.lastError = `Không thể kết nối tới Discord API (${probeErr?.message || 'timeout'}). Hệ thống sẽ tự thử lại.`;
+    return getDiscordBotStatus();
+  }
 
   const client = new Client({
     intents: [
@@ -2136,6 +2174,10 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
       GatewayIntentBits.MessageContent,
     ],
     partials: [Partials.Channel, Partials.Message],
+    rest: {
+      timeout: 15000,
+      retries: 1,
+    },
   });
 
   client.once(Events.ClientReady, (readyClient) => {
@@ -2147,6 +2189,7 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
       guildCount: readyClient.guilds.cache.size,
       lastError: '',
       connectedAt: new Date().toISOString(),
+      connectingStartedAt: 0,
     };
     console.log(`[DiscordDutyBot] Đã kết nối Online: ${botState.botTag} (${botState.guildCount} server)`);
   });
@@ -2159,9 +2202,19 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
     console.error('[DiscordDutyBot] Client error:', botState.lastError);
   });
 
+  client.on('shardError', (err) => {
+    botState.lastError = `Lỗi WebSocket Discord: ${String(err?.message || err)}`;
+    console.error('[DiscordDutyBot] Shard error:', botState.lastError);
+  });
+
+  client.rest.on('rateLimited', (info) => {
+    botState.lastError = `Discord giới hạn tốc độ (đợi ${Math.ceil((info?.timeToReset || 0) / 1000)}s)`;
+  });
+
   client.on('shardDisconnect', () => {
     if (discordClient === client) {
       botState.status = 'connecting';
+      botState.connectingStartedAt = Date.now();
     }
   });
 
@@ -2169,18 +2222,29 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
     if (discordClient === client) {
       botState.status = 'online';
       botState.lastError = '';
+      botState.connectingStartedAt = 0;
     }
   });
 
   discordClient = client;
 
   try {
-    await client.login(cfg.botToken);
-    // Wait briefly (up to 4s) for 'ready' event so API call returns immediate online status
-    const deadline = Date.now() + 4000;
-    while (botState.status === 'connecting' && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 150));
-    }
+    // Hard 20s timeout on login + ready so bot NEVER gets permanently stuck in "connecting"!
+    await Promise.race([
+      (async () => {
+        await client.login(cfg.botToken);
+        const deadline = Date.now() + 12000;
+        while (botState.status === 'connecting' && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        if (botState.status !== 'online') {
+          throw new Error('Quá thời gian chờ Discord Gateway phản hồi Ready (20s).');
+        }
+      })(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Quá thời gian kết nối Discord Gateway (20s).')), 20000)
+      ),
+    ]);
     return getDiscordBotStatus();
   } catch (err) {
     const rawMsg = String(err?.message || err || '');
@@ -2203,13 +2267,19 @@ let lastHealAttemptAt = 0;
 
 /**
  * Self-healing watchdog called on /api/health (every UptimeRobot 5-min ping) and boot timer.
- * Automatically wakes/reconnects the Discord Bot if enabled in Supabase and currently not online.
+ * Automatically wakes/reconnects the Discord Bot if enabled in Supabase and currently not online
+ * (also rescues any stuck "connecting" state lasting > 30s!).
  */
 export function ensureDiscordDutyBotHealthy() {
   if (discordClient?.isReady() && botState.status === 'online') return;
-  if (botState.status === 'connecting' || healInFlight) return;
-  // Avoid hammering Discord login more than once every 30s if token is genuinely invalid
-  if (Date.now() - lastHealAttemptAt < 30 * 1000) return;
+  const stuckConnecting =
+    botState.status === 'connecting' &&
+    botState.connectingStartedAt > 0 &&
+    Date.now() - botState.connectingStartedAt > 30 * 1000;
+  if (botState.status === 'connecting' && !stuckConnecting) return;
+  if (healInFlight) return;
+  // Avoid hammering Discord login more than once every 45s
+  if (Date.now() - lastHealAttemptAt < 45 * 1000) return;
   lastHealAttemptAt = Date.now();
 
   healInFlight = (async () => {
