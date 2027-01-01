@@ -358,48 +358,31 @@ export async function buildPointsRankingEmbed({
   rows.sort((a, b) => b.diem - a.diem || b.caCuu - a.caCuu || b.vienPhi - a.vienPhi);
 
   const medals = ['🥇', '🥈', '🥉'];
-  const lines = rows.slice(0, 25).map((r, i) => {
+  const lines = rows.slice(0, 35).map((r, i) => {
     const badge = i < 3 ? medals[i] : `**#${i + 1}**`;
     const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
-    const metaStr = meta ? ` *(${meta})*` : '';
-    return `${badge} **${r.hoTen}**${metaStr} — **${formatInt(r.diem)} điểm** • ${formatInt(r.caCuu)} cứu • ${formatInt(r.caBang)} băng • ${formatMoney(r.vienPhi)}`;
+    const metaStr = meta ? ` (${meta})` : '';
+    const daysHint = dates.length > 1 ? ` *(${r.activeDays} ngày)*` : '';
+    return `${badge} **${r.hoTen}**${metaStr} — **${formatInt(r.diem)} điểm**${daysHint}`;
   });
 
   const totalPoints = rows.reduce((s, r) => s + r.diem, 0);
-  const totalCuu = rows.reduce((s, r) => s + r.caCuu, 0);
-  const totalBang = rows.reduce((s, r) => s + r.caBang, 0);
 
   const embed = new EmbedBuilder()
     .setColor(0xf59e0b)
-    .setAuthor({ name: `EMS AI MANAGER • ${roleName.toUpperCase()}` })
-    .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM EMS • ${label}`)
+    .setAuthor({ name: `EMS AI • ${roleName.toUpperCase()}` })
+    .setTitle(`🏆 BẢNG XẾP HẠNG ĐIỂM • ${label}`)
     .setDescription(
       [
-        `📌 Phạm vi: **${label}** (${dates.length} ngày) • **${rows.length} nhân sự**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
-        `📊 Tổng: **${formatInt(totalPoints)} điểm** • **${formatInt(totalCuu)}** ca cứu • **${formatInt(totalBang)}** băng gạc`,
+        `👥 Có điểm: **${rows.length} nhân sự** • Tổng điểm: **${formatInt(totalPoints)} điểm**${onlyDoctorIntern ? ' *(Chỉ Bác Sĩ & Thực Tập)*' : ''}`,
         '',
         ...(lines.length ? lines : ['*(Chưa có nhân sự nào có điểm trong khoảng thời gian này)*']),
-        ...(rows.length > 25 ? [`\n*...và ${rows.length - 25} nhân sự khác trong file đính kèm*`] : []),
       ].join('\n')
     )
-    .setFooter({ text: 'VD: !bxhdiem 25/12-31/12 • !bxhdiem từ 25/12 đến 01/01 • !bxhdiem 7ngay • !bxhtime' })
+    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
     .setTimestamp();
 
-  let attachment = null;
-  if (rows.length > 0) {
-    const csvLines = [
-      '\uFEFFHang,MaHieu,HoTen,ChucVu,TongDiem,CaCuu,BangGac,Cuoc911,VienPhi,SoNgay',
-      ...rows.map(
-        (r, idx) =>
-          `${idx + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}",${r.diem},${r.caCuu},${r.caBang},${r.cuoc911},${r.vienPhi},${r.activeDays}`
-      ),
-    ];
-    attachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
-      name: `bxh-diem-${dates[0]}.csv`,
-    });
-  }
-
-  return { embed, attachment };
+  return { embed, attachment: null };
 }
 
 export async function buildTimeOnlineRankingEmbed({
@@ -465,45 +448,31 @@ export async function buildTimeOnlineRankingEmbed({
     .sort((a, b) => b.totalSeconds - a.totalSeconds);
 
   const medals = ['🥇', '🥈', '🥉'];
-  const lines = rows.slice(0, 25).map((r, i) => {
+  const lines = rows.slice(0, 35).map((r, i) => {
     const badge = i < 3 ? medals[i] : `**#${i + 1}**`;
     const meta = [r.maHieu, r.chucVu].filter(Boolean).join(' • ');
+    const metaStr = meta ? ` (${meta})` : '';
     const daysHint = dates.length > 1 ? ` *(${r.activeDays} ngày)*` : '';
-    return `${badge} **${r.hoTen}** *(${meta})* — ⏱️ **${formatSecondsToHms(r.totalSeconds, false)}**${daysHint}`;
+    return `${badge} **${r.hoTen}**${metaStr} — **${formatSecondsToHms(r.totalSeconds, false)}**${daysHint}`;
   });
 
   const totalSecs = rows.reduce((s, r) => s + r.totalSeconds, 0);
 
   const embed = new EmbedBuilder()
     .setColor(0x0ea5e9)
-    .setAuthor({ name: `EMS AI MANAGER • ${roleName.toUpperCase()}` })
+    .setAuthor({ name: `EMS AI • ${roleName.toUpperCase()}` })
     .setTitle(`⏱️ BẢNG XẾP HẠNG TIME ONLINE • ${label}`)
     .setDescription(
       [
-        `📌 Phạm vi: **${label}** (${dates.length} ngày) • **Chỉ tính Bác Sĩ & Thực Tập**`,
-        `🕒 Tổng thời gian nhóm xếp hạng: **${formatSecondsToHms(totalSecs, false)}** (${rows.length} người${excludedSet.size > 0 ? `, đã ẩn ${excludedSet.size} chức vụ cao hơn` : ''})`,
+        `👥 Có giờ onduty: **${rows.length} nhân sự** • Tổng: **${formatSecondsToHms(totalSecs, false)}** *(Chỉ Bác Sĩ & Thực Tập)*`,
         '',
         ...(lines.length ? lines : ['*(Chưa có Bác Sĩ / Thực Tập nào ghi nhận giờ online)*']),
       ].join('\n')
     )
-    .setFooter({ text: 'VD: !bxhtime 25/12-31/12 • !bxhtime từ 25/12 đến 01/01 • !bxhtime 7ngay • !bxhdiem' })
+    .setFooter({ text: `Hệ thống Quản lý EMS AI • ${roleName}` })
     .setTimestamp();
 
-  let attachment = null;
-  if (rows.length > 0) {
-    const csvLines = [
-      '\uFEFFHang,MaHieu,HoTen,ChucVu,TongThoiGian,TongPhut,SoNgayOnline',
-      ...rows.map(
-        (r, idx) =>
-          `${idx + 1},"${r.maHieu}","${r.hoTen}","${r.chucVu}","${formatSecondsToHms(r.totalSeconds, false)}",${Math.round(r.totalSeconds / 60)},${r.activeDays}`
-      ),
-    ];
-    attachment = new AttachmentBuilder(Buffer.from(csvLines.join('\n'), 'utf-8'), {
-      name: `bxh-time-online-${dates[0]}.csv`,
-    });
-  }
-
-  return { embed, attachment };
+  return { embed, attachment: null };
 }
 
 export function buildRankQuickMenuPayload({ roleId, roleName }) {

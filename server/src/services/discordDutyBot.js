@@ -2202,12 +2202,22 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
     lastError: '',
   };
 
-  // Pre-flight REST check (8s hard timeout): detects Render shared-IP 429 / Cloudflare blocks immediately instead of hanging forever!
+  // Pre-flight REST check (8s hard timeout): auto-waits short 429 (<=15s) cleanly instead of failing boot!
   try {
-    const probe = await fetch('https://discord.com/api/v10/gateway/bot', {
+    let probe = await fetch('https://discord.com/api/v10/gateway/bot', {
       headers: { Authorization: `Bot ${cfg.botToken}` },
       signal: AbortSignal.timeout(8000),
     });
+    if (probe.status === 429) {
+      const retrySec = Math.ceil(Number(probe.headers.get('retry-after') || 0));
+      if (retrySec > 0 && retrySec <= 15) {
+        await new Promise((r) => setTimeout(r, (retrySec + 1) * 1000));
+        probe = await fetch('https://discord.com/api/v10/gateway/bot', {
+          headers: { Authorization: `Bot ${cfg.botToken}` },
+          signal: AbortSignal.timeout(8000),
+        });
+      }
+    }
     if (probe.status === 401) {
       botState.status = 'error';
       botState.connectingStartedAt = 0;
