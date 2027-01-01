@@ -2115,6 +2115,11 @@ async function handleIncomingDiscordMessage(message) {
 }
 
 export async function startOrSyncDiscordDutyBot(forceCloud = false) {
+  if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') {
+    await stopDiscordDutyBot();
+    botState.lastError = 'Bot đang chạy ở máy chủ Bot Worker riêng (DISABLE_DISCORD_BOT=1).';
+    return getDiscordBotStatus();
+  }
   const cfg = await getDiscordBotConfig(forceCloud);
   if (!cfg.enabled || !cfg.botToken) {
     await stopDiscordDutyBot();
@@ -2271,6 +2276,7 @@ let lastHealAttemptAt = 0;
  * (also rescues any stuck "connecting" state lasting > 30s!).
  */
 export function ensureDiscordDutyBotHealthy() {
+  if (String(process.env.DISABLE_DISCORD_BOT || '').trim() === '1') return;
   if (discordClient?.isReady() && botState.status === 'online') return;
   const stuckConnecting =
     botState.status === 'connecting' &&
