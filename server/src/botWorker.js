@@ -41,8 +41,16 @@ server.listen(PORT, HOST, () => {
     .then(() => startOrSyncDiscordDutyBot(true))
     .catch(() => {});
 
+  const webKeepAliveUrl = String(
+    process.env.WEB_KEEPALIVE_URL || 'https://ems-ai-manager.onrender.com/api/health'
+  ).trim();
+
+  // Every 8 minutes: ensure Discord Bot is healthy + ping Web server so BOTH stay awake 24/7 mutually!
   const timer = setInterval(() => {
     ensureDiscordDutyBotHealthy();
-  }, 3 * 60 * 1000);
+    if (/^https:\/\//i.test(webKeepAliveUrl)) {
+      fetch(webKeepAliveUrl, { signal: AbortSignal.timeout(15000) }).catch(() => {});
+    }
+  }, 8 * 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 });

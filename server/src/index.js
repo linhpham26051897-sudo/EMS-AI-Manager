@@ -12,6 +12,7 @@ import { getNotificationsStore } from './data/notifications.js';
 import { getDutySchedulesStore } from './data/dutySchedules.js';
 import {
   ensureDiscordDutyBotHealthy,
+  pingExternalBotWorkerIfNeeded,
   startOrSyncDiscordDutyBot,
 } from './services/discordDutyBot.js';
 
@@ -75,9 +76,10 @@ app.listen(PORT, HOST, () => {
     .then(() => startOrSyncDiscordDutyBot(true))
     .catch(() => {});
 
-  // Periodic self-healing check every 3 minutes so Discord Bot never stays offline after transient network drops
+  // Periodic self-healing + mutual keep-alive with separate Frankfurt Bot Worker every 8 minutes
   const botWatchdog = setInterval(() => {
     ensureDiscordDutyBotHealthy();
-  }, 3 * 60 * 1000);
+    pingExternalBotWorkerIfNeeded();
+  }, 8 * 60 * 1000);
   if (typeof botWatchdog.unref === 'function') botWatchdog.unref();
 });
