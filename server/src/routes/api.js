@@ -133,6 +133,7 @@ import {
   toPublicDiscordBotConfig,
 } from '../data/discordBotConfig.js';
 import {
+  ensureDiscordDutyBotHealthy,
   getDiscordBotStatus,
   parseDutyCommandDeterministic,
   startOrSyncDiscordDutyBot,
@@ -288,12 +289,21 @@ function getPublicCloudBadge() {
 }
 
 router.get('/health', (_req, res) => {
+  // Self-heal Discord Bot automatically on every UptimeRobot 5-min health ping!
+  ensureDiscordDutyBotHealthy();
+  const bot = getDiscordBotStatus();
   res.json({
     ok: true,
     hasServerApiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim()),
     defaultModel: process.env.GEMINI_MODEL || 'gemini-3.6-flash',
     todayDate: getTodayDateStr(),
     cloud: getPublicCloudBadge(),
+    discordBot: {
+      status: bot.status,
+      botTag: bot.botTag || '',
+      guildCount: bot.guildCount || 0,
+      lastError: bot.lastError || '',
+    },
   });
 });
 

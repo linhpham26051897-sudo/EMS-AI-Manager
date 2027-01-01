@@ -10,7 +10,10 @@ import { getAccessKeyStore } from './data/accessKeys.js';
 import { loadAdminPasswordFromCloud } from './data/adminAuth.js';
 import { getNotificationsStore } from './data/notifications.js';
 import { getDutySchedulesStore } from './data/dutySchedules.js';
-import { startOrSyncDiscordDutyBot } from './services/discordDutyBot.js';
+import {
+  ensureDiscordDutyBotHealthy,
+  startOrSyncDiscordDutyBot,
+} from './services/discordDutyBot.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,4 +74,10 @@ app.listen(PORT, HOST, () => {
   ])
     .then(() => startOrSyncDiscordDutyBot(true))
     .catch(() => {});
+
+  // Periodic self-healing check every 3 minutes so Discord Bot never stays offline after transient network drops
+  const botWatchdog = setInterval(() => {
+    ensureDiscordDutyBotHealthy();
+  }, 3 * 60 * 1000);
+  if (typeof botWatchdog.unref === 'function') botWatchdog.unref();
 });

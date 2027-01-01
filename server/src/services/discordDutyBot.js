@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   Client,
   EmbedBuilder,
+  Events,
   GatewayIntentBits,
   MessageFlags,
   ModalBuilder,
@@ -2137,13 +2138,13 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
     partials: [Partials.Channel, Partials.Message],
   });
 
-  client.once('ready', () => {
+  client.once(Events.ClientReady, (readyClient) => {
     botState = {
       ...botState,
       status: 'online',
-      botTag: client.user?.tag || client.user?.username || 'EMS Bot',
-      botId: client.user?.id || '',
-      guildCount: client.guilds.cache.size,
+      botTag: readyClient.user?.tag || readyClient.user?.username || 'EMS Bot',
+      botId: readyClient.user?.id || '',
+      guildCount: readyClient.guilds.cache.size,
       lastError: '',
       connectedAt: new Date().toISOString(),
     };
@@ -2195,4 +2196,32 @@ export async function startOrSyncDiscordDutyBot(forceCloud = false) {
     botState.lastError = friendly;
     return getDiscordBotStatus();
   }
+}
+
+let healInFlight = null;
+let lastHealAttemptAt = 0;
+
+/**
+ * Self-healing watchdog called on /api/health (every UptimeRobot 5-min ping) and boot timer.
+ * Automatically wakes/reconnects the Discord Bot if enabled in Supabase and currently not online.
+ */
+export function ensureDiscordDutyBotHealthy() {
+  if (discordClient?.isReady() && botState.status === 'online') return;
+  if (botState.status === 'connecting' || healInFlight) return;
+  // Avoid hammering Discord login more than once every 30s if token is genuinely invalid
+  if (Date.now() - lastHealAttemptAt < 30 * 1000) return;
+  lastHealAttemptAt = Date.now();
+
+  healInFlight = (async () => {
+    try {
+      const cfg = await getDiscordBotConfig(true);
+      if (cfg.enabled && cfg.botToken && !discordClient?.isReady()) {
+        await startOrSyncDiscordDutyBot(false);
+      }
+    } catch {
+      // ignore
+    } finally {
+      healInFlight = null;
+    }
+  })();
 }
