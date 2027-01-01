@@ -10,6 +10,8 @@ const CLOUD_KEY = 'discord_bot_config';
 
 let memoryConfig = null;
 let loadedFromCloud = false;
+let lastCloudFetchAt = 0;
+const CLOUD_SYNC_TTL_MS = 15 * 1000;
 
 export function sanitizeDiscordChannelId(raw) {
   const clean = String(raw || '').trim();
@@ -98,19 +100,22 @@ export async function getDiscordBotConfig(forceCloud = false) {
   }
 
   const client = getSupabaseClient();
-  if (client && (!loadedFromCloud || forceCloud)) {
+  const isStale = Date.now() - lastCloudFetchAt > CLOUD_SYNC_TTL_MS;
+  if (client && (!loadedFromCloud || forceCloud || isStale)) {
     try {
       const { data, error } = await client
         .from('ems_settings')
         .select('value')
         .eq('key', CLOUD_KEY)
         .maybeSingle();
+      lastCloudFetchAt = Date.now();
       if (!error && data?.value && typeof data.value === 'object') {
         const cloudVal = normalizeConfig(data.value);
         if (
           forceCloud ||
+          !loadedFromCloud ||
           !memoryConfig.botToken ||
-          (cloudVal.updatedAt && cloudVal.updatedAt > (memoryConfig.updatedAt || ''))
+          (cloudVal.updatedAt && cloudVal.updatedAt !== (memoryConfig.updatedAt || ''))
         ) {
           memoryConfig = cloudVal;
           writeLocalConfig(memoryConfig);

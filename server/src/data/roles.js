@@ -13,6 +13,8 @@ export const ROLE_COLORS = ['blue', 'emerald', 'violet', 'amber', 'rose', 'cyan'
 
 let memoryStore = null;
 let loadedFromCloud = false;
+let lastCloudFetchAt = 0;
+const CLOUD_SYNC_TTL_MS = 15 * 1000;
 
 export function sanitizeRoleColor(color) {
   const clean = String(color || '').trim().toLowerCase();
@@ -138,19 +140,21 @@ export async function getRolesStore(forceCloud = false) {
   }
 
   const client = getSupabaseClient();
-  if (client && (!loadedFromCloud || forceCloud)) {
+  const isStale = Date.now() - lastCloudFetchAt > CLOUD_SYNC_TTL_MS;
+  if (client && (!loadedFromCloud || forceCloud || isStale)) {
     try {
       const { data, error } = await client
         .from('ems_settings')
         .select('value')
         .eq('key', 'workspace_roles')
         .maybeSingle();
+      lastCloudFetchAt = Date.now();
       if (!error && data?.value && Array.isArray(data.value.roles)) {
         const cloudVal = data.value;
         if (
           forceCloud ||
-          memoryStore.roles.length <= 1 ||
-          (cloudVal.updatedAt && cloudVal.updatedAt > (memoryStore.updatedAt || ''))
+          !loadedFromCloud ||
+          (cloudVal.updatedAt && cloudVal.updatedAt !== (memoryStore.updatedAt || ''))
         ) {
           memoryStore = {
             roles: ensureDefaultRole(cloudVal.roles),

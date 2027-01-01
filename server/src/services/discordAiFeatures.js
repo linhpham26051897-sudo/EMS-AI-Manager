@@ -133,7 +133,7 @@ export async function generateDutyFormExport({
   dateKey,
   onlyFilled = false,
 }) {
-  const store = await getDutySchedulesStore(false, roleId);
+  const store = await getDutySchedulesStore(true, roleId);
   let effectiveSlots = {};
   let originNote = '';
 
@@ -235,8 +235,8 @@ export async function buildPointsRankingEmbed({
   explicitDate = '',
 }) {
   const [db, ondutyStore] = await Promise.all([
-    readDbForRoleAsync(roleId),
-    getOndutyStore(false, roleId),
+    readDbForRoleAsync(roleId, true),
+    getOndutyStore(true, roleId),
   ]);
 
   const savedDates = Object.keys(db.days || {}).filter(
@@ -348,7 +348,7 @@ export async function buildTimeOnlineRankingEmbed({
   argText = '',
   explicitDate = '',
 }) {
-  const ondutyStore = await getOndutyStore(false, roleId);
+  const ondutyStore = await getOndutyStore(true, roleId);
   const daysMap = ondutyStore?.days || {};
   const savedDates = Object.keys(daysMap).filter(
     (d) =>
@@ -551,7 +551,7 @@ async function persistDiscordScanToRole({
   actorLabel,
   actorDiscordId,
 }) {
-  const db = await readDbForRoleAsync(roleId);
+  const db = await readDbForRoleAsync(roleId, true);
   const incomingStaff = Array.isArray(result?.staff) ? result.staff : [];
   if (incomingStaff.length === 0) {
     return { saved: false, ondutySynced: false, ondutyCount: 0, dayBucket: null };
@@ -748,7 +748,7 @@ export async function handleDiscordScanCommand({
   let tmpVideoPath = '';
   let uploadedFileName = '';
   try {
-    const roleDb = await readDbForRoleAsync(role.id);
+    const roleDb = await readDbForRoleAsync(role.id, true);
     const excelNames =
       roleDb?.excelFilter?.enabled && Array.isArray(roleDb.excelFilter.names)
         ? roleDb.excelFilter.names

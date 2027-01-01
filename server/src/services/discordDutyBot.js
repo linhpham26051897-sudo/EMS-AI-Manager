@@ -620,7 +620,7 @@ export async function executeDutyBotAction({
     const dateVn = formatDateVn(dateKey);
     const barDateVn = formatDateVn(addDaysDateStr(dateKey, 7));
 
-    const store = await getDutySchedulesStore(false, roleId);
+    const store = await getDutySchedulesStore(true, roleId);
     if (!store.hospital) store.hospital = {};
     if (!store.hospitalHistory) store.hospitalHistory = {};
 
@@ -1263,7 +1263,7 @@ async function refreshPanelMessageInPlace(channel, panelMsgId, { roleId, roleNam
   try {
     const msg = await channel.messages.fetch(panelMsgId).catch(() => null);
     if (!msg) return;
-    const store = await getDutySchedulesStore(false, roleId);
+    const store = await getDutySchedulesStore(true, roleId);
     const dayEntry = store.hospital?.[dateKey] || null;
     const payload = buildInteractiveDutyPanelPayload({
       roleId,
@@ -1330,7 +1330,7 @@ async function handleDiscordInteraction(interaction) {
     if (kind === 'edp_rs' || kind === 'edp_br' || kind === 'edp_bc' || kind === 'edp_bf') {
       const expSec = Number(parts[3]) || 0;
       if (expSec > 0 && Math.floor(Date.now() / 1000) > expSec) {
-        const store = await getDutySchedulesStore(false, roleId);
+        const store = await getDutySchedulesStore(true, roleId);
         const expiredPayload = buildInteractiveDutyPanelPayload({
           roleId,
           roleName: roleObj.name,
@@ -1434,7 +1434,7 @@ async function handleDiscordInteraction(interaction) {
     if (interaction.isStringSelectMenu() && kind === 'edp_rs') {
       const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
       const selectedSlots = (interaction.values || []).filter((id) => SLOT_BY_ID.has(id));
-      const store = await getDutySchedulesStore(false, roleId);
+      const store = await getDutySchedulesStore(true, roleId);
       const slotsMap = store.hospital?.[dateKey]?.slots || {};
 
       // Check immediately if ALL chosen shifts are already occupied
@@ -1579,7 +1579,7 @@ async function handleDiscordInteraction(interaction) {
       }
       const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
       const panelMsgId = interaction.message?.id || '0';
-      const store = await getDutySchedulesStore(false, roleId);
+      const store = await getDutySchedulesStore(true, roleId);
       const slotsMap = store.hospital?.[dateKey]?.slots || {};
 
       const options = DUTY_SHIFT_SLOTS.map((slot) => {
@@ -1735,7 +1735,7 @@ async function handleDiscordInteraction(interaction) {
       }
       const expSec = Number(parts[3]) || Math.floor(Date.now() / 1000) + 24 * 3600;
       const panelMsgId = interaction.message?.id || '0';
-      const store = await getDutySchedulesStore(false, roleId);
+      const store = await getDutySchedulesStore(true, roleId);
       const slotsMap = store.hospital?.[dateKey]?.slots || {};
 
       const occupiedSlots = DUTY_SHIFT_SLOTS.filter((s) => slotsMap[s.id]?.length > 0);
